@@ -637,6 +637,36 @@ class ProcessingSources(unittest.TestCase):
         self.assertEqual(self.sync()["units"][1]["state"], "reused")
         self.assertIn("2025-04-03", self.tables_and_markdown()[1])
 
+    def test_retry_rechecks_successful_legacy_units_even_when_the_build_passed(self):
+        self.provider.add("B", ["2026年5月1日 独立"])
+        self.provider.add("C", ["2026年5月2日 待重试"])
+        generate = self.gateway.generate
+
+        def old_gateway(request):
+            draft = generate(request)
+            key = request["materials"][0]["material_id"]
+            if key == "A":
+                draft["sources"]["S1"]["locator"] = "A.txt P1-2：签收"
+            if key == "C":
+                draft["sources"]["S1"]["quote"] = "旧引文不匹配"
+            return draft
+
+        with patch("app.processing.service._PAGE_TAIL", re.compile(r"(?!)")), \
+                patch.object(self.gateway, "generate", old_gateway):
+            first = self.sync()
+        self.assertEqual(first["job"]["state"], "partial_failed")
+        self.assertEqual(first["units"][-1]["state"], "completed")
+        old, original = self.tables_and_markdown()
+        self.assertIn("P1-2", original)
+        self.gateway.calls.clear()
+        self.service.retry_job(old["job_id"])
+        self.assertEqual(self.run_job(first["job"])["job"]["state"], "completed")
+        self.assertEqual([r["materials"][0]["material_id"] for r in self.gateway.calls], ["A", "C"])
+        fresh, markdown = self.tables_and_markdown()
+        self.assertNotEqual(old["revision_id"], fresh["revision_id"])
+        self.assertNotIn("P1-2", markdown)
+        self.assertEqual(len(fresh["events"]), 4)
+
     def test_cached_response_is_checked_against_frozen_pages(self):
         self.sync()
         with self.service.storage.transaction() as connection:
@@ -645,10 +675,18 @@ class ProcessingSources(unittest.TestCase):
             fragment["sources"]["S1"]["quote"] = "原文不存在"
             connection.execute("UPDATE model_tasks SET response_json = ?", (json.dumps(fragment),))
         self.provider.add("B", ["2026年7月5日 补充"])
-        result = self.sync()
+        # 即使旧缓存筛选曾漏检，逐件校验仍须隔离，不污染 B。
+        with patch.object(self.service, "_cached_citation_error", return_value=False):
+            result = self.sync()
         self.assertEqual(result["units"][1]["error_code"], "CITATION_ERROR")
         self.assertEqual(len(self.gateway.calls), 2)
         self.assertNotIn("原文不存在", self.tables_and_markdown()[1])
+        self.assertNotIn("A.txt", self.tables_and_markdown()[1])
+        self.gateway.calls.clear()
+        self.service.retry_job(result["job"]["job_id"])
+        self.assertEqual(self.run_job(result["job"])["job"]["state"], "completed")
+        self.assertEqual([r["materials"][0]["material_id"] for r in self.gateway.calls], ["A"])
+        self.assertIn("A.txt 第1页", self.tables_and_markdown()[1])
 
     def test_version_drift_fails_before_model_then_syncs_new_snapshot(self):
         original = self.service.start_for_case(CASE)

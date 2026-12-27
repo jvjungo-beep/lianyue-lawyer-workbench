@@ -885,30 +885,42 @@ class ProcessingService(object):
         return int(row["total"] or 0)
 
     @staticmethod
-    def _cached_citation_error(task, material_names):
-        """按当次冻结请求复查旧响应，只有明确的定位或年份错误才重算。"""
+    def _frozen_request(task):
+        request = _json_loads(task["request_json"], {})
+        for field in ("job_id", "unit_id", "model_task_id"):
+            if request.pop(field) != task[field]:
+                raise ValueError("模型请求归属不一致")
+        if (request["case_id"] != task["case_id"]
+                or request["idempotency_key"] != task["idempotency_key"]
+                or _sha256_json(request) != task["request_digest"]):
+            raise ValueError("模型请求与冻结摘要不一致")
+        materials = request["materials"]
+        if len(materials) != 1 or materials[0]["material_id"] != task["material_id"]:
+            raise ValueError("模型请求与材料不一致")
+        return request
+
+    @classmethod
+    def _cached_citation_error(cls, task, material_names):
+        """只复用能在原请求逐页核验的响应，避免连续重试选中同一坏件。"""
         try:
-            materials = _json_loads(task["request_json"], {})["materials"]
-            if not isinstance(materials, list) or len(materials) != 1:
-                return False
-            name, pages = materials[0]["name"], materials[0]["pages"]
-            if not name or not pages or not all(isinstance(page.get("page_no"), int)
-                                               and isinstance(page.get("text"), str) for page in pages):
-                return False
+            material = cls._frozen_request(task)["materials"][0]
+            name, pages = material["name"], material["pages"]
+            if not name or not pages or len(pages) != material["page_count"]:
+                return True
+            if not all(page["page_no"] == i and isinstance(page["text"], str)
+                       for i, page in enumerate(pages, 1)):
+                return True
             _validate_fragment(_json_loads(task["response_json"], {}),
                                [dict(page, name=name) for page in pages], material_names)
-        except _CitationMismatch:
+        except (KeyError, IndexError, TypeError, AttributeError, ValueError):
             return True
-        except (KeyError, IndexError, TypeError, AttributeError, FragmentValidationError):
-            # 缺少可核验的原请求或另有结构、出处问题时，仍交原有校验路径处理。
-            return False
         return False
 
     def _reusable_model_response_tx(
         self, connection, case_id, idempotency_key, request_digest, material_names
     ):
         row = connection.execute(
-            "SELECT model_task_id, request_json, response_json, response_digest FROM model_tasks WHERE case_id = ? "
+            "SELECT * FROM model_tasks WHERE case_id = ? "
             "AND idempotency_key = ? AND COALESCE(request_digest, '') = ? "
             "AND state IN ('completed', 'reused') "
             "AND response_json IS NOT NULL ORDER BY rowid DESC LIMIT 1",
@@ -917,6 +929,16 @@ class ProcessingService(object):
         if row is not None and not self._cached_citation_error(row, material_names):
             return row
         return None
+
+    @staticmethod
+    def _checkpoint_task_tx(connection, unit):
+        checkpoint = _json_loads(unit["checkpoint_json"], {})
+        task_id = checkpoint.get("model_task_id") if isinstance(checkpoint, dict) else None
+        return connection.execute(
+            "SELECT * FROM model_tasks WHERE job_id = ? AND unit_id = ? AND model_task_id = ? "
+            "AND material_id = ? AND state IN ('completed', 'reused')",
+            (unit["job_id"], unit["unit_id"], task_id, unit["material_id"]),
+        ).fetchone()
 
     def _resolve_model_unit_identity_tx(
         self, connection, job, material_id, prepare_checkpoint=None
@@ -2802,23 +2824,14 @@ class ProcessingService(object):
                 decision["code"] = "job_not_retryable"
                 decision["message"] = "任务仍有运行中单元，不能重试"
                 return decision
-            if any(u["kind"] == "build" and u["error_code"] in ("SKILL_BUILD_FAILED", "CITATION_ERROR")
-                   for u in retryable):
-                # 旧失败任务只有汇总报错。用当次检查点定位，不能误取同件的其他响应。
-                material_names = {item.get("name") for item in _json_loads(snapshot["manifest_json"], []) or []}
-                for unit in units:
-                    if unit["kind"] != "model" or unit["state"] not in ("completed", "reused"):
-                        continue
-                    checkpoint = _json_loads(unit["checkpoint_json"], {})
-                    if not isinstance(checkpoint, dict) or not checkpoint.get("model_task_id"):
-                        continue
-                    task = connection.execute(
-                        "SELECT request_json, response_json FROM model_tasks "
-                        "WHERE unit_id = ? AND model_task_id = ?",
-                        (unit["unit_id"], checkpoint.get("model_task_id")),
-                    ).fetchone()
-                    if task is not None and self._cached_citation_error(task, material_names):
-                        retryable.append(unit)
+            # 即使原来已经产出部分候选，另件失败后的重试也不能带入旧规则放行的坏件。
+            material_names = {item.get("name") for item in _json_loads(snapshot["manifest_json"], []) or []}
+            for unit in units:
+                if unit["kind"] != "model" or unit["state"] not in ("completed", "reused"):
+                    continue
+                task = self._checkpoint_task_tx(connection, unit)
+                if task is None or self._cached_citation_error(task, material_names):
+                    retryable.append(unit)
             decision["retry_unit_ids"] = [u["unit_id"] for u in retryable]
             max_attempts = int(self.max_model_attempts_per_unit)
             exhausted_attempts = []
