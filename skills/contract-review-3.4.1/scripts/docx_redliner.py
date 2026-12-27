@@ -466,16 +466,18 @@ def _anchor_state(anchor, by_id):
 def redline(source_docx, result, out_path, with_comments=True, plan=None):
     from pathlib import Path
     from docx.text.paragraph import Paragraph
-    from document_model import docx_blocks, file_hash, visible_text, text_hash
+    from document_model import docx_blocks, docx_snapshot, file_hash, visible_text, text_hash
     from revision_plan import validate_plan
     from safe_io import atomic_output, check_output
     from privacy import sanitize
     check_output(out_path,[source_docx])
     plan=validate_plan(source_docx,result,plan)
-    doc=Document(source_docx)
+    stream, source_digest = docx_snapshot(source_docx)
+    if source_digest != plan['source_file_sha256']:
+        raise ValueError('源文件与修订计划不一致，未发布文件')
+    doc=Document(stream)
     blocks=docx_blocks(doc)
     by_id={b['block_id']:b for b in blocks}
-    source_digest=file_hash(source_docx)
     # Allocate document-wide IDs from observed values, not a guessed starting number.
     numeric=[int(n.get(qn('w:id'))) for n in doc.element.iter() if (n.get(qn('w:id')) or '').isdigit()]
     _IDS['next']=max(numeric+[9000])

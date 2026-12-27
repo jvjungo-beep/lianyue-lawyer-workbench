@@ -532,6 +532,7 @@ export async function submitContractReview(input: SubmitContractReviewInput): Pr
       try {
         await runContractReviewModel({
           sourcePath: originalPath,
+          originalSha,
           draftPath: path.join(outputDir, '模型原始输出.draft.json'),
           reportPath,
           role,
@@ -907,6 +908,7 @@ export async function previewSupplementReview(reviewId: string, answers: unknown
   try {
     await runContractReviewModel({
       sourcePath: temp.original_file_path,
+      originalSha: row.original_sha256,
       draftPath: previewDraftPath,
       reportPath: previewReportPath,
       role: row.role,

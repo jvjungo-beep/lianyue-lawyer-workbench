@@ -114,20 +114,37 @@ function failureDetail(parsed: Record<string, unknown> | null, fallback: string)
   return detail.slice(0, 800);
 }
 
+interface ReviewVersion {
+  fileSha: string;
+  textSha: string;
+}
+
+function verifyReviewVersion(value: unknown, fileSha: string, textSha?: string): ReviewVersion {
+  const source = value as Record<string, unknown> | null;
+  const actualTextSha = source?.source_text_sha256;
+  if (source?.source_file_sha256 !== fileSha || typeof actualTextSha !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(actualTextSha) || (textSha !== undefined && actualTextSha !== textSha)) {
+    throw new ContractReviewModelError('审查输入与登记原件或正文版本不一致，请重新审查', 409, 'CONTRACT_SOURCE_CHANGED');
+  }
+  return { fileSha, textSha: actualTextSha };
+}
+
 export async function buildContractReviewPrompt(
   sourcePath: string,
   role: string,
   mode: string,
   contractType?: string,
-  reviewScale: ContractReviewScale = 'auto'
+  reviewScale: ContractReviewScale = 'auto',
+  version?: ReviewVersion
 ): Promise<ReviewChatMessage[]> {
   const args = ['-B', LLM_REVIEW_SCRIPT, 'prompt', '--file', sourcePath, '--role', role, '--mode', mode, '--scale', reviewScale];
   if ((contractType || '').trim()) args.push('--type', String(contractType).trim());
-  return buildPythonPromptMessages(args, '合同审查协议输入', 32 * 1024 * 1024);
+  return buildPythonPromptMessages(args, '合同审查协议输入', version, 32 * 1024 * 1024);
 }
 
 export interface RunContractReviewModelInput {
   sourcePath: string;
+  originalSha: string;
   draftPath: string;
   reportPath: string;
   role: string;
@@ -212,11 +229,15 @@ async function getDocumentManifest(sourcePath: string): Promise<Record<string, u
   throw new ContractReviewModelError('生成长合同 document_manifest 失败：' + failureDetail(parsed, processError || '技能未返回有效 manifest'), 500, 'CONTRACT_LLM_TOOL_FAILED');
 }
 
-async function buildPythonPromptMessages(args: string[], what: string, maxBuffer?: number): Promise<ReviewChatMessage[]> {
+async function buildPythonPromptMessages(args: string[], what: string, version: ReviewVersion | undefined, maxBuffer?: number): Promise<ReviewChatMessage[]> {
   const { parsed, processError } = await runPythonCapture(args, 30_000, maxBuffer);
+  if (parsed?.code === 'CONTRACT_SOURCE_CHANGED') {
+    throw new ContractReviewModelError('原件与分段清单版本不一致，请重新审查', 409, 'CONTRACT_SOURCE_CHANGED');
+  }
   if (processError || !parsed || parsed.success === false || !Array.isArray(parsed.messages)) {
     throw new ContractReviewModelError('准备' + what + '失败：' + failureDetail(parsed, processError || '技能未返回有效消息'), 500, 'CONTRACT_LLM_PREPARE_FAILED');
   }
+  if (version) verifyReviewVersion(parsed.context, version.fileSha, version.textSha);
   const messages: ReviewChatMessage[] = [];
   for (const item of parsed.messages as Array<Record<string, unknown>>) {
     if (!item || !['system', 'user', 'assistant'].includes(String(item.role)) || typeof item.content !== 'string' || !String(item.content).trim()) {
@@ -228,16 +249,16 @@ async function buildPythonPromptMessages(args: string[], what: string, maxBuffer
   return messages;
 }
 
-async function buildSegmentPromptMessages(input: RunContractReviewModelInput, reviewScale: string, manifestPath: string, index: number): Promise<ReviewChatMessage[]> {
+async function buildSegmentPromptMessages(input: RunContractReviewModelInput, reviewScale: string, manifestPath: string, index: number, version: ReviewVersion): Promise<ReviewChatMessage[]> {
   const args = ['-B', LLM_REVIEW_SCRIPT, 'segment-prompt', '--file', input.sourcePath, '--role', input.role, '--mode', input.mode, '--scale', reviewScale, '--manifest', manifestPath, '--segment-index', String(index)];
   if ((input.contractType || '').trim()) args.push('--type', String(input.contractType).trim());
-  return buildPythonPromptMessages(args, '合同分段审查消息');
+  return buildPythonPromptMessages(args, '合同分段审查消息', version);
 }
 
-async function buildSynthesisPromptMessages(input: RunContractReviewModelInput, reviewScale: string, manifestPath: string, resultsPath: string): Promise<ReviewChatMessage[]> {
+async function buildSynthesisPromptMessages(input: RunContractReviewModelInput, reviewScale: string, manifestPath: string, resultsPath: string, version: ReviewVersion): Promise<ReviewChatMessage[]> {
   const args = ['-B', LLM_REVIEW_SCRIPT, 'synthesis-prompt', '--file', input.sourcePath, '--role', input.role, '--mode', input.mode, '--scale', reviewScale, '--manifest', manifestPath, '--segment-results', resultsPath];
   if ((input.contractType || '').trim()) args.push('--type', String(input.contractType).trim());
-  return buildPythonPromptMessages(args, '合同全局合议消息');
+  return buildPythonPromptMessages(args, '合同全局合议消息', version);
 }
 
 async function validateSegmentDraftViaSkill(sourcePath: string, manifestPath: string, index: number, draftPath: string): Promise<Record<string, unknown> | null> {
@@ -245,7 +266,7 @@ async function validateSegmentDraftViaSkill(sourcePath: string, manifestPath: st
   return capture.parsed;
 }
 
-async function runSegmentMapStage(input: RunContractReviewModelInput, reviewScale: string, manifestPath: string, manifest: Record<string, unknown>): Promise<unknown[]> {
+async function runSegmentMapStage(input: RunContractReviewModelInput, reviewScale: string, manifestPath: string, manifest: Record<string, unknown>, version: ReviewVersion): Promise<unknown[]> {
   const segments = Array.isArray(manifest.segments) ? manifest.segments as Array<Record<string, unknown>> : [];
   const segDir = path.join(path.dirname(input.reportPath), 'segments');
   fs.mkdirSync(segDir, { recursive: true });
@@ -256,7 +277,7 @@ async function runSegmentMapStage(input: RunContractReviewModelInput, reviewScal
   for (const seg of segments) {
     const idx = Number(seg.index || (results.length + 1));
     const segId = String(seg.segment_id || ('seg-' + String(idx).padStart(2, '0')));
-    const messages = await buildSegmentPromptMessages(input, reviewScale, manifestPath, idx);
+    const messages = await buildSegmentPromptMessages(input, reviewScale, manifestPath, idx, version);
     applySupplementContext(messages, input.supplementPath);
     let raw = '';
     let parsed: Record<string, unknown> | null = null;
@@ -305,6 +326,7 @@ export async function runContractReviewModel(input: RunContractReviewModelInput)
   const reviewDir = path.dirname(input.reportPath);
   const manifestPath = path.join(reviewDir, 'document_manifest.json');
   const manifest = await getDocumentManifest(input.sourcePath);
+  const version = verifyReviewVersion(manifest, input.originalSha);
   const segmentCount = Number(manifest.segment_count || 0);
   let messages: ReviewChatMessage[];
   let manifestArg: string | null = null;
@@ -312,11 +334,11 @@ export async function runContractReviewModel(input: RunContractReviewModelInput)
     fs.mkdirSync(reviewDir, { recursive: true });
     fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
     manifestArg = manifestPath;
-    await runSegmentMapStage(input, reviewScale, manifestPath, manifest);
+    await runSegmentMapStage(input, reviewScale, manifestPath, manifest, version);
     const resultsPath = path.join(reviewDir, 'segments', 'segment_results.json');
-    messages = await buildSynthesisPromptMessages(input, reviewScale, manifestPath, resultsPath);
+    messages = await buildSynthesisPromptMessages(input, reviewScale, manifestPath, resultsPath, version);
   } else {
-    messages = await buildContractReviewPrompt(input.sourcePath, input.role, input.mode, input.contractType, reviewScale);
+    messages = await buildContractReviewPrompt(input.sourcePath, input.role, input.mode, input.contractType, reviewScale, version);
   }
   applySupplementContext(messages, input.supplementPath);
   let lastRaw = '';

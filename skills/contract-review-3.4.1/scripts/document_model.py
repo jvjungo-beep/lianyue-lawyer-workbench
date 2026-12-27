@@ -1,5 +1,7 @@
 """Ordered document blocks and explicit revision views (F02/F03)."""
 import hashlib
+from io import BytesIO
+from pathlib import Path
 import re
 
 
@@ -13,6 +15,12 @@ def file_hash(path):
         for chunk in iter(lambda: stream.read(65536), b''):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def docx_snapshot(path):
+    """Parse and fingerprint the same bytes, even if the source path changes."""
+    data = Path(path).read_bytes()
+    return BytesIO(data), hashlib.sha256(data).hexdigest()
 
 
 def word_local(el):

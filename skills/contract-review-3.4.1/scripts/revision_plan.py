@@ -1,6 +1,6 @@
 """Evidence and edit targets are separate. No substring guessing (F02/F10/F11)."""
 import re
-from document_model import load_docx, text_hash, file_hash
+from document_model import docx_snapshot, load_docx, text_hash
 
 
 _PARTY_SIGNATURE = (
@@ -109,10 +109,10 @@ def find_append_anchor(blocks):
 def build_revision_plan(source, result):
     if result.get('review_mode') not in ('full-fix','partial'):
         raise ValueError('仅风险提示或未指定模式的结果不得写回 [F10]')
-    _, blocks = load_docx(source)
+    stream, digest = docx_snapshot(source)
+    _, blocks = load_docx(stream)
     blocks = [b for b in blocks if b['text'].strip()]
     text = '\n'.join(b['text'] for b in blocks)
-    digest = file_hash(source)
     if result.get('source_text_sha256') != text_hash(text):
         raise ValueError('结果与原文文本指纹不匹配，需重新审查 [F02]')
     if result.get('source_file_sha256', digest) != digest:

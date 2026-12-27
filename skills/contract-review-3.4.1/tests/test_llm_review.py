@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
@@ -734,6 +735,23 @@ class LlmReviewTests(unittest.TestCase):
 
 
 
+
+    def test_prompt_digest_is_from_the_bytes_actually_parsed(self):
+        before = self.prompt['context']
+        original_load = lr.load_docx
+
+        def swap_after_parse(*args):
+            parsed = original_load(*args)
+            other = Document()
+            other.add_paragraph('另一版本：交货期为35日。')
+            other.save(self.source)
+            return parsed
+
+        with patch.object(lr, 'load_docx', side_effect=swap_after_parse):
+            prompt = lr.build_prompt(self.source, '乙方', 'full-fix', '设备买卖')
+        self.assertNotEqual(lr.file_hash(self.source), before['source_file_sha256'])
+        self.assertEqual(prompt['context'], before)
+        self.assertEqual(prompt['messages'], self.prompt['messages'])
 
     def _manifest_fixture(self, max_chars=120, max_blocks=4):
         blocks, text = lr._read_blocks(self.source)

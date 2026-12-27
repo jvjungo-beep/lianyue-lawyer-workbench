@@ -17,7 +17,7 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
-from document_model import load_docx, text_hash, file_hash
+from document_model import docx_snapshot, load_docx, text_hash, file_hash
 from long_contract import build_document_manifest, manifest_consistency_errors, validate_segment_result
 from llm_report_writer import render_markdown as render_llm_markdown
 from privacy import sanitize
@@ -76,12 +76,18 @@ def _dedupe(items):
 
 
 def _read_blocks(source_file):
-    _, raw_blocks = load_docx(str(source_file), 'final')
+    _, raw_blocks = load_docx(source_file, 'final')
     blocks = [b for b in raw_blocks if b['text'].strip()]
     if not blocks:
         raise ValueError('合同没有可审查的正文文本')
     text = '\n'.join(b['text'] for b in blocks)
     return blocks, text
+
+
+def _read_source(source_file):
+    stream, digest = docx_snapshot(source_file)
+    blocks, text = _read_blocks(stream)
+    return blocks, text, digest
 
 
 def _location(block, ordinal):
@@ -99,7 +105,7 @@ def build_prompt(source_file, role='通用', mode='full-fix', type_hint='', revi
     source = Path(source_file)
     if not source.is_file() or source.suffix.lower() != '.docx':
         raise ValueError('LLM 主审当前仅接受 .docx 合同')
-    blocks, text = _read_blocks(source)
+    blocks, text, source_digest = _read_source(source)
     protocol = PROTOCOL_PATH.read_text(encoding='utf-8')
     methodology = METHODOLOGY_PATH.read_text(encoding='utf-8')
     system_content = protocol + '\n\n---\n\n# 附：审查方法手册（必须结合实际判断，不得机械套用）\n\n' + methodology
@@ -116,7 +122,7 @@ def build_prompt(source_file, role='通用', mode='full-fix', type_hint='', revi
     hint = (type_hint or '').strip() or '未指定（请依据合同内容自行判断）'
     context = {
         'protocol_version': PROTOCOL_VERSION,
-        'source_file_sha256': file_hash(str(source)),
+        'source_file_sha256': source_digest,
         'source_text_sha256': text_hash(text),
         'block_count': len(blocks),
         'role': role,
@@ -161,13 +167,17 @@ def _protocol_system_text():
     return protocol + '\n\n---\n\n# 附：审查方法手册（必须结合实际判断，不得机械套用）\n\n' + methodology
 
 
+class SourceVersionMismatch(ValueError):
+    """The parsed DOCX no longer matches the version used for segmentation."""
+
+
 def _load_manifest_for_source(source_file, manifest_path):
     source = Path(source_file)
     manifest = json.loads(Path(manifest_path).read_text(encoding='utf-8-sig'))
-    blocks, text = _read_blocks(source)
-    if (manifest.get('source_file_sha256') != file_hash(str(source))
+    blocks, text, source_digest = _read_source(source)
+    if (manifest.get('source_file_sha256') != source_digest
             or manifest.get('source_text_sha256') != text_hash(text)):
-        raise ValueError('document_manifest 与当前合同原件/正文指纹不一致，拒绝使用')
+        raise SourceVersionMismatch('document_manifest 与当前合同原件/正文指纹不一致，拒绝使用')
     problems = manifest_consistency_errors(manifest, blocks)
     if problems:
         raise ValueError('document_manifest 不完整：' + '；'.join(problems[:5]))
@@ -471,8 +481,7 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
         return None, ['模型输出顶层必须是 JSON 对象']
     source = Path(source_file)
     try:
-        blocks, text = _read_blocks(source)
-        source_digest = file_hash(str(source))
+        blocks, text, source_digest = _read_source(source)
     except Exception as exc:
         return None, [f'无法读取送审 DOCX：{exc}']
     by_id = {b['block_id']: b for b in blocks}
@@ -1249,8 +1258,8 @@ def main(argv=None):
             source = Path(args.file)
             if not source.is_file() or source.suffix.lower() != '.docx':
                 raise ValueError('LLM 主审当前仅接受 .docx 合同')
-            blocks, text = _read_blocks(source)
-            manifest = build_document_manifest(blocks, file_hash(str(source)), text_hash(text), args.max_chars or None, args.max_blocks or None)
+            blocks, text, source_digest = _read_source(source)
+            manifest = build_document_manifest(blocks, source_digest, text_hash(text), args.max_chars or None, args.max_blocks or None)
             print(json.dumps({'success': True, 'manifest': manifest}, ensure_ascii=False))
             return 0
         if args.command == 'segment-prompt':
@@ -1279,7 +1288,10 @@ def main(argv=None):
         print(json.dumps(sanitize(summary), ensure_ascii=False))
         return 0 if summary.get('success') else 1
     except Exception as exc:
-        print(json.dumps(sanitize({'success': False, 'stage': 'error', 'error': str(exc)}), ensure_ascii=False))
+        failure = {'success': False, 'stage': 'error', 'error': str(exc)}
+        if isinstance(exc, SourceVersionMismatch):
+            failure['code'] = 'CONTRACT_SOURCE_CHANGED'
+        print(json.dumps(sanitize(failure), ensure_ascii=False))
         return 1
 
 

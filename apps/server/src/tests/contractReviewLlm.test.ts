@@ -16,7 +16,7 @@ const { createApp } = await import('../index.js');
 const { closeDb, getDb } = await import('../db.js');
 const { closeAllCaseWatchers, createNewCase } = await import('../caseManager.js');
 const { ContractReviewError, assertContractOutputInsideProject, submitContractReview } = await import('../modules/contractReview/contractReviewService.js');
-const { __setContractReviewCompletionForTests } = await import('../modules/contractReview/llmReviewer.js');
+const { __setContractReviewCompletionForTests, buildContractReviewPrompt } = await import('../modules/contractReview/llmReviewer.js');
 type ReviewChatMessage = import('../modules/contractReview/llmReviewer.js').ReviewChatMessage;
 
 const app = await createApp();
@@ -795,6 +795,38 @@ test('M4 随案底稿保留已有的文件名遮蔽且两版相对引用可读�
     }
     assert.equal((await getReport()).body, local.body);
   }
+});
+
+test('登记后换件不得将另一版清单或短合同正文送给模型', async () => {
+  const fileName = '输入版本.docx';
+  const original = await makeContract();
+  const changed = await makeContract([...LINES, '另一版本的交付期为35日。']);
+  const sha = (bytes: Buffer | string) => crypto.createHash('sha256').update(bytes).digest('hex');
+  let calls = 0, file = '';
+  __setContractReviewCompletionForTests(async () => {
+    calls++;
+    fs.writeFileSync(file, original);
+    return draftText(baseDraft());
+  });
+  await assert.rejects(submitContractReview({
+    fileName, buffer: original, role: '乙方', mode: 'full-fix',
+    onProgress() {
+      const row = getDb().prepare('SELECT original_file_path FROM temp_projects WHERE original_file_name = ?').get(fileName);
+      if (row && !file) {
+        file = String(row.original_file_path);
+        fs.writeFileSync(file, changed);
+      }
+    }
+  }), { code: 'CONTRACT_SOURCE_CHANGED', statusCode: 409 });
+  assert.equal(calls, 0);
+  const checkPrompt = (fileSha: string, textSha: string) =>
+    buildContractReviewPrompt(file, '乙方', 'full-fix', '', 'auto', { fileSha, textSha });
+  const textSha = sha(LINES.join('\n'));
+  await assert.rejects(checkPrompt(sha(original), textSha), { code: 'CONTRACT_SOURCE_CHANGED' });
+  fs.writeFileSync(file, original);
+  await assert.rejects(checkPrompt(sha(original), sha('不一致的正文')), { code: 'CONTRACT_SOURCE_CHANGED' });
+  const messages = await checkPrompt(sha(original), textSha);
+  assert.ok(messages[1].content.includes(textSha));
 });
 
 test('原件变化时即便没有可执行编辑也不得登记成功', async () => {
