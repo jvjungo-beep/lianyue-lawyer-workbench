@@ -3,11 +3,16 @@ import { DRAFTING_PARTY_ROLES, DRAFTING_PARTY_ROLE_PATTERN, draftingRoleText, dr
 export type Source = { name: string; text: string; docId?: string };
 export type Hit = { index: number; value: string; quote: string; location: string; source: number };
 export const TEMPLATE_PARTY_ROLES = DRAFTING_PARTY_ROLES;
-const partyNote = String.raw`(?:[（(]\s*(?:自然人|法人|非法人组织)\s*[）)]\s*)?`;
+const identityKind = '(?:自然人|法人|非法人组织|男|女)';
+const partyNote = '(?:[（(]\\s*' + identityKind + '(?:\\s*[,，、]\\s*' + identityKind + ')*\\s*[）)]\\s*)*';
+const numeral = '[一二三四五六七八九十百零〇0-9０-９]{1,6}';
+const ordinal = '(?:[（(]\\s*' + numeral + '\\s*[）)]|' + numeral + '[、.．])\\s*';
 const nameLabels = '姓名|名称|姓名或名称|姓名或者名称|单位名称|主体全称|主体名称';
 const nameLabel = new RegExp('^(?:' + nameLabels + ')$');
 const labelPrefix = '(?:(' + nameLabels + ')\\s*[：:]\\s*)?';
-const roleHead = '(' + DRAFTING_PARTY_ROLE_PATTERN + ')\\s*' + partyNote + '[：:]\\s*' + partyNote + labelPrefix;
+// 序号是角色的边界。角色后的标注和姓名栏名是格式，不应让“被申请人姓名”丢失角色。
+const roleHead = '(?:' + ordinal + ')?(' + DRAFTING_PARTY_ROLE_PATTERN + ')\\s*' + partyNote
+  + '(?:(' + nameLabels + ')\\s*[：:]\\s*|[：:]\\s*' + partyNote + labelPrefix + ')';
 const leadingRole = new RegExp('^' + roleHead + '【');
 const adjacentRole = new RegExp(roleHead + '$');
 const connector = '(?:[、，,]?(?:以及|及|与|和)|[、，,])';
@@ -32,7 +37,8 @@ export function roleBefore(line: string, offset: number) {
   // 先匹配完整角色再检查左侧边界，不能在“被”后的软换行处退回匹配另一方。
   const match = adjacentRole.exec(before);
   if (!match) return '';
-  if (match[2] && line[offset] === '【' && match[2] !== line.slice(offset).match(/^【\s*([^【】]+?)\s*】/)?.[1]) return '';
+  const label = match[2] || match[3];
+  if (label && line[offset] === '【' && label !== line.slice(offset).match(/^【\s*([^【】]+?)\s*】/)?.[1]) return '';
   const left = before.slice(0, match.index);
   if (left && !/[\s，,。；;、：:]$/.test(left) && !afterParty.test(left.replace(/\s/g, ''))) return '';
   return draftingRoleText(match[1]);

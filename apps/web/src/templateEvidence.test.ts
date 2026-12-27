@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   evidence, rank, grouped, roleAt, confirmedFieldKey, nameFieldConflict, evidenceReviewReducer, type EvidenceReviewState,
 } from './templateEvidence';
-import { fieldsFor } from './templateCenter';
+import { confirmedSourceMatches, fieldsFor } from './templateCenter';
 const src = [{ name: '材料', text: '〔第 2 页〕 甲公司与乙公司，案号001，备选号002' }];
 test('reject invented quotes and ungrounded values, never copy guessed dates', () => {
   const rows = [
@@ -147,6 +147,30 @@ test('M7-24 直接标有相对方角色的原文不作本方姓名候选，保�
   const text = '被\n申请人：乙';
   const raw = JSON.stringify([0, 1].map(index => ({ index, value: '乙', quote: '乙', source: 0 })));
   assert.deepEqual(evidence(raw, [{ text, name: '材料' }], ['姓名', '姓名'], fields).map(h => h.index), [1]);
+});
+
+test('M7-24 序号、性别注记与连写姓名标签保留完整角色，提取与旧来源不得串方', () => {
+  const raw = JSON.stringify([{ index: 0, source: 0, quote: '乙', value: '乙' }]);
+  for (const role of ['申请人', '上诉人']) {
+    for (const [same, other] of [[role, '被' + role], ['被' + role, role]]) {
+      const soft = same.split('').join('\n');
+      for (const head of ['（二）' + soft + '：', '(2) ' + same + ':', '2. ' + soft + '（女）：',
+        same + '姓名：', soft + '：姓名：', soft + '（自然人，男）姓名：']) {
+        const text = '〔第 1 页〕\n' + head + '乙';
+        assert.equal(fieldsFor([head + '【姓名】，金额：【金额】元。'])[0].reuseKey, same + '/姓名', head);
+        for (const name of [same, other]) {
+          const lines = [name + '：【姓名】'];
+          const fields = fieldsFor(lines);
+          const old = { text, quote: '乙', value: '乙', key: fields[0].reuseKey, docId: '一', location: '页' };
+          assert.equal(evidence(raw, [{ text, name: '材料' }], ['姓名'], fields).length, Number(name === same), head);
+          for (const origin of [undefined, { lines, index: 0 }])
+            assert.equal(confirmedSourceMatches({ ...old, origin }, text, fields, 0), name === same, head);
+        }
+      }
+    }
+  }
+  for (const head of ['再审申请人姓名：', '（二）反诉原告：', '申请人（签字）：', '被申请人姓名：委托代理人：'])
+    assert.equal(fieldsFor([head + '【姓名】'])[0].role, '', head);
 });
 
 test('材料实际变化使旧候选引用失效，迟到的旧材料结果不得写回', () => {
