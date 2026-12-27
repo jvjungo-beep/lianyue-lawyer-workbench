@@ -540,11 +540,14 @@ def generate_342(inp, out_dir):
 
 
 def main(argv=None):
-    # 预检仅从标准输入接收阶段或顾问期限，不生成文书或临时文件。
-    if (sys.argv[1:] if argv is None else argv) == ['--check-period']:
+    # 预检只通过标准输入接收所需字段，不生成文书或临时文件。
+    flags = sys.argv[1:] if argv is None else argv
+    if flags in (['--check-period'], ['--check-pure-risk']):
         inp = json.load(sys.stdin)
         try:
-            if inp['case_type'] == 'legal_counsel':
+            if flags == ['--check-pure-risk']:
+                parse_fee_342(inp['fee_desc'], 'pure_risk')
+            elif inp['case_type'] == 'legal_counsel':
                 _counsel_term_warning(inp)
             elif inp['version'] == '342':
                 _criminal_stages(inp['stage'])

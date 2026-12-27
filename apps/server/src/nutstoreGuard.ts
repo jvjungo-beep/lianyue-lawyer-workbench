@@ -182,6 +182,39 @@ function fsyncDirBestEffort(dirPath: string): void {
 }
 
 /**
+ * 将一次同步操作固定在已核对的目录实体。回调只可拼接其直接子项，不能保存或异步复用路径。
+ * macOS 以卷号和文件号寻址，Linux 以持有的目录描述符寻址。不可用时不回退到可能已换主的原路径。
+ */
+export function withVerifiedSyncDirectory<T>(dir: string, recheck: () => void, run: (stableDir: string) => T): T {
+  recheck();
+  let fd: number | undefined;
+  try {
+    let stableDir: string;
+    try {
+      fd = fs.openSync(dir, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
+      const held = fs.fstatSync(fd, { bigint: true });
+      if (!held.isDirectory() || !held.ino) throw new Error('目录没有稳定文件号');
+      if (process.platform === 'darwin') stableDir = '/.vol/' + held.dev + '/' + held.ino;
+      else if (process.platform === 'linux') stableDir = '/proc/self/fd/' + fd;
+      else throw new Error('平台不支持目录实体寻址');
+      for (const location of [stableDir, dir]) {
+        const stat = fs.statSync(location, { bigint: true });
+        if (!stat.isDirectory() || stat.dev !== held.dev || stat.ino !== held.ino) throw new Error('目录实体不一致');
+      }
+    } catch (cause) {
+      recheck();
+      throw Object.assign(new Error('保存目录不可用或不支持稳定目录寻址，请核对并选择支持的本机目录', { cause }), {
+        code: 'IMMUTABLE_PUBLISH_UNCERTAIN', statusCode: 409
+      });
+    }
+    recheck();
+    return run(stableDir);
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+/**
  * 坚果云安全的不可变文件排他发布（红线 N4/N5）：
  * 1) 写入同目录隐藏临时文件（.tmp，坚果云及扫描器忽略）；
  * 2) fsync 落盘；
@@ -203,6 +236,15 @@ export function atomicPublishImmutableFile(targetPath: string, data: Buffer | st
     if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
   }
 
+  if (recheckDirectory) {
+    return withVerifiedSyncDirectory(dir, recheckDirectory, (stableDir) => {
+      publishInDirectory(stableDir, path.join(stableDir, path.basename(resolved)), data, recheckDirectory);
+    });
+  }
+  publishInDirectory(dir, resolved, data);
+}
+
+function publishInDirectory(dir: string, resolved: string, data: Buffer | string, recheckDirectory?: () => void): void {
   const tempPath = path.join(dir, `.${path.basename(resolved)}.${process.pid}.${randomUUID()}.tmp`);
   const payload = typeof data === 'string' ? Buffer.from(data, 'utf-8') : data;
   let fd: number | undefined;
@@ -220,6 +262,7 @@ export function atomicPublishImmutableFile(targetPath: string, data: Buffer | st
   try {
     recheckDirectory?.();
     fd = fs.openSync(tempPath, 'wx', 0o600);
+    recheckDirectory?.();
     fs.writeFileSync(fd, payload);
     fs.fsyncSync(fd);
     if (recheckDirectory) written = fs.fstatSync(fd, { bigint: true });
@@ -247,6 +290,7 @@ export function atomicPublishImmutableFile(targetPath: string, data: Buffer | st
         if (recheckDirectory) throw Object.assign(new Error('临时文件未能撤回，请人工核对'), { code: 'IMMUTABLE_PUBLISH_UNCERTAIN' });
       }
     }
+    recheckDirectory?.();
     if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') {
       const conflict = new Error(`不可变同步文件已存在，拒绝覆盖：${resolved}`) as Error & { statusCode?: number };
       conflict.statusCode = 409;
@@ -254,6 +298,7 @@ export function atomicPublishImmutableFile(targetPath: string, data: Buffer | st
     }
     throw error;
   }
+  recheckDirectory?.();
 }
 
 /** 序列化团队办案日志 Markdown（YAML Frontmatter + 纯文本正文）。 */
