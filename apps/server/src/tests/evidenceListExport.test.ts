@@ -22,7 +22,7 @@ process.env.CASE_STORAGE_ROOT = storageRoot;
 
 const { createApp } = await import('../index.js');
 const { closeAllCaseWatchers, createNewCase } = await import('../caseManager.js');
-const { upsertDocument } = await import('../db.js');
+const { getDocumentPages, listDocuments, upsertDocument } = await import('../db.js');
 const {
   EVIDENCE_LIST_FIELDS,
   EVIDENCE_LIST_SKILL_PATH,
@@ -379,4 +379,38 @@ test('本案没有我方证据材料时返回 400，不生成空清单', async (
   const response = await exportEvidenceList(created.profile.caseId, {});
   assert.equal(response.statusCode, 400);
   assert.match(response.json().error as string, /尚无我方证据材料/);
+  assert.match(response.json().error, /已登记/);
+});
+
+test('移动登记件后只拦截涉及旧路径的清单，重选、手填和恢复原件后均可出件', async () => {
+  const ours = OUR_EVIDENCE_FOLDER;
+  const sibling = ours + '-不提交';
+  const { caseId, rootPath, ids } = seedCaseWithDocuments('合成证据移件', [
+    { folderPath: ours + '/附件', fileName: '甲收据.txt' },
+    { folderPath: sibling, fileName: '乙回单.txt' }
+  ]);
+  const oldRel = ours + '/附件/甲收据.txt';
+  const moved = path.join(rootPath, sibling, '甲收据.txt');
+  fs.renameSync(path.join(rootPath, oldRel), moved);
+  fs.writeFileSync(path.join(rootPath, ours, '新增未登记.txt'), '合成记录');
+  for (const payload of [{}, { documentIds: ids }]) {
+    const denied = await exportEvidenceList(caseId, payload);
+    assert.equal(denied.statusCode, 409, denied.body);
+    assert.match(denied.json().error, /甲收据.*登记.*重新选择/);
+  }
+  assert.equal(listDocuments(caseId).length, 2);
+  const selected = await exportEvidenceList(caseId, { documentIds: [ids[1], ids[1]] });
+  assert.equal(selected.statusCode, 200, selected.body);
+  assert.equal(selected.json().entries.length, 1);
+  const doc = selected.json().document;
+  for (const text of [await readDocxText(path.join(rootPath, doc.relPath)), getDocumentPages(doc.id)[0].text]) {
+    assert.match(text, /乙回单/);
+    assert.doesNotMatch(text, /甲收据|新增未登记/);
+  }
+  const manual = await exportEvidenceList(caseId, { entries: [{ name: '手填证明' }] });
+  assert.equal(manual.statusCode, 200, manual.body);
+  fs.renameSync(moved, path.join(rootPath, oldRel));
+  const restored = await exportEvidenceList(caseId, {});
+  assert.equal(restored.statusCode, 200, restored.body);
+  assert.deepEqual(restored.json().entries.map((entry: { relPath: string }) => entry.relPath), [oldRel]);
 });

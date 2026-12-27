@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { type CaseDocument } from '@litigation/shared';
 import { getCaseRow, listDocuments } from '../db.js';
 import { caseEvents } from '../caseManager.js';
+import { inspectSafeCasePath } from '../caseFiles.js';
 import { getCaseOcrStatus, runCaseIncrementalOcr } from '../caseOcrService.js';
 import { generateEvidenceListDocx, type EvidenceListEntry } from '../docxExporter.js';
 import { OUR_EVIDENCE_FOLDER, buildEvidenceListEntries, isEvidenceFolderOrChild, normalizeEvidenceListEntries } from '../evidenceListRules.js';
@@ -343,7 +344,8 @@ export function registerCaseAnalysisRoutes(app: FastifyInstance): void {
       documentIds?: string[];
     };
     const caseDocs = listDocuments(req.params.caseId);
-    const selected = body.documentIds ? [...new Set(body.documentIds)].map((id) => caseDocs.find((d) => d.id === id)) : null;
+    const byId = new Map(caseDocs.map(doc => [doc.id, doc]));
+    const selected = body.documentIds ? [...new Set(body.documentIds)].map(id => byId.get(id)) : null;
     if (selected?.some((d) => !d)) return reply.code(400).send({ error: '所选材料与当前案件不匹配' });
     // 编号/来源/页数/证明目的/原始路径统一由 evidenceListRules 产出（与 evidence-list 技能同一套规则）；
     // 手工条目（前端或对话工具传入）也先归一，服务端不再保留第二套机械拼接逻辑。
@@ -353,7 +355,22 @@ export function registerCaseAnalysisRoutes(app: FastifyInstance): void {
     const entries =
       body.entries && body.entries.length > 0 ? normalizeEvidenceListEntries(body.entries) : buildEvidenceListEntries(sourceDocs);
     if (entries.length === 0) {
-      return reply.code(400).send({ error: '本案尚无我方证据材料，请先加入并核对证据后再生成清单' });
+      return reply.code(400).send({ error: '本案尚无我方证据材料可列入清单。默认只收录我方证据目录中已登记的文件，请先登记或重新选择材料' });
+    }
+    // 只核对本次清单中的登记件，手填条目及未选中的历史登记不阻塞出件。
+    for (const entry of entries) {
+      if (!entry.docId) continue;
+      const registeredPath = byId.get(entry.docId)?.relPath.replace(/\\/g, '/');
+      if (!registeredPath || (entry.relPath && registeredPath !== entry.relPath)) {
+        return reply.code(400).send({ error: '证据条目与本案登记路径不匹配，请重新选择材料' });
+      }
+      try {
+        inspectSafeCasePath(caseRow.rootPath, registeredPath, 'file');
+      } catch {
+        return reply.code(409).send({
+          error: `登记文件已失效或不可用：${registeredPath}。默认仅按已登记材料生成，请恢复原文件或按新路径登记后重新选择有效材料。`
+        });
+      }
     }
 
     const created = await generateEvidenceListDocx({
