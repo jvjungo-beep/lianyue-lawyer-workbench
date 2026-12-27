@@ -561,11 +561,73 @@ class ProcessingSources(unittest.TestCase):
         self.gateway.calls.clear()
         return result["job"]
 
+    def assert_unsealable(self, old):
+        revision = old["revision_id"]
+        with self.assertRaises(ProcessingConflict) as rejected:
+            self.service.review_revision(revision, "合成复核", True)
+        self.assertEqual(rejected.exception.code, "revision_rebuild_required")
+        self.assertIn("同步变更", rejected.exception.message)
+        self.assertEqual(self.service.get_tables(CASE, revision), old)
+        with self.assertRaises(ProcessingConflict):
+            self.service.get_export(CASE, revision)
+
+    def test_legacy_candidate_requires_explicit_sync_and_new_confirmation(self):
+        job = self.legacy_page_result()
+        old, original = self.tables_and_markdown()
+        self.assert_unsealable(old)
+        self.assertEqual(self.gateway.calls, [])
+        with patch.object(self.provider, "get_page", side_effect=AssertionError("不应重读当前页")):
+            new_job = self.sync()["job"]
+        self.assertNotEqual(new_job["snapshot_id"], job["snapshot_id"])
+        self.assertEqual([r["materials"][0]["material_id"] for r in self.gateway.calls], ["A"])
+        fresh, markdown = self.tables_and_markdown()
+        self.assertNotEqual(fresh["revision_id"], old["revision_id"])
+        self.assertIn("P1-2", original)
+        self.assertNotIn("P1-2", markdown)
+        self.assertEqual(self.service.get_tables(CASE, old["revision_id"])["status"], "superseded")
+        with self.assertRaises(ProcessingConflict):
+            self.service.get_export(CASE)
+        self.service.review_revision(fresh["revision_id"], "重新复核", True)
+        self.assertEqual(self.service.get_export(CASE)["markdown"], markdown)
+
+    def test_review_checks_the_frozen_pages_and_both_reviewed_outputs(self):
+        for index, sql in enumerate((
+            "UPDATE units SET checkpoint_json='{}' WHERE kind='prepare' AND job_id=?",
+            "UPDATE model_tasks SET request_json='{}' WHERE job_id=?",
+            "UPDATE revisions SET structured_json='{}' WHERE job_id=?",
+            "UPDATE revisions SET markdown=markdown || '另附未核内容' WHERE job_id=?",
+        )):
+            with self.subTest(sql=sql):
+                self.provider.add("A", ["2026年9月1日 合成材料"], str(index))
+                job = self.sync()["job"]
+                with self.service.storage.transaction() as connection:
+                    connection.execute(sql, (job["job_id"],))
+                old = self.service.get_tables(CASE)
+                self.gateway.calls.clear()
+                with patch.object(self.provider, "get_page", side_effect=AssertionError("不应读现件")):
+                    self.assert_unsealable(old)
+                self.assertEqual(self.gateway.calls, [])
+                self.assertEqual(self.sync()["job"]["state"], "completed")
+                fresh, markdown = self.tables_and_markdown()
+                self.assertNotEqual(old["revision_id"], fresh["revision_id"])
+                self.assertNotIn("另附未核内容", markdown)
+                self.assertEqual(len(self.gateway.calls), int(index == 1))
+
+    def test_review_valid_candidate_uses_frozen_original_after_provider_change(self):
+        self.sync()
+        old, original = self.tables_and_markdown()
+        self.provider.add("A", ["换件后另稿"], "v2")
+        with patch.object(self.provider, "get_page", side_effect=AssertionError("不应读现件")):
+            self.service.review_revision(old["revision_id"], "核对冻结原件", True)
+        self.assertEqual(self.service.get_export(CASE)["markdown"], original)
+
     def test_new_job_rechecks_only_legacy_range_and_keeps_the_seal(self):
         self.legacy_page_result()
         tables, old = self.tables_and_markdown()
         self.assertIn("A.txt P1-2", old)
-        self.service.review_revision(tables["revision_id"], "合成复核", True)
+        # 只有旧版规则能封存这份历史稿。
+        with patch("app.processing.service._PAGE_TAIL", re.compile(r"(?!)")):
+            self.service.review_revision(tables["revision_id"], "合成复核", True)
         self.provider.add("C", ["2026年7月2日 新材料"])
         result = self.sync()
         self.assertEqual(result["job"]["state"], "completed")
