@@ -433,16 +433,26 @@ test('342 半风险合同旧描述不能截取金额片段，完整金额和中�
   for (const [partyType, kind] of [['individual', 'civil_contract'], ['organization', 'civil_contract_org']]) {
     const ctx = fixture();
     const contract = { ...base, partyType, documentKinds: [kind] };
-    for (const amount of ['2千元', '2亿元', '2 千 元', '2.5億', '2万亿', '2百万元', '2美元', '2k', '2加元', '.5万元']) {
+    for (const amount of [
+      '2千元', '2亿元', '2 千 元', '2.5億', '2万亿', '2百万元', '2美元', '2k', '2加元', '.5万元',
+      '2万亿元', '2万加元', '2万人民币加元', '2万整亿元'
+    ]) {
       const input = { ...contract, feeDesc: '前期' + amount + '加回款5%' };
       const result = await ctx.generate(input);
       assert.equal(result.statusCode, 400, result.body);
       assert.match(result.json().message, /金额.*单位|单位.*金额/);
     }
+    for (const amount of ['2,00元', '2.005万元', '2万另计2000元']) {
+      const result = await ctx.generate({ ...contract, feeDesc: '前期' + amount + '加回款5%' });
+      assert.equal(result.statusCode, 400, result.body);
+    }
     ctx.untouched();
     for (const [feeDesc, amount, rate] of [
       ['前期2万元加回款5%', '20000', '5'], ['前期2000加回款5%', '2000', '5'],
       ['前期2万+5%', '20000', '5'], ['前期2万再加回款5%', '20000', '5'],
+      ['前期2万人民币，按回款5%', '20000', '5'], ['前期2万整加回款5%', '20000', '5'],
+      ['前期2万并按回款的5%收费', '20000', '5'], ['前期2万加上回款金额的5%', '20000', '5'],
+      ['前期2000另计回款额的5%', '2000', '5'], ['前期2万另收实际回款的百分之五', '20000', '5'],
       ['前期2,000.15元，按执行回款12.5%', '2000.15', '12.5'],
       ['前期3000元+回款额的百分之五', '3000', '5']
     ]) {

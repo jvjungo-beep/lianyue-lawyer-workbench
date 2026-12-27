@@ -105,7 +105,11 @@ def parse_fee_342(desc, fee_type, *, contract=True):
     # 不能把“2千元”“2亿元”“2万亿”截成可由 _money 解析的前缀。
     if contract:
         following = s[amount.end():].lstrip()
-        boundary = re.match(r'[，,、；;。+＋）)]|(?:另|再)?(?:加|及|与|和)?\s*(?:$|按|后期|风险|律师费|(?:执行|实际)?回款)', following)
+        # “人民币”“整”之后仍需完整收尾；“加”须接回款等明确表述，不能截掉“加元”。
+        following = re.sub(r'^(?:人民币\s*)?(?:整\s*)?', '', following)
+        boundary = re.match(
+            r'[，,、；;。+＋）)]|(?:并|另[计收]|(?:另|再)?(?:加上?|及|与|和)?)\s*'
+            r'(?:$|按|后期|风险|律师费|(?:执行|实际)?回款)', following)
         if s[:amount.start()].endswith(('.', '．')) or (not amount.group().endswith('元') and not boundary):
             fail('半风险收费前期金额单位无法完整识别，请使用纯数字、元或万元')
     m = _money(amount.group())
