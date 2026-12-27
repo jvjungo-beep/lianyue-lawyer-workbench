@@ -452,7 +452,12 @@ export function exportCriminalReviewArtifacts(
     ...run, artifacts: [], artifactFiles: {},
     generatedFilePaths: { ...run.generatedFilePaths }, generatedSha256: { ...run.generatedSha256 }
   };
-  if (options?.completedAt) {
+  // 成功汇总仍有效的文件不等于冻结批次完成。再次续阅也不能把已换件变成已阅。
+  if (options?.completedAt && run.files.some(file => file.sourceInvalidated)) {
+    staged.status = 'failed';
+    staged.completedAt = undefined;
+    staged.progress = { ...run.progress, action: '冻结文件已换件，本批未完成，仅保留已核对部分的阶段性成果' };
+  } else if (options?.completedAt) {
     staged.status = 'completed';
     staged.completedAt = options.completedAt;
     staged.progress = { ...run.progress, action: '本冻结批次阅卷与 MD 成果生成完成' };

@@ -421,7 +421,19 @@ for (const changed of ['PDF', 'OCR MD', 'PDF异常', 'OCR MD异常']) {
     log.length = 0;
     const second = service(true);
     await second.resume(caseId, partial.runId);
-    const current = await waitForRun(second, caseId, r => r.status === 'completed');
+    const current = await waitForRun(second, caseId, () => !second.hasActiveOperation(caseId));
+    // 原断言 completed 与换件不得报整批完成冲突。保留原有好件汇总、检查点及登记断言。
+    assert.equal(current.status, 'failed');
+    assert.equal(current.completedAt, undefined);
+    assert.equal(current.artifacts.length, 4);
+    assert.match(current.error || '', /重新预检/);
+    for (const artifact of current.artifacts) {
+      const body = fs.readFileSync(path.join(rootPath, artifact.relPath), 'utf8');
+      assert.match(body, /阶段性.*部分文件/);
+      assert.match(body, /批次状态：failed/);
+      assert.match(body, /旧检查点已失效/);
+      assert.equal(listDocuments(caseId).find(doc => doc.relPath === artifact.relPath)?.sha256, sha256(body));
+    }
     assert.deepEqual(log.map(r => JSON.parse(r.user).chunk || r.purpose), [2, 'final_synthesis']);
     assert.deepEqual(current.checkpoints, otherCheckpoints);
     const failed = current.files.find(file => file.path === source)!;
@@ -466,7 +478,9 @@ test('阶段稿后换件保留历史文件，只同步当前过程页和仍可�
     log.length = 0;
     const second = new CriminalReviewService({ parseNativePdf: nativeParser(), model: base });
     await second.resume(caseId, previous.runId);
-    const current = await waitForRun(second, caseId, r => r.status === (mixed ? 'completed' : 'failed'));
+    const current = await waitForRun(second, caseId, () => !second.hasActiveOperation(caseId));
+    assert.equal(current.status, 'failed');
+    assert.equal(current.completedAt, undefined);
     assert.equal(read(previous.outputDir + '/source-sha.json'), snapshot);
     assert.deepEqual(current.checkpoints.map(cp => cp.path), files.slice(1));
     assert.deepEqual(log.map(request => request.purpose), mixed ? ['final_synthesis'] : []);
@@ -656,7 +670,9 @@ test('M6-48 汇总等待、异常和取消均核对冻结件，旧稿不发布�
     assert.equal(read('source-sha.json'), frozen);
     if (mode === 'missing') fs.renameSync(changed + '.offline', changed);
     await next.resume(caseId, current.runId);
-    const finished = await waitForRun(next, caseId, r => r.status === 'completed');
+    const finished = await waitForRun(next, caseId, () => !next.hasActiveOperation(caseId));
+    assert.equal(finished.status, mode === 'missing' ? 'completed' : 'failed');
+    assert.equal(!!finished.completedAt, mode === 'missing');
     assert.equal(finished.checkpoints.length, current.checkpoints.length);
     assert.equal(finished.artifacts.length, 4);
     for (const artifact of finished.artifacts) {
