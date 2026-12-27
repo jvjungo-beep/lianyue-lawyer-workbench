@@ -601,6 +601,41 @@ test('M4 长文件名随案发布保留完整字符、版别和扩展名，原�
   }
 });
 
+test('M4-37 首次缺可选件允许重试，已交付底稿引用的清洁版不可随清单掉行', async () => {
+  const target = makeCase('三件随案对照');
+  const db = getDb();
+  for (const missingFirst of [true, false]) {
+    const record = await submitContractReview({
+      fileName: '合成原件.docx', buffer: await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为合成市。']),
+      role: '甲方', mode: 'full-fix', reviewEngine: 'rules'
+    });
+    const row = db.prepare('SELECT clean_path FROM contract_reviews WHERE id = ?').get(record.id)!;
+    if (missingFirst) fs.renameSync(String(row.clean_path), row.clean_path + '.aside');
+    const submit = () => app.inject({ method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
+      headers: UI_HEADERS, payload: { mode: 'link_case', caseId: target.profile.caseId, confirm: true } });
+    const first = await submit();
+    assert.equal(first.statusCode, 200, first.body);
+    const { artifacts } = first.json() as import('@litigation/shared').ContractReviewConversionResponse;
+    assert.equal(artifacts.length, missingFirst ? 3 : 4);
+    const reportPath = path.join(target.rootPath, artifacts.find(a => a.kind === 'report')!.caseRelPath);
+    const link = JSON.parse(fs.readFileSync(reportPath, 'utf8')).data.emitted.clean.path;
+    if (missingFirst) {
+      assert.equal(link, '');
+      assert.equal((await submit()).json().alreadyConverted, true);
+    } else {
+      assert.equal(link, artifacts.find(a => a.kind === 'clean')!.caseRelPath);
+      fs.renameSync(path.join(target.rootPath, link), path.join(target.rootPath, link + '.aside'));
+      const list = db.prepare('SELECT converted_artifacts_json AS items FROM temp_projects WHERE id = ?').get(record.tempProjectId)!;
+      const remaining = JSON.parse(String(list.items)).filter((item: { kind: string }) => item.kind !== 'clean');
+      db.prepare('UPDATE temp_projects SET converted_artifacts_json = ? WHERE id = ?').run(JSON.stringify(remaining), record.tempProjectId);
+      const response = await submit();
+      assert.equal(response.statusCode, 409, response.body);
+      assert.equal(response.json().code, 'CONTRACT_TRANSFER_INCOMPLETE');
+      assert.equal(fs.existsSync(path.join(target.rootPath, link)), false);
+    }
+  }
+});
+
 test('M4 缺少可选成果仍可转正，实际清单不声称复制了缺件', async () => {
   const target = makeCase('只复制原件合成目标');
   const record = await submitContractReview({

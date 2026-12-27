@@ -1154,13 +1154,14 @@ function prepareTransferFiles(project: TempProjectRow, reviews: ReviewRow[]): Tr
 
 const TRANSFER_CONFLICT_HINT = '如果旧版转正曾中断，请先核对已建的常年顾问容器、当事人和已有随案副本，避免反复同名重试。';
 
-function transferTargetExists(target: string, digest: string): boolean {
+function readTransferTarget(target: string, digest: string): Buffer | undefined {
   const stat = fs.lstatSync(target, { throwIfNoEntry: false });
-  if (!stat) return false;
-  if (!stat.isFile() || sha256File(target) !== digest) {
+  if (!stat) return;
+  const bytes = stat.isFile() ? fs.readFileSync(target) : undefined;
+  if (!bytes || sha256(bytes) !== digest) {
     throw new ContractReviewError(`目标案件目录已有不同内容的同名文件，拒绝覆盖：${path.basename(target)}。${TRANSFER_CONFLICT_HINT}`, 409, 'CONTRACT_CONVERT_CONFLICT');
   }
-  return true;
+  return bytes;
 }
 
 function checkedDirectory(caseId: string, options: CaseDirectoryCheck) {
@@ -1213,8 +1214,20 @@ function transferBatch(caseId: string, projectId: string, expected?: string) {
     withVerifiedSyncDirectory(dir, recheck, stable => {
       checkConflicts(stable, files);
       for (const { artifact, digest } of files) {
-        if (!digest || !transferTargetExists(targetOf(artifact, stable), digest)) {
+        const bytes = digest && readTransferTarget(targetOf(artifact, stable), digest);
+        if (!bytes) {
           throw new ContractReviewError('随案附件缺失或缺少可核对的摘要，请核对原转正清单及案卷', 409, 'CONTRACT_TRANSFER_INCOMPLETE');
+        }
+        if (artifact.kind !== 'report') continue;
+        // The verified case copy records which optional files actually shipped.
+        // Its empty paths are deliberate. Later supplements cannot change this batch.
+        const report = JSON.parse(bytes.toString('utf8'));
+        const emitted = (report?.data ?? report)?.emitted;
+        for (const kind of ['redline', 'clean'] as const) {
+          const referenced = emitted?.[kind]?.path;
+          if (referenced && !files.some(f => f.artifact.kind === kind && f.artifact.caseRelPath === referenced)) {
+            throw new ContractReviewError('随案底稿引用的附件不在转正清单中，请核对原交付记录', 409, 'CONTRACT_TRANSFER_INCOMPLETE');
+          }
         }
       }
     });
@@ -1245,7 +1258,7 @@ function transferBatch(caseId: string, projectId: string, expected?: string) {
     }
     const pending = withVerifiedSyncDirectory(dir, recheck, stable => {
       checkConflicts(stable, files);
-      return files.filter(file => !transferTargetExists(targetOf(file.artifact, stable), file.digest));
+      return files.filter(file => !readTransferTarget(targetOf(file.artifact, stable), file.digest));
     });
     for (const file of pending) {
       const bytes = file.reportBytes ?? readReviewArtifact(file.sourcePath, file.digest, file.artifact.kind === 'original').bytes;
@@ -1264,7 +1277,7 @@ function transferBatch(caseId: string, projectId: string, expected?: string) {
           uncertain = inTarget(target => !!fs.lstatSync(target, { throwIfNoEntry: false }));
           throw error;
         }
-        if (inTarget(target => transferTargetExists(target, file.digest))) continue;
+        if (inTarget(target => readTransferTarget(target, file.digest))) continue;
         throw new ContractReviewError('目标案件文件状态发生变化，请重试', 409, 'CONTRACT_CONVERT_CONFLICT');
       }
       uncertain = true;
@@ -1273,7 +1286,7 @@ function transferBatch(caseId: string, projectId: string, expected?: string) {
         inTarget(target => {
           const stat = fs.lstatSync(target, { bigint: true });
           if (stat.dev !== created.dev || stat.ino !== created.ino || stat.ctimeNs !== created.ctimeNs ||
-              !transferTargetExists(target, file.digest)) throw new Error('随案文件已改变');
+              !readTransferTarget(target, file.digest)) throw new Error('随案文件已改变');
           recheck();
           fs.unlinkSync(target);
         });
