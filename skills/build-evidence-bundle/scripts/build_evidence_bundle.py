@@ -652,7 +652,8 @@ def _field_binding_amount_errors(item: dict[str, Any]) -> list[str]:
                     errors.append(f"calculation_results 第{index}项必须保存非空 source_refs")
                 if abs(computed - declared) > 0.005:
                     errors.append(f"calculation_results 第{index}项的 expression 与 result 不一致")
-                calculation_values.append(declared)
+                # 复算值和申报值均须直接对照净额与采用额，避免两次容差叠加。
+                calculation_values.extend((computed, declared))
             if amount_kind == "net_outstanding":
                 selected_net = _numeric_amount(value.get("net_outstanding"))
                 adopted = _numeric_amount(value.get("adopted_amount"))
