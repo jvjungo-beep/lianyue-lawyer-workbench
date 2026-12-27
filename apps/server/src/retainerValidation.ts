@@ -321,15 +321,30 @@ const explicitPercent = new RegExp(
 const rangeConnector = /(?:[至~〜−…\p{Pd}]|到(?!账|帳|帐|款|期|手|位))/u;
 const rateAtStart = new RegExp('%' + rangeConnector.source, 'u');
 const rateAtEnd = new RegExp(/(?:^|[\d零一二三四五六七八九十百])/.source + rangeConnector.source +
-  /(?:$|[^\d零一二三四五六七八九十百%,;、。；.!?！？]*%)/.source, 'u');
-// 带单位的金额、期次可单独加括号。紧接这类数量的 < 和 > 是比较符。
-const quantity = '(?:第)?' + riskNumber.source + '(?:[百千万萬亿億]?[元圆]|[期笔次年月周日天])';
+  /(?:$|[^%,;、。；.!?！？]*%)/.source, 'u');
+
+// 数量与费率采用不同语法。只有数量能使用千分位、金额量级或期次单位。
+const amountNumber = /(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|[零一二三四五六七八九十百千万萬亿億点]+)/;
+// “一百”也可能是完整的费率端点，不能仅凭“百”当作金额。明确的“百元”和“万”等数量保留。
+const quantity = '(?:第)?' + amountNumber.source + '(?:[百千万萬亿億]*[元圆]|[千万萬亿億]+|[期笔次年月周日天])';
 const comparison = new RegExp('[<>]=?(?=' + quantity + '(?!>))', 'g');
-const groupedNumber = new RegExp('^(?:' + riskNumber.source + '|' + quantity + ')$');
+const groupedQuantity = new RegExp('^' + quantity);
+const independentQuantity = new RegExp(quantity, 'g');
+const endpoint = /[\d零一二三四五六七八九十百%]$/;
+
+function rangeGroup(prefix: string, group: string): string {
+  // 保留数量及比例两种信息，如「（第3期，按5%）」；同括附注里的数字不能拼进比例。
+  const measured = groupedQuantity.exec(group)?.[0];
+  if (group.includes('%')) return (measured ?? '') + '%';
+  // 紧随端点的说明不隔开连接符；同括的独立数字仍是可能的区间端点。
+  if (endpoint.test(prefix)) return '';
+  return measured ?? (riskNumber.test(group) ? '0' : '');
+}
 
 function hasRiskRange(text: string): boolean {
   if (!rangeConnector.test(text)) return false;
-  const isRange = (value: string) => rateAtStart.test(value) || rateAtEnd.test(value);
+  // 有单位的独立数量才隔开区间与后续比例，单纯出现另一数字（如“第2档”）不能消除歧义。
+  const isRange = (value: string) => rateAtStart.test(value) || rateAtEnd.test(value.replace(independentQuantity, '。'));
   // 从内到外检查每层附注。数值分组保留端点，文字附注不隔断区间，也不吞掉其中的比例。
   const stack: { prefix: string; quote: string }[] = [];
   let part = '';
@@ -341,9 +356,7 @@ function hasRiskRange(text: string): boolean {
     } else if (/[\p{Pe}\p{Pf}>]/u.test(c) || quote) {
       const parent = stack.pop();
       if (!parent || isRange(part)) return true;
-      // 仅保留是否有数字，不拼接数值。已读到比例后的括注不能隔开后继的区间符。
-      const number = groupedNumber.test(part) && !parent.prefix.endsWith('%');
-      part = parent.prefix + (part.includes('%') ? '%' : number ? '0' : '');
+      part = parent.prefix + rangeGroup(parent.prefix, part);
     } else {
       part += c;
     }
