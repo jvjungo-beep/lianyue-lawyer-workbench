@@ -10,12 +10,13 @@ const TERM = String.raw`(?:壹年|贰年|叁年|一年|二年|两年|三年|半�
 // Table row on 查封/扣押/冻结财产通知书: 实施保全措施时间 + 保全期限 + 保全到期日.
 const TABLE_ROW_RE = new RegExp(String.raw`${DATE}\s*${TERM}\s*${DATE}`, 'g');
 // Prose form: "冻结期限至 2027 年 5 月 27 日" / "查封期限自…至…".
-const EXPLICIT_RANGE_RE = new RegExp(String.raw`(?:期限|期间)\s*自\s*${DATE}\s*起?\s*至\s*${DATE}`, 'g');
+// “自…日起，至…”的折行拼接和起点核验使用同一段明示区间。
+const RANGE_START = new RegExp(String.raw`自\s*${DATE}\s*(?:起\s*)?(?:[，,]\s*)?至`);
+const EXPLICIT_RANGE_RE = new RegExp(String.raw`(?:期限|期间)\s*${RANGE_START.source}\s*${DATE}`, 'g');
 const PROSE_RE = new RegExp(String.raw`(?:查封|冻结|扣押|保全)[^\n。；;]{0,40}?(?:\r?\n[ \t]*(?:期限|期间)?)?至\s*${DATE}`, 'g');
 const PROCEDURAL_DEADLINE_RE = /补交|补正|补充提交|补缴|提交.{0,8}(?:材料|申请书)|(?:申请|材料).{0,8}(?:递交|提交)期限/;
 const PRESERVATION_RELEASED_RE = /解除|解封|撤销|已到期|期满失效/;
 const PRINTED_DATE = new RegExp(DATE);
-const RANGE_START = new RegExp('自\\s*' + DATE + '\\s*起?\\s*至');
 
 function toIsoDate(year: string, month: string, day: string): string | null {
   const y = Number(year);
@@ -45,7 +46,7 @@ function joinPreservationLines(text: string): string {
     const continuesMeasure = action && term && (!term[1] || term[1] === action) &&
       !PRINTED_DATE.test(previous.slice(previous.lastIndexOf(action))) && !PRESERVATION_RELEASED_RE.test(previous);
     const continuesRequest = /(?:补交|补正|补充提交|补缴|提交)(?:保全(?:申请)?)?$/.test(previous)
-      && /^\s*(?:保全)?(?:申请书|申请材料|材料)/.test(line);
+      && /^\s*(?:(?:财产)?保全)?(?:申请书|申请材料|材料)/.test(line);
     if (continuesMeasure || continuesRequest) {
       lines[lines.length - 1] += ' ' + line.trimStart();
     } else {

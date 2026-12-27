@@ -193,6 +193,24 @@ test('同一明示区间核对起始日，正文允许同日且不影响相邻�
   assert.deepEqual(expiries('冻结甲银行账户\n2028年4月8日 一年 2027年4月8日'), []);
 });
 
+test('明示起止日之间的逗号和折行不跳过起点，财产保全申请的补交动作保持关联', () => {
+  const house = '查封乙房产，期限至2027年4月8日。';
+  const bank = '冻结甲银行账户，冻结期限自';
+  const valid = expiries(house);
+  assert.deepEqual(valid.map(item => [item.eventDate, item.propertySummary]), [['2027-04-08', '不动产']]);
+  for (const separator of ['，', '，\n', ',', ',\r\n']) {
+    const end = '起' + separator + '至2027年4月3日。';
+    for (const start of ['2027年2月31日', '2028年4月3日']) {
+      assert.deepEqual(expiries(bank + start + end + house), valid);
+    }
+    assert.deepEqual(expiries(bank + '2027年4月3日' + end + house).map(item => item.eventDate),
+      ['2027-04-03', '2027-04-08']);
+  }
+  for (const link of ['', '\n', '\r\n  ']) {
+    assert.deepEqual(expiries('请补交' + link + '财产保全申请材料，期限至2027年4月3日。' + house), valid);
+  }
+});
+
 test('保全候选排除程序性日期和期限推算，定位保留文本行段', () => {
   for (const text of ['补交保全申请材料的期限延长至2027年4月1日。', '保全申请材料的补交期限延长至2027年4月1日。', '冻结银行存款，期限一年。', '冻结期限至2027年2月30日。']) {
     assert.deepEqual(expiries(text), []);
