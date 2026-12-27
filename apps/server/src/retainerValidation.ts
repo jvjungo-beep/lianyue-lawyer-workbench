@@ -322,7 +322,10 @@ const rangeConnector = /(?:[至~〜−…\p{Pd}]|到(?!账|帳|帐|款|期|手|�
 const rateAtStart = new RegExp('%' + rangeConnector.source, 'u');
 const rateAtEnd = new RegExp(/(?:^|[\d零一二三四五六七八九十百])/.source + rangeConnector.source +
   /(?:$|[^\d零一二三四五六七八九十百%,;、。；.!?！？]*%)/.source, 'u');
-const groupedNumber = new RegExp('^' + riskNumber.source + '$');
+// 带单位的金额、期次可单独加括号。紧接这类数量的 < 和 > 是比较符。
+const quantity = '(?:第)?' + riskNumber.source + '(?:[百千万萬亿億]?[元圆]|[期笔次年月周日天])';
+const comparison = new RegExp('[<>]=?(?=' + quantity + '(?!>))', 'g');
+const groupedNumber = new RegExp('^(?:' + riskNumber.source + '|' + quantity + ')$');
 
 function hasRiskRange(text: string): boolean {
   if (!rangeConnector.test(text)) return false;
@@ -330,7 +333,7 @@ function hasRiskRange(text: string): boolean {
   // 从内到外检查每层附注。数值分组保留端点，文字附注不隔断区间，也不吞掉其中的比例。
   const stack: { prefix: string; quote: string }[] = [];
   let part = '';
-  for (const c of text) {
+  for (const c of text.replace(comparison, '=')) {
     const quote = c === '"' || c === "'";
     if (/[\p{Ps}\p{Pi}<]/u.test(c) || (quote && stack.at(-1)?.quote !== c)) {
       stack.push({ prefix: part, quote: quote ? c : '' });
@@ -338,7 +341,9 @@ function hasRiskRange(text: string): boolean {
     } else if (/[\p{Pe}\p{Pf}>]/u.test(c) || quote) {
       const parent = stack.pop();
       if (!parent || isRange(part)) return true;
-      part = parent.prefix + (part.includes('%') ? '%' : groupedNumber.test(part) ? part : '');
+      // 仅保留是否有数字，不拼接数值。已读到比例后的括注不能隔开后继的区间符。
+      const number = groupedNumber.test(part) && !parent.prefix.endsWith('%');
+      part = parent.prefix + (part.includes('%') ? '%' : number ? '0' : '');
     } else {
       part += c;
     }
