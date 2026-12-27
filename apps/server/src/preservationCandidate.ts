@@ -10,11 +10,15 @@ const TERM = String.raw`(?:壹年|贰年|叁年|一年|二年|两年|三年|半�
 // Table row on 查封/扣押/冻结财产通知书: 实施保全措施时间 + 保全期限 + 保全到期日.
 const TABLE_ROW_RE = new RegExp(String.raw`${DATE}\s*${TERM}\s*${DATE}`, 'g');
 // Prose form: "冻结期限至 2027 年 5 月 27 日" / "查封期限自…至…".
-// 起始日由紧邻“至”的完整日历日期识别，不依赖是否用了“自”字。
-const RANGE_START = new RegExp(String.raw`${DATE}\s*(?:起\s*)?(?:[，,]\s*)?至`);
-const EXPLICIT_RANGE_RE = new RegExp(String.raw`(?:期限|期间)\s*(?:为|[：:])?\s*(?:自|从)?\s*${RANGE_START.source}\s*${DATE}`, 'g');
+// 以期限动词定位首日，只在同一事项内跨过起算时刻或含首日等说明。
+const DECLARED_START = new RegExp(String.raw`(?:期限|期间)\s*(?:为\s*)?[：:]?\s*(?:自|从)?\s*${DATE}`);
+// 仅续接起算相关词，不能把下一行的另一财产拼进本项。
+const SAME_PERIOD = String.raw`(?:[\s，,（）()：:\d零一二三四五六七八九十]|起算|起计|起|开始|计算|执行|不?含|包括|当日|该日|本日|首日|起始日|上午|下午|时|点|分|秒){0,32}`;
+const EXPLICIT_RANGE_RE = new RegExp(String.raw`${DECLARED_START.source}${SAME_PERIOD}至\s*${DATE}`, 'g');
+const RANGE_START = new RegExp(String.raw`${DATE}\s*(?:起算|起计|起|开始)?\s*(?:[，,]\s*)?至`);
 const PROSE_RE = new RegExp(String.raw`(?:查封|冻结|扣押|保全)[^\n。；;]{0,80}?(?:\r?\n[ \t]*(?:期限|期间)?)?至\s*${DATE}`, 'g');
-const PROCEDURAL_DEADLINE_RE = /补交|补正|补充提交|补缴|(?:提交|递交).{0,12}(?:材料|申请书)|保全(?:申请材料|申请书|材料)|(?:申请|材料).{0,8}(?:递交|提交)期限/;
+// 列表中的“财产保全担保函”是提交对象。即使提交动作在上行，也不是对财产采取保全。
+const PROCEDURAL_DEADLINE_RE = /补交|补正|补充提交|补缴|补件|(?:提交|递交).{0,12}(?:材料|申请书)|保全(?:申请材料|申请书|材料|担保(?:函|书|材料)|保险保函)|(?:申请|材料).{0,8}(?:递交|提交)期限/;
 const PRESERVATION_RELEASED_RE = /解除|解封|撤销|已到期|期满失效/;
 const PRINTED_DATE = new RegExp(DATE);
 
@@ -136,7 +140,7 @@ export function extractPreservationExpiries(pages: DocumentPage[]): Preservation
           if (PROCEDURAL_DEADLINE_RE.test(segment.slice(0, PROSE_RE.lastIndex).replace(/\s+/g, ''))) continue;
           const expiry = toIsoDate(match[1], match[2], match[3]);
           if (!expiry) continue;
-          const start = match[0].match(RANGE_START);
+          const start = match[0].match(DECLARED_START) ?? match[0].match(RANGE_START);
           if (start) {
             const implemented = toIsoDate(start[1], start[2], start[3]);
             if (!implemented || implemented > expiry) continue;

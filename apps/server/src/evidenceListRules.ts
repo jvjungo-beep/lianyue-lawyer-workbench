@@ -92,6 +92,8 @@ export interface EvidenceListEntryInput {
   purpose?: string;
   relPath?: string;
   docId?: string;
+  /** 兼容直接请求中的登记标识别名。 */
+  documentId?: string;
 }
 
 /** 构建入口只需要材料的登记元数据，不需要读取原件内容。 */
@@ -264,7 +266,7 @@ export function normalizeEvidenceListEntry(entry: EvidenceListEntryInput, positi
     pageCount: normalizePageCount(entry.pageCount),
     purpose: normalizePurposeText(entry.purpose, name),
     relPath: normalizeSlashes(entry.relPath || ''),
-    ...(entry.docId ? { docId: entry.docId } : {})
+    ...((entry.docId ?? entry.documentId) ? { docId: entry.docId ?? entry.documentId } : {})
   };
 }
 

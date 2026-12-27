@@ -2,8 +2,9 @@ import { createHash } from 'node:crypto';
 import type { Stats } from 'node:fs';
 import type { CaseDocument, DocumentPage, PartyPosition, ProfileExtractionField } from '@litigation/shared';
 import { inspectSafeCasePath, readSafeCaseFile } from '../../caseFiles.js';
-import { readOcrOutputOrigin, type ProtectedCaseOcrFileEntry, OCR_MANIFEST_REL, OCR_OUTPUT_DIR } from '../../caseOcrService.js';
+import { isEditedOcrOutput, readOcrOutputOrigin, type ProtectedCaseOcrFileEntry, OCR_MANIFEST_REL, OCR_OUTPUT_DIR } from '../../caseOcrService.js';
 import { isIgnoredSyncNoiseFile } from '../../nutstoreGuard.js';
+import { listTemplateGenerationRecords } from '../../templateRegistry.js';
 import { splitPlainTextByLines } from '../../docParser.js';
 
 export const MAX_PROFILE_DISK_BYTES = 20 * 1024 * 1024;
@@ -11,6 +12,22 @@ interface OcrOrigin { path: string; sha: string; stamp: string }
 export interface ProfileSourceVersion { sha: string; stamp: string; ocr?: OcrOrigin }
 export interface ProfileSourceSnapshot extends ProfileSourceVersion { pages?: DocumentPage[] }
 export interface CandidateBasis extends ProfileSourceVersion { context: string }
+
+/** 取材、展示与采纳各自重读本案留痕。只排除原路径、原摘要均匹配的生成件。 */
+export function profileGeneratedFiles(caseId: string, rootPath: string, warnings: string[] = []) {
+  const outputs = new Map<string, Set<string>>();
+  for (const record of listTemplateGenerationRecords(caseId, rootPath, warnings, { backfill: false })) {
+    for (const file of record.outputFiles) {
+      if (typeof file?.relPath !== 'string' || !file.relPath ||
+          typeof file.sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(file.sha256)) continue;
+      const key = file.relPath.replace(/\\/g, '/').normalize('NFC');
+      const digests = outputs.get(key) ?? new Set<string>();
+      digests.add(file.sha256.toLowerCase());
+      outputs.set(key, digests);
+    }
+  }
+  return outputs;
+}
 
 export function fileStamp(stat: Stats): string {
   return createHash('sha256').update([stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':')).digest('hex');
@@ -27,11 +44,14 @@ function profileOcrOrigin(
   } catch { /* 缺失或不可读的清单不能证明手改，继续核对原始来源头。 */ }
   const entry = entries.find(item => typeof item?.outputRelPath === 'string' &&
     item.outputRelPath.normalize('NFC') === source.normalize('NFC'));
-  const original = entry ? entry.outputSha256 : entries.find(item => item?.priorOutputDigests?.[source])?.priorOutputDigests?.[source];
-  if (typeof original === 'string' && /^[a-f0-9]{64}$/i.test(original) && original.toLowerCase() !== sha) return;
+  const prior = !entry ? entries.find(item => item?.priorOutputDigests?.[source]) : undefined;
+  const original = entry?.outputSha256 ?? prior?.priorOutputDigests?.[source];
   const origin = readOcrOutputOrigin(output, source);
+  if (typeof original === 'string' && /^[a-f0-9]{64}$/i.test(original) && original.toLowerCase() !== sha &&
+      isEditedOcrOutput(output, original.toLowerCase(), entry?.outputBasis ?? prior?.priorOutputBases?.[source],
+        entry?.sha256, origin?.sha)) return;
   if (!origin) {
-    if (entry?.lastOcrAt || entry?.outputSha256 || entry?.status === 'done') throw new Error('OCR 来源头缺失');
+    if (prior || entry?.lastOcrAt || entry?.outputSha256 || entry?.status === 'done') throw new Error('OCR 来源头缺失');
     return;
   }
   const { path, sha: expected } = origin;

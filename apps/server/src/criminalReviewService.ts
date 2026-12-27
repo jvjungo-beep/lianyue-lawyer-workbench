@@ -25,7 +25,7 @@ import {
   type DocumentPage,
   type QwenReasoningEffort
 } from '@litigation/shared';
-import { getCaseRow, listDocuments, saveDocumentPages, upsertDocument } from './db.js';
+import { getCaseRow, listDocuments, saveDocumentPages, upsertDocument, withDocumentTransaction } from './db.js';
 import { caseEvents } from './caseManager.js';
 import { isIgnoredSyncNoiseFile } from './nutstoreGuard.js';
 import { splitPlainTextByLines, type ParsedDocumentResult } from './docParser.js';
@@ -300,7 +300,10 @@ function registerMarkdownArtifacts(caseId: string, rootPath: string, run: Crimin
     if (refreshProcessOnly && (!old || old.sha256 === run.generatedSha256[relPath])) continue;
     const buffer = readReviewCaseFile(rootPath, relPath).buffer;
     const digest = sha256(buffer);
-    if (refreshProcessOnly && digest !== run.generatedSha256[relPath]) continue;
+    if (digest !== run.generatedSha256[relPath]) {
+      if (refreshProcessOnly) continue;
+      throw new Error(`成果在登记前已变更：${relPath}`);
+    }
     const pages = splitPlainTextByLines(buffer.toString('utf-8'));
     const now = new Date().toISOString();
     const document: CaseDocument = {
@@ -332,7 +335,7 @@ function registerMarkdownArtifacts(caseId: string, rootPath: string, run: Crimin
     saveDocumentPages(caseId, document.id, pages);
     updated = true;
   }
-  if (updated) caseEvents.emit('case_update', { caseId, type: 'doc_created', fileName: '刑事阅卷成果' });
+  if (updated && refreshProcessOnly) caseEvents.emit('case_update', { caseId, type: 'doc_created', fileName: '刑事阅卷成果' });
 }
 
 function includedReadablePaths(readable: Set<string>, selectedPaths?: string[]): Set<string> {
@@ -893,6 +896,19 @@ export class CriminalReviewService {
     const signal = controller.signal;
     const model = this.deps.model || defaultModelGateway;
     const maxChunkChars = Math.max(2000, this.deps.maxChunkChars || DEFAULT_MAX_CHUNK_CHARS);
+    const publish = (drafts: CriminalReviewArtifactDraft[], completedAt?: string) => {
+      exportCriminalReviewArtifacts(rootPath, run, drafts, {
+        signal, completedAt,
+        register: (staged, verify) => withDocumentTransaction(() => {
+          (this.deps.registerArtifacts || registerMarkdownArtifacts)(run.caseId, rootPath, staged);
+          verify();
+        })
+      });
+      if (!this.deps.registerArtifacts) {
+        caseEvents.emit('case_update', { caseId: run.caseId, type: 'doc_created', fileName: '刑事阅卷成果' });
+      }
+      this.deps.onRunUpdated?.(clone(run));
+    };
     const notify = (action: string, file?: CriminalReviewRunFile, chunk?: number, count?: number, save = false) => {
       this.progress(run, action, file, chunk, count);
       onProgress?.(clone(run.progress));
@@ -999,12 +1015,8 @@ export class CriminalReviewService {
       const failed = run.files.filter((file) => file.included && file.state === 'failed');
       run.error = failed.length ? `部分文件未读或失败：${failed.map((file) => `${file.path}（${file.reason}）`).join('；')}` : undefined;
       const drafts = parseFinalDrafts(response.text, run);
-      run.status = 'completed';
-      run.completedAt = this.now().toISOString();
-      this.progress(run, '本冻结批次阅卷与 MD 成果生成完成');
-      exportCriminalReviewArtifacts(rootPath, run, drafts);
-      (this.deps.registerArtifacts || registerMarkdownArtifacts)(run.caseId, rootPath, run);
-      this.persist(run, rootPath);
+      this.progress(run, '正在核对四份阅卷成果和登记依据');
+      publish(drafts, this.now().toISOString());
     } catch (error) {
       run.completedAt = undefined;
       if (isAbort(error, signal)) {
@@ -1028,11 +1040,12 @@ export class CriminalReviewService {
       this.progress(run, run.status === 'cancelled' ? '已取消，检查点已保存' : '运行失败，检查点已保存');
       if (!sourceFailure && run.status !== 'cancelled' && run.files.some((file) => file.included && file.state === 'completed')) {
         try {
-          exportCriminalReviewArtifacts(rootPath, run, fallbackCriminalReviewArtifactDrafts(run));
-          (this.deps.registerArtifacts || registerMarkdownArtifacts)(run.caseId, rootPath, run);
+          publish(fallbackCriminalReviewArtifactDrafts(run));
+          return;
         } catch (exportError) {
+          if (isAbort(exportError, signal)) run.status = 'cancelled';
           run.error = `${run.error || ''}；阶段性成果写入失败：${errorMessage(exportError)}`;
-          this.progress(run, '阶段性成果写入失败');
+          this.progress(run, signal.aborted ? '已取消阶段性成果写入' : '阶段性成果写入失败');
         }
       }
       this.persist(run, rootPath, true);

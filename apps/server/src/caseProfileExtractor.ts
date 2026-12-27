@@ -24,8 +24,7 @@ import { getCaseRow, getDb, getDocument, getDocumentPages, listDocuments } from 
 import { readSafeCaseFile } from './caseFiles.js';
 import { OCR_LOG_REL, OCR_OUTPUT_DIR } from './caseOcrService.js';
 import { CRIMINAL_REVIEW_ROOT } from './criminalReviewExporter.js';
-import { listTemplateGenerationRecords } from './templateRegistry.js';
-import { candidateBasis, fileStamp, MAX_PROFILE_DISK_BYTES, partyGrouping, profileSourceVersion, type ProfileSourceVersion } from './modules/caseAnalysis/profileSource.js';
+import { candidateBasis, fileStamp, profileGeneratedFiles, MAX_PROFILE_DISK_BYTES, partyGrouping, profileSourceVersion, type ProfileSourceVersion } from './modules/caseAnalysis/profileSource.js';
 import { isIgnoredSyncNoiseFile } from './nutstoreGuard.js';
 import { updateCaseProfile } from './caseManager.js';
 import { parseDocumentForUse } from './documentAccess.js';
@@ -232,18 +231,7 @@ function profileOutputFilter(caseId: string, rootPath: string, documents: CaseDo
       excluded.add(materialPathKey(doc.relPath));
     }
   }
-  const outputs = new Map<string, Set<string>>();
-  const records = listTemplateGenerationRecords(caseId, rootPath, warnings, { backfill: false });
-  for (const record of records) {
-    for (const file of record.outputFiles) {
-      if (!file?.relPath || typeof file.relPath !== 'string' ||
-          typeof file.sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(file.sha256)) continue;
-      const key = materialPathKey(file.relPath);
-      const digests = outputs.get(key) ?? new Set<string>();
-      digests.add(file.sha256.toLowerCase());
-      outputs.set(key, digests);
-    }
-  }
+  const outputs = profileGeneratedFiles(caseId, rootPath, warnings);
   return (source: string, registeredSha?: string): boolean => {
     const key = materialPathKey(source);
     if (excluded.has(key)) return true;
@@ -816,7 +804,10 @@ export async function extractCaseProfileFromMaterials(
     // 所有异步分类结束后重新读取，后续分组、直写和入库之间不再等待模型。
     const latest = getCaseRow(caseId);
     if (!latest || latest.rootPath !== row.rootPath) throw new Error('案件目录已变化，请重新打开案件后提取');
-    const currentMaterials = materials.filter(checkSource);
+    // 分类等待期间，旧留痕可能恢复可读。此时既不能直写，也不能生成新候选。
+    const generated = profileGeneratedFiles(caseId, latest.rootPath);
+    const currentMaterials = materials.filter(material => checkSource(material) &&
+      (!generated.get(materialPathKey(material.source))?.has(material.version!.sha) || skipSource(material)));
     const positionChanged = latest.profile.ourPosition !== row.profile.ourPosition;
     if (positionChanged) warnings.push('我方诉讼地位已变更，已跳过受影响的当事人分组，请重新提取');
     const businessCategory = latest.profile.businessCategory || '';
@@ -1050,8 +1041,9 @@ export async function extractCaseProfileFromMaterials(
           const top = pickBestSeed(supported.length ? supported : list);
           const parsed = parseCaseNumber(top?.value ?? '');
           const effectiveCourt = latest.profile.court.trim() || patch.court || '';
-          if (!effectiveCourt && (grouped.get('court')?.some(seed => !seed.supportIssue) ||
-              previous.some(item => item.field === 'court' && item.confidence > 0))) {
+          // 与冲突展示共用有效待决集合，零置信度不会解除法院待定状态。
+          if (!effectiveCourt && (conflictFields.has('court') || grouped.get('court')?.some(seed => !seed.supportIssue) ||
+              previous.some(item => item.field === 'court'))) {
             reasons.push('法院尚待确认，案号需人工核对');
           }
           const validation = validateCaseNumberWithCourt(parsed, effectiveCourt);

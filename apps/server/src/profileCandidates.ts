@@ -12,7 +12,7 @@ import {
 } from '@litigation/shared';
 import { getCaseRow, getDb, getDocument, withDocumentTransaction } from './db.js';
 import { normalizeQuoteText } from './extraction/quoteVerify.js';
-import { candidateBasis, MAX_PROFILE_DISK_BYTES, profileSourceVersion, type CandidateBasis, type ProfileSourceSnapshot } from './modules/caseAnalysis/profileSource.js';
+import { candidateBasis, MAX_PROFILE_DISK_BYTES, profileGeneratedFiles, profileSourceVersion, type CandidateBasis, type ProfileSourceSnapshot } from './modules/caseAnalysis/profileSource.js';
 import { updateCaseProfile } from './caseManager.js';
 import { OCR_OUTPUT_DIR } from './caseOcrService.js';
 import { sourceLabel } from './modules/caseAnalysis/sourceLabel.js';
@@ -352,6 +352,7 @@ type DiskCheck = 'text' | 'digest';
 interface SourceCache {
   files: Map<string, ProfileSourceSnapshot | undefined>;
   diskPaths?: Map<string, DiskCheck>;
+  generated?: ReturnType<typeof profileGeneratedFiles>;
 }
 
 export function listProfileCandidateViews(caseId: string, status?: string | null): StoredProfileCandidateView[] {
@@ -373,14 +374,23 @@ function candidateSourceIssue(candidate: StoredProfileCandidate, cache?: SourceC
   const { caseId, docId, pageNumber, source, basis, field, quote, sourceKind } = candidate;
   const doc = docId ? getDocument(docId) ?? undefined : undefined;
   const legacyDisk = needsLegacyDiskText(candidate);
-  if (!basis && !doc && !sourceKind && !legacyDisk) return;
-  if (!basis && !docId && sourceKind !== 'document_text' && !legacyDisk) return;
   const changed = '候选依据已变更或不可用，请核对材料和登记页后重新提取';
   const row = getCaseRow(caseId);
-  if (!row || (docId && doc?.caseId !== caseId)) return changed;
+  if (!row || (doc && doc.caseId !== caseId)) return changed;
   if (sourceKind === 'document_text' && doc?.parseStatus !== 'ready') return changed;
   const relPath = source || doc?.relPath || '';
-  const key = relPath.normalize('NFC');
+  const key = sourcePath(relPath);
+  const generated = cache?.generated ?? profileGeneratedFiles(caseId, row.rootPath);
+  if (cache) cache.generated = generated;
+  const digests = generated.get(key);
+  if (digests) {
+    const sha = basis?.sha ?? doc?.sha256 ?? profileSourceVersion(caseId, row.rootPath, relPath)?.sha;
+    if (!sha || digests.has(sha.toLowerCase())) return '候选来源为本案已生成文书或无法核对版本，请核对独立材料后重新提取';
+  }
+  // 无来源类型的旧候选可能只带历史标识，仍先排除命中留痕的原件。
+  if (!basis && !doc && !sourceKind && !legacyDisk) return;
+  if (docId && !doc) return changed;
+  if (!basis && !docId && sourceKind !== 'document_text' && !legacyDisk) return;
   // 超出补读上限的登记件只能按登记大小核实，不与同路径补读共享结果。
   const cacheKey = !legacyDisk && doc && doc.sizeBytes > MAX_PROFILE_DISK_BYTES ? `${doc.id}\0${key}` : key;
   const disk = legacyDisk ? 'text' : cache?.diskPaths?.get(cacheKey);

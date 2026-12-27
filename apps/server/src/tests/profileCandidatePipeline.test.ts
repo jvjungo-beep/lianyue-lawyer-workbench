@@ -74,6 +74,79 @@ test('概况读取登记页和磁盘时只跳过本案转正清单的三类审�
   }
 });
 
+test('M6-46 置信度为零的待定法院仍阻断后批案号，驳回后解除', async () => {
+  const { profile: { caseId }, rootPath } = createNewCase({ caseName: '合成未决冲突' });
+  const add = async (i: number, value: string) => {
+    const file = i + '受理通知书.txt';
+    writeMaterial(rootPath, file, '民事受理通知书。' + value);
+    await registerCaseFile(caseId, file, { previewOnly: true });
+  };
+  const courts = ['北京市合成甲区人民法院', '上海市合成乙区人民法院'];
+  for (const [i, court] of courts.entries()) await add(97 + i, court);
+  const first = await extractCaseProfileFromMaterials(caseId, async ({ materials }) => {
+    const court = courts.find(name => materials.includes(name))!;
+    return extraction({ court, confidence: 0, evidence: [{ field: 'court', quote: court }] });
+  });
+  const ids = first.candidates.map(item => item.id);
+  assert.equal(ids.length, 2);
+  for (let i = 10; i < 15; i++) await add(i, '本案案号：（2028）沪0115民初728号');
+  const next = () => extractCaseProfileFromMaterials(caseId, async () => extraction({}));
+  for (const id of ids) {
+    const report = await next();
+    assert.equal(report.profile.caseNumber, '');
+    if (id === ids[0]) assert.deepEqual(new Set(report.conflicts[0].candidates.map(c => c.id)), new Set(ids));
+    assert.match(report.candidates.find(c => c.field === 'caseNumber')?.reason ?? '', /法院尚待确认/);
+    rejectProfileCandidate(caseId, id);
+  }
+  assert.equal((await next()).profile.caseNumber, '(2028)沪0115民初728号');
+});
+
+test('M6-38 再现同号完整留痕后拒绝旧候选与等待中生成件，独立通知仍可用', async () => {
+  for (const registered of [false, true]) for (const during of [false, true]) {
+    const { profile: { caseId }, rootPath } = createNewCase({ caseName: '合成留痕恢复' });
+    const relPath = '手续/旧所函.txt';
+    const court = '合成旧区人民法院';
+    const old = '程序所函。' + court;
+    writeMaterial(rootPath, relPath, old);
+    if (registered) await registerCaseFile(caseId, relPath, { previewOnly: true });
+    const original = JSON.stringify([{ relPath }]);
+    getDb().prepare(`INSERT INTO template_generation_records
+      (id, case_id, registry_version, template_snapshot_json, inputs_snapshot_json, output_files_json, batch_dir_rel_path, created_at)
+      VALUES (?, ?, 'test', '[]', '{}', ?, '', '2026-12-27')`).run(caseId, caseId, original);
+    const dir = templateGenerationRecordsDir(rootPath);
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'legacy.json');
+    const legacy = JSON.stringify({ id: caseId, caseId, registryVersion: 'test', templateSnapshot: [],
+      inputsSnapshot: {}, createdAt: '2026-12-27', batchDirRelPath: '手续',
+      outputFiles: [{ relPath, sha256: createHash('sha256').update(old).digest('hex') }] });
+    const first = await extractCaseProfileFromMaterials(caseId, async () => {
+      if (during) fs.writeFileSync(file, legacy);
+      return extraction({ court, confidence: during ? 0.99 : 0.35, evidence: [{ field: 'court', quote: court }] });
+    });
+    assert.equal(first.profile.court, '');
+    if (during) assert.deepEqual(first.candidates, []);
+    else {
+      const id = first.candidates[0].id;
+      fs.writeFileSync(file, legacy);
+      assert.equal(acceptProfileCandidate(caseId, id, { overwriteManual: true }).ok, false);
+      const stored = listProfileCandidateViews(caseId)[0];
+      assert.equal(stored.sourceChanged, true);
+      assert.equal(stored.quoteVerified, false);
+      assert.equal(getCaseRow(caseId)?.profile.court, '');
+    }
+    const next = '上海市合成乙区人民法院';
+    writeMaterial(rootPath, '通知书.txt', '受理通知书。' + next);
+    const report = await extractCaseProfileFromMaterials(caseId, async () => extraction({ court: next }));
+    assert.equal(report.profile.court, next);
+    assert.deepEqual(report.conflicts, []);
+    assert.deepEqual(report.candidates, []);
+    assert.equal(fs.readFileSync(file, 'utf8'), legacy);
+    assert.equal(getDb().prepare('SELECT output_files_json FROM template_generation_records WHERE case_id=?')
+      .get(caseId)?.output_files_json, original);
+  }
+});
+
+
 test('概况在取材限额和案号聚类前排除本案原出件，保留异目录、换稿与独立通知', async () => {
   const record = getDb().prepare(`INSERT INTO template_generation_records
     (id, case_id, registry_version, template_snapshot_json, inputs_snapshot_json, output_files_json, batch_dir_rel_path, created_at)
@@ -392,7 +465,7 @@ test('M6-43 旧清单及缺清单核对来源头、正文位置和源件，换�
   const old = await pdf.save();
   pdf.addPage();
   const next = await pdf.save();
-  for (const mode of ['missing', 'legacy', 'during', 'badPath', 'manual']) {
+  for (const mode of ['missing', 'legacy', 'during', 'badPath', 'manual', 'legacyManual']) {
     const { profile: { caseId }, rootPath } = createNewCase({ caseName: '旧识别稿' + mode });
     const source = '卷/受理通知书.pdf';
     const original = path.join(rootPath, source);
@@ -405,7 +478,12 @@ test('M6-43 旧清单及缺清单核对来源头、正文位置和源件，换�
     const md = (await run()).summary.entries[0].outputRelPath;
     const file = path.join(rootPath, md);
     const manifest = path.join(rootPath, OCR_MANIFEST_REL);
-    if (mode === 'manual') {
+    if (mode === 'manual' || mode === 'legacyManual') {
+      if (mode === 'legacyManual') {
+        const parsed = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+        delete parsed.entries[0].outputBasis;
+        fs.writeFileSync(manifest, JSON.stringify(parsed));
+      }
       fs.appendFileSync(file, '\n人工改版');
       fs.writeFileSync(original, next);
       await run();
@@ -434,6 +512,59 @@ test('M6-43 旧清单及缺清单核对来源头、正文位置和源件，换�
     assert.equal(listProfileCandidateViews(caseId)[0].quoteVerified, false);
     assert.equal(acceptProfileCandidate(caseId, report.candidates[0].id).ok, false);
     assert.equal((await extractCaseProfileFromMaterials(caseId, async () => extraction({ court }))).profile.court, '');
+  }
+});
+
+test('M6-43 自动稿格式变动、待核附注与恢复旧版不能证明人工改正文', async () => {
+  const pdf = await PDFDocument.create();
+  pdf.addPage();
+  const old = await pdf.save();
+  pdf.addPage();
+  const next = await pdf.save();
+  const a = '合成甲区人民法院';
+  const b = '合成乙区人民法院';
+  for (const registered of [false, true]) for (const mode of [
+    'restore', 'restoreLegacy', 'format', 'legacyFormat', 'missing', 'note', 'edit', 'editLegacy', 'blankCurrent',
+    'restorePreface', 'missingPreface', 'bodyNote', 'legacyGap', 'legacyNote', 'rewrite'
+  ]) {
+    const { profile: { caseId }, rootPath } = createNewCase({ caseName: '合成来源' + mode });
+    const source = '卷/受理通知书.pdf';
+    const original = path.join(rootPath, source);
+    fs.mkdirSync(path.dirname(original), { recursive: true });
+    fs.writeFileSync(original, old);
+    const run = (court: string) => runCaseIncrementalOcr(caseId, { folderRelPath: '卷', selectedPaths: [source] }, {
+      parsePdf: async () => ({ markdown: '通知书。' + court, pageCount: 1 })
+    });
+    const md = (await run(a)).summary.entries[0].outputRelPath;
+    const file = path.join(rootPath, md);
+    const auto = fs.readFileSync(file, 'utf8');
+    const manifest = path.join(rootPath, OCR_MANIFEST_REL);
+    if (mode !== 'blankCurrent') fs.writeFileSync(original, next);
+    if (mode.startsWith('restore')) await run(b);
+    if (mode.startsWith('missing') || mode === 'blankCurrent') fs.renameSync(manifest, manifest + '.old');
+    if (/legacy/i.test(mode)) {
+      const parsed = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+      delete parsed.entries[0].outputBasis;
+      fs.writeFileSync(manifest, JSON.stringify(parsed));
+    }
+    const pending = '人工校对，待核。\n';
+    const text = mode.endsWith('Preface') ? pending + auto
+      : mode === 'legacyGap' ? auto.replace('\n\n', '\n\n\n')
+      : mode === 'rewrite' ? '受理通知书。' + b
+      : mode === 'bodyNote' || mode === 'legacyNote' ? auto.replace('通知书。', pending + '通知书。')
+      : mode.startsWith('edit') ? auto.replace(a, b)
+      : mode.startsWith('restore') ? auto
+      : mode === 'note' ? auto + '\n人工校对，待核。'
+      : '\ufeff \n' + auto.replaceAll('\n', '\r\n');
+    fs.writeFileSync(file, text);
+    if (registered) await registerCaseFile(caseId, md, { previewOnly: true });
+    const result = await extractCaseProfileFromMaterials(caseId, async ({ materials }) => {
+      const court = [a,b].find(c => materials.includes(c));
+      return court ? extraction({ court, evidence: [{ field: 'court', quote: court }] }) : extraction({});
+    });
+    assert.equal(result.profile.court, mode === 'rewrite' || mode.startsWith('edit') ? b : mode === 'blankCurrent' ? a : '', mode);
+    assert.deepEqual(result.candidates, [], mode);
+    assert.equal(fs.readFileSync(file, 'utf8'), text);
   }
 });
 

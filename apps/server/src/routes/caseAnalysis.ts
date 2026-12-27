@@ -350,6 +350,9 @@ export function registerCaseAnalysisRoutes(app: FastifyInstance): void {
         (body.documentIds !== undefined && !Array.isArray(body.documentIds))) {
       return reply.code(400).send({ error: '证据条目和登记件选择必须为数组' });
     }
+    if (Object.hasOwn(body, 'docId') || Object.hasOwn(body, 'documentId') || Object.hasOwn(body, 'pageCountOverrideFor')) {
+      return reply.code(400).send({ error: '请在证据行内指定登记标识或页数覆盖版本，批量选择请用 documentIds' });
+    }
     const caseDocs = listDocuments(req.params.caseId);
     const byId = new Map(caseDocs.map(doc => [doc.id, doc]));
     const selected = body.documentIds ? [...new Set(body.documentIds)].map(id => byId.get(id)) : null;
@@ -366,7 +369,8 @@ export function registerCaseAnalysisRoutes(app: FastifyInstance): void {
     }
     try {
       const result = await exportEvidenceList({
-        caseId: req.params.caseId, rootPath: caseRow.rootPath, profile: caseRow.profile, title: body.title, entries
+        caseId: req.params.caseId, rootPath: caseRow.rootPath, profile: caseRow.profile, title: body.title, entries,
+        documentIds: body.entries?.length ? body.documentIds : undefined
       });
       caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'doc_created', docId: result.document.id });
       return result;

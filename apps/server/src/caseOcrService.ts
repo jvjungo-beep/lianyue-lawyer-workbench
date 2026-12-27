@@ -17,11 +17,20 @@ export const OCR_OUTPUT_DIR = 'OCR_Markdown';
 export const OCR_MANIFEST_REL = `${OCR_OUTPUT_DIR}/.ocr-manifest.json`;
 export const OCR_LOG_REL = `${OCR_OUTPUT_DIR}/_OCR识别日志.md`;
 
+interface OcrOutputBasis {
+  headerSha: string;
+  textSha: string;
+  textLength: number;
+}
+
 export type ProtectedCaseOcrFileEntry = CaseOcrFileEntry & {
   /** An observation hint only. Selected PDFs are always rehashed. */
   ctimeMs?: number;
   /** SHA of the last system-written MD at outputRelPath. */
   outputSha256?: string;
+  /** 保存生成时的来源头与去空白正文的摘要，避免换行、扫描刷新或还原旧稿被当成手改。 */
+  outputBasis?: OcrOutputBasis;
+  priorOutputBases?: Record<string, OcrOutputBasis>;
   /** A human-edited prior output retained in place instead of being overwritten. */
   preservedManualRelPath?: string;
   /** 仅有原系统摘要可比时，才可证明另存前的旧路径是人工稿。 */
@@ -402,10 +411,57 @@ function buildStatusSummary(
   };
 }
 
+function ocrHeader(buffer: Buffer): string {
+  return buffer.toString('utf8').trimStart().split(/[\r\n]/, 1)[0].trimEnd();
+}
+
+const textDigest = (text: string) => computeBufferSha256(Buffer.from(text, 'utf8'));
+
+function outputBasis(output: string): OcrOutputBasis {
+  const header = output.split(/\r?\n/, 1)[0].trimEnd();
+  const text = output.slice(header.length).replace(/\s/g, '');
+  return { headerSha: textDigest(header), textSha: textDigest(text), textLength: text.length };
+}
+
+const pendingNote = /待核|未核|未确认|待校/;
+function confirmedEdit(note: string) {
+  return !pendingNote.test(note) && /人工(?:核对|校对|修订|修正|修改|改)?[稿版]|已(?:核对|校对|复核|确认)/.test(note);
+}
+
+/** 先由调用方核对来源头和正文路径。字节有差异不等于改了正文。 */
+export function isEditedOcrOutput(
+  buffer: Buffer, originalSha: string, basis: OcrOutputBasis | undefined, recordedSource?: string, headerSource?: string
+): boolean {
+  const output = buffer.toString('utf8').replace(/\r\n?/g, '\n').trim();
+  if (textDigest(output + '\n') === originalSha) return false;
+  // 有机器头时，头前的题注不作为正文改动。缺头的独立重写稿仍可比对原正文。
+  const header = headerSource ? output.match(/<!--\s*OCR_SOURCE[^\n]*/i)?.[0].trimEnd() : undefined;
+  const raw = header ? output.slice(output.indexOf(header) + header.length).trim() : output;
+  if (!raw) return false;
+  const note = raw.match(/(?:^|\n)([^\n]+)$/)?.[1] || '';
+  const withoutNote = raw.slice(0, raw.length - note.length).trimEnd();
+  const withoutPending = raw.split('\n').filter(line => !pendingNote.test(line)).join('\n').trim();
+  if (!basis) {
+    // 旧清单用原摘要反证仅改格式或添加题注。即使新自动稿已另存，仍可核验旧稿的显式人工标记。
+    const original = (value: string) => textDigest(header + '\n\n' + value + '\n') === originalSha;
+    if (header && (original(raw) || (raw !== withoutPending && original(withoutPending)))) return false;
+    if (header && original(withoutNote)) return confirmedEdit(note);
+    return !headerSource || headerSource === recordedSource;
+  }
+  if (header && basis.headerSha !== textDigest(header)) return false;
+  const body = raw.replace(/\s/g, '');
+  if (textDigest(body.slice(0, basis.textLength)) === basis.textSha) {
+    return confirmedEdit(body.slice(basis.textLength));
+  }
+  if (textDigest(body.slice(-basis.textLength)) === basis.textSha) {
+    return confirmedEdit(body.slice(0, -basis.textLength));
+  }
+  return raw === withoutPending || textDigest(withoutPending.replace(/\s/g, '')) !== basis.textSha;
+}
+
 /** The MD header records the source actually converted, even after later scans. */
 export function convertedSourceSha(buffer: Buffer, sourceRelPath: string): string | undefined {
-  const end = buffer.indexOf(10);
-  const header = buffer.toString('utf8', 0, end < 0 ? buffer.length : end).trimEnd();
+  const header = ocrHeader(buffer);
   const prefix = `<!-- OCR_SOURCE: ${sourceRelPath} | SHA256: `;
   if (!header.startsWith(prefix) || !header.endsWith('-->')) return undefined;
   return /^([a-f0-9]{64}) \| PAGES: /.exec(header.slice(prefix.length))?.[1];
@@ -413,11 +469,11 @@ export function convertedSourceSha(buffer: Buffer, sourceRelPath: string): strin
 
 /** 旧清单可能已丢失。来源头必须与系统实际生成的正文路径相符。 */
 export function readOcrOutputOrigin(buffer: Buffer, outputRelPath: string) {
-  const end = buffer.indexOf(10);
-  const header = buffer.toString('utf8', 0, end < 0 ? buffer.length : end).trim();
-  if (!/^<!--\s*OCR_SOURCE/i.test(header)) return;
+  // 恢复旧稿时可能另加题注或前导空行，仍以完整机器头核对来源。
+  const header = buffer.toString('utf8').match(/<!--\s*OCR_SOURCE[^\r\n]*/i)?.[0].trimEnd();
+  if (!header) return;
   const source = /^<!-- OCR_SOURCE: (.+\.pdf) \| SHA256: /i.exec(header)?.[1];
-  const sha = source && convertedSourceSha(buffer, source);
+  const sha = source && convertedSourceSha(Buffer.from(header), source);
   const canonical = source && toOutputMdRelPath(source).normalize('NFC').slice(0, -3);
   const output = outputRelPath.normalize('NFC');
   if (!source || !sha || !canonical || !output.startsWith(canonical) ||
@@ -542,6 +598,7 @@ function protectHumanModifiedOutput(rootPath: string, entry: ProtectedCaseOcrFil
   if (entry.outputRelPath.toLowerCase() === OCR_LOG_REL.toLowerCase()) {
     entry.outputRelPath = nextSystemUpdatePath(rootPath, entry.outputRelPath, nowIso);
     entry.outputSha256 = undefined;
+    entry.outputBasis = undefined;
     return;
   }
   const current = inspectCasePath(rootPath, entry.outputRelPath, 'file', 'allow');
@@ -553,11 +610,13 @@ function protectHumanModifiedOutput(rootPath: string, entry: ProtectedCaseOcrFil
   const preserved = entry.outputRelPath;
   if (entry.outputSha256 && /^[a-f0-9]{64}$/i.test(entry.outputSha256) &&
       entry.outputSha256 !== computeBufferSha256(bytes)) {
+    if (entry.outputBasis) entry.priorOutputBases = { ...entry.priorOutputBases, [preserved]: entry.outputBasis };
     entry.priorOutputDigests = { ...entry.priorOutputDigests, [preserved]: entry.outputSha256 };
   }
   entry.preservedManualRelPath = preserved;
   entry.outputRelPath = nextSystemUpdatePath(rootPath, preserved, nowIso);
   entry.outputSha256 = undefined;
+  entry.outputBasis = undefined;
   entry.error = `已保留人工修改版本 ${preserved}，本次写入新的系统更新版本`;
 }
 
@@ -677,7 +736,8 @@ export async function runCaseIncrementalOcr(
         inspectCasePath(rootPath, entry.outputRelPath, 'file', 'allow');
         const outputDocument = buildMarkdownDocument(entry, result.pageCount, result.markdown, finishedAt);
         atomicWrite(rootPath, entry.outputRelPath, outputDocument);
-        entry.outputSha256 = computeBufferSha256(Buffer.from(outputDocument, 'utf-8'));
+        entry.outputSha256 = textDigest(outputDocument);
+        entry.outputBasis = outputBasis(outputDocument);
 
         entry.status = 'done';
         entry.lastOcrAt = finishedAt;

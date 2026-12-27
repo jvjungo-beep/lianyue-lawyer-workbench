@@ -668,6 +668,82 @@ test('M6-48 汇总等待、异常和取消均核对冻结件，旧稿不发布�
   }
 });
 
+test('M6-48 正式和阶段稿发布中断只撤回本次写入，恢复历史稿与登记', async () => {
+  const rename = fs.renameSync;
+  for (const mode of ['first', 'after', 'last', 'fallback-first', 'fallback-last', 'missing', 'cancel', 'history', 'state', 'edited', 'throw', 'fallback-cancel']) {
+    const { rootPath, profile: { caseId } } = virtualCase('合成发布' + mode);
+    const source = '卷/笔录.pdf';
+    const changed = writePdf(rootPath, source);
+    const base = immediateModel();
+    let history = mode === 'history';
+    const service = new CriminalReviewService({
+      parseNativePdf: nativeParser(), model: { async complete(request) {
+        if (request.purpose === 'final_synthesis' && (history || mode.startsWith('fallback'))) throw new Error('合成阶段稿');
+        return base.complete(request);
+      } }
+    });
+    const before: CriminalReviewRunRecord['artifacts'] = [];
+    const read = (rel: string) => fs.readFileSync(path.join(rootPath, rel), 'utf8');
+    if (history) {
+      await service.start(caseId, { sourceRelativePaths: [source] });
+      const run = await waitForRun(service, caseId, () => !service.hasActiveOperation(caseId));
+      before.push(...run.artifacts);
+      assert.equal(before.length, 4);
+      history = false;
+    }
+    let count = 0, injected = false;
+    const cancelled = mode.endsWith('cancel');
+    let cancel: Promise<unknown> | undefined;
+    fs.renameSync = (src, dst) => {
+      const name = path.basename(String(dst));
+      if (Object.values<string>(CRIMINAL_REVIEW_ARTIFACT_FILE_NAMES).includes(name)) count++;
+      const at = mode === 'state' ? name === '_run.json' && count === 4
+        : count === (mode.endsWith('first') || mode === 'after' ? 1 : 4);
+      if (injected || !at) return rename(src, dst);
+      injected = true;
+      assert.notEqual(service.status(caseId).run?.status, 'completed');
+      if (mode === 'after') rename(src, dst);
+      if (mode === 'missing') rename(changed, changed + '.offline');
+      else if (cancelled) cancel = service.cancel(caseId);
+      else fs.appendFileSync(changed, '换件');
+      if (mode !== 'after') rename(src, dst);
+      if (mode === 'edited') fs.writeFileSync(dst, '人工新稿');
+      if (mode === 'throw') throw new Error('模拟改名后报错');
+    };
+    try {
+      if (before.length) await service.resume(caseId);
+      else await service.start(caseId, { sourceRelativePaths: [source] });
+      await waitForRun(service, caseId, () => !service.hasActiveOperation(caseId));
+      await cancel;
+    } finally { fs.renameSync = rename; }
+    assert.ok(injected, mode);
+    const result = new CriminalReviewService({ parseNativePdf: nativeParser() }).status(caseId).run!;
+    assert.equal(result.status, cancelled ? 'cancelled' : 'failed', mode);
+    assert.equal(result.completedAt, undefined);
+    assert.equal(result.checkpoints.length, cancelled || mode === 'missing' ? 1 : 0, mode);
+    assert.deepEqual(result.artifacts, []);
+    assert.deepEqual(result.artifactFiles, {});
+    assert.equal(result.progress.completed, cancelled ? 1 : 0);
+    const docs = listDocuments(caseId);
+    assert.equal(docs.length, before.length ? 6 : 0);
+    const files = allFiles(path.join(rootPath, result.outputDir)).filter(f => /\.(md|tmp)$/.test(f));
+    assert.equal(files.length, 2 + before.length + Number(mode === 'edited'));
+    if (mode === 'edited') {
+      assert.match(result.error || '', /人工核查/);
+      assert.ok(files.some(file => fs.readFileSync(file, 'utf8') === '人工新稿'));
+    }
+    for (const prior of before) {
+      assert.equal(sha256(read(prior.relPath)), prior.sha256);
+      assert.equal(docs.find(d => d.relPath === prior.relPath)?.sha256, prior.sha256);
+    }
+    if (before.length) for (const key of ['progress', 'inventory']) {
+      const rel = result.generatedFilePaths[key];
+      assert.equal(docs.find(d => d.relPath === rel)?.sha256, sha256(read(rel)));
+      assert.doesNotMatch(read(rel), /摘要：已阅/);
+    }
+  }
+});
+
 test('M6-48 备用稿独立发布入口在落盘前复核文件，保留历史四稿', async () => {
   const { rootPath, profile: { caseId } } = virtualCase('备用稿重核');
   const source = '卷/笔录.pdf';

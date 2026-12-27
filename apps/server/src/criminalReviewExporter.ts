@@ -94,7 +94,21 @@ export function readReviewCaseFile(rootPath: string, relPath: string): { buffer:
   }
 }
 
-export function atomicWriteReviewFile(rootPath: string, relPath: string, content: string | Buffer): void {
+interface PublishedWrite {
+  relPath: string;
+  stat: fs.Stats;
+  digest: string;
+  previous?: Buffer;
+}
+
+function sameFile(a: fs.Stats, b: fs.Stats) {
+  return a.dev === b.dev && a.ino === b.ino;
+}
+
+export function atomicWriteReviewFile(
+  rootPath: string, relPath: string, content: string | Buffer,
+  journal?: PublishedWrite[], expected?: string | null
+): void {
   validateReviewRelativePath(relPath, true);
   inspectReviewCasePath(rootPath, relPath, 'file', 'createParents');
   const directory = path.posix.dirname(relPath);
@@ -103,13 +117,22 @@ export function atomicWriteReviewFile(rootPath: string, relPath: string, content
   const targetAbs = path.join(rootPath, relPath);
   const fd = fs.openSync(tempAbs, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
   let renamed = false;
+  let tempStat: fs.Stats | undefined;
   try {
-    const tempStat = fs.fstatSync(fd);
+    tempStat = fs.fstatSync(fd);
     fs.writeFileSync(fd, content);
     fs.fsyncSync(fd);
     const tempChecked = inspectReviewCasePath(rootPath, tempRel, 'file')!.stat;
     if (tempChecked.dev !== tempStat.dev || tempChecked.ino !== tempStat.ino) throw new Error('临时成果路径已变化');
-    inspectReviewCasePath(rootPath, relPath, 'file', 'allow');
+    const current = inspectReviewCasePath(rootPath, relPath, 'file', 'allow');
+    if (journal) {
+      const previous = current ? readReviewCaseFile(rootPath, relPath).buffer : undefined;
+      if (expected !== undefined && expected !== (previous ? sha256(previous) : null)) {
+        throw new Error(`发布目标已变化，已保留现有文件：${relPath}`);
+      }
+      // 先记录临时件身份，即使改名已生效后才抛错也能找回本次写入。
+      journal.push({ relPath, stat: tempStat, digest: sha256(content), previous });
+    }
     fs.renameSync(tempAbs, targetAbs);
     renamed = true;
   } finally {
@@ -117,7 +140,7 @@ export function atomicWriteReviewFile(rootPath: string, relPath: string, content
     if (!renamed) {
       try {
         const current = inspectReviewCasePath(rootPath, tempRel, 'file', 'allow');
-        if (current) fs.unlinkSync(current.absPath);
+        if (current && tempStat && sameFile(current.stat, tempStat)) fs.unlinkSync(current.absPath);
       } catch {
         // Never follow or remove a path that changed while cleaning up.
       }
@@ -142,12 +165,12 @@ function assertOutputDir(outputDir: string): void {
   }
 }
 
-export function saveCriminalReviewRun(rootPath: string, run: CriminalReviewRunRecord): void {
+export function saveCriminalReviewRun(rootPath: string, run: CriminalReviewRunRecord, journal?: PublishedWrite[]): void {
   assertOutputDir(run.outputDir);
   run.updatedAt = new Date().toISOString();
-  atomicWriteReviewFile(rootPath, runStateRel(run), `${JSON.stringify(run, null, 2)}\n`);
+  atomicWriteReviewFile(rootPath, runStateRel(run), `${JSON.stringify(run, null, 2)}\n`, journal);
   const pointer: ActivePointer = { caseId: run.caseId, runId: run.runId, outputDir: run.outputDir };
-  atomicWriteReviewFile(rootPath, CRIMINAL_REVIEW_ACTIVE_POINTER, `${JSON.stringify(pointer, null, 2)}\n`);
+  atomicWriteReviewFile(rootPath, CRIMINAL_REVIEW_ACTIVE_POINTER, `${JSON.stringify(pointer, null, 2)}\n`, journal);
 }
 
 export function loadActiveCriminalReviewRun(rootPath: string, caseId: string): CriminalReviewRunRecord | null {
@@ -362,7 +385,8 @@ function writeProtectedMarkdown(
   run: CriminalReviewRunRecord,
   logicalName: string,
   defaultBaseName: string,
-  content: string
+  content: string,
+  journal?: PublishedWrite[]
 ): { relPath: string; sha256: string } {
   let relPath = run.generatedFilePaths[logicalName] || `${run.outputDir}/${defaultBaseName}`;
   const existing = inspectReviewCasePath(rootPath, relPath, 'file', 'allow');
@@ -378,17 +402,44 @@ function writeProtectedMarkdown(
       }
     }
   }
-  atomicWriteReviewFile(rootPath, relPath, content);
+  const expected = existing && run.generatedFilePaths[logicalName] === relPath ? run.generatedSha256[relPath] : null;
+  atomicWriteReviewFile(rootPath, relPath, content, journal, expected);
   const digest = sha256(content);
   run.generatedFilePaths[logicalName] = relPath;
   run.generatedSha256[relPath] = digest;
   return { relPath, sha256: digest };
 }
 
+/** 只撤回本次写出的同一文件。路径已被换过或人已改写，保留现场并报告。 */
+function undoPublishedWrites(rootPath: string, journal: PublishedWrite[]): string[] {
+  const retained: string[] = [];
+  for (const { relPath, stat, digest, previous } of journal.reverse()) {
+    try {
+      const current = inspectReviewCasePath(rootPath, relPath, 'file', 'allow');
+      if (!current) continue;
+      const file = readReviewCaseFile(rootPath, relPath);
+      if (!sameFile(stat, file.stat) || sha256(file.buffer) !== digest) {
+        if (!previous || sha256(previous) !== sha256(file.buffer)) retained.push(relPath);
+        continue;
+      }
+      if (previous) atomicWriteReviewFile(rootPath, relPath, previous);
+      else fs.unlinkSync(current.absPath);
+    } catch {
+      retained.push(relPath);
+    }
+  }
+  return retained;
+}
+
 export function exportCriminalReviewArtifacts(
   rootPath: string,
   run: CriminalReviewRunRecord,
-  drafts: readonly CriminalReviewArtifactDraft[]
+  drafts: readonly CriminalReviewArtifactDraft[],
+  options?: {
+    signal: AbortSignal;
+    completedAt?: string;
+    register: (staged: CriminalReviewRunRecord, verify: () => void) => void;
+  }
 ): CriminalReviewArtifactRecord[] {
   if (!completedFiles(run).length) throw new Error('没有实际完成阅读的文件，不能生成空阅卷成果');
   const byKind = new Map(drafts.map((draft) => [draft.kind, draft]));
@@ -396,22 +447,50 @@ export function exportCriminalReviewArtifacts(
   if (drafts.length !== kinds.length || byKind.size !== drafts.length || kinds.some(kind => !byKind.get(kind)?.sections.length)) {
     throw new Error('最终成果必须恰好包含四种非空 MD 类型，每种只能出现一次');
   }
-  const rendered = kinds.map(kind => ({ kind, markdown: renderArtifact(rootPath, run, byKind.get(kind)!) }));
-  // 正式和备用稿共用最后一道检查。在任何成品写盘前先核完四稿和全部来源。
-  verifyReviewSources(rootPath, run);
-  const records: CriminalReviewArtifactRecord[] = [];
-  for (const { kind, markdown } of rendered) {
-    const written = writeProtectedMarkdown(rootPath, run, kind, CRIMINAL_REVIEW_ARTIFACT_FILE_NAMES[kind], markdown);
-    run.artifactFiles[kind] = written.relPath;
-    records.push({ kind, relPath: written.relPath, sha256: written.sha256, generatedAt: new Date().toISOString() });
+  // 暂存输出索引，冻结依据仍在原任务上核对，以便只作废换件对应的检查点。
+  const staged: CriminalReviewRunRecord = {
+    ...run, artifacts: [], artifactFiles: {},
+    generatedFilePaths: { ...run.generatedFilePaths }, generatedSha256: { ...run.generatedSha256 }
+  };
+  if (options?.completedAt) {
+    staged.status = 'completed';
+    staged.completedAt = options.completedAt;
+    staged.progress = { ...run.progress, action: '本冻结批次阅卷与 MD 成果生成完成' };
   }
-  run.artifacts = records;
-  writeCriminalReviewProcessFiles(rootPath, run);
-  saveCriminalReviewRun(rootPath, run);
-  return records;
+  const rendered = kinds.map(kind => ({ kind, markdown: renderArtifact(rootPath, staged, byKind.get(kind)!) }));
+  const journal: PublishedWrite[] = [];
+  const verify = () => {
+    verifyReviewSources(rootPath, run);
+    options?.signal.throwIfAborted();
+  };
+  verify();
+  try {
+    for (const { kind, markdown } of rendered) {
+      const written = writeProtectedMarkdown(rootPath, staged, kind, CRIMINAL_REVIEW_ARTIFACT_FILE_NAMES[kind], markdown, journal);
+      verify();
+      staged.artifactFiles[kind] = written.relPath;
+      staged.artifacts.push({ kind, ...written, generatedAt: new Date().toISOString() });
+    }
+    writeCriminalReviewProcessFiles(rootPath, staged, journal);
+    saveCriminalReviewRun(rootPath, staged, journal);
+    verify();
+    options?.register(staged, verify);
+    Object.assign(run, staged);
+    return run.artifacts;
+  } catch (error) {
+    const retained = undoPublishedWrites(rootPath, journal);
+    // 改名本身也可能报错，或同时收到取消请求。
+    try { verifyReviewSources(rootPath, run); }
+    catch (issue) { error = issue; }
+    if (retained.length) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new ReviewSourcesUnavailable(message + '；部分写入已变动或不可恢复，需人工核查：' + retained.join('、'));
+    }
+    throw error;
+  }
 }
 
-export function writeCriminalReviewProcessFiles(rootPath: string, run: CriminalReviewRunRecord): void {
+export function writeCriminalReviewProcessFiles(rootPath: string, run: CriminalReviewRunRecord, journal?: PublishedWrite[]): void {
   const inventory = [
     '# 卷宗清单',
     '',
@@ -444,8 +523,8 @@ export function writeCriminalReviewProcessFiles(rootPath: string, run: CriminalR
       ''
     ]) : ['尚无模型阅读检查点。', ''])
   ].join('\n');
-  writeProtectedMarkdown(rootPath, run, 'inventory', '卷宗清单.md', inventory);
-  writeProtectedMarkdown(rootPath, run, 'progress', '_阅卷进度.md', progress);
+  writeProtectedMarkdown(rootPath, run, 'inventory', '卷宗清单.md', inventory, journal);
+  writeProtectedMarkdown(rootPath, run, 'progress', '_阅卷进度.md', progress, journal);
 }
 
 export function fallbackCriminalReviewArtifactDrafts(run: CriminalReviewRunRecord): CriminalReviewArtifactDraft[] {
