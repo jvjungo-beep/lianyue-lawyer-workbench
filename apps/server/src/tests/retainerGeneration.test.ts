@@ -1,3 +1,4 @@
+import { syncFileCleanup } from '../syncFileCleanup.js';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -390,14 +391,15 @@ test('发布后清理失败提示核对实际目标，只回滚本批可确认�
   fs.writeFileSync(source, '本批');
   fs.writeFileSync(replacement, '其他同名稿');
   fs.writeFileSync(target('所函.docx'), '原稿');
-  const unlink = fs.unlinkSync.bind(fs);
+  const unlink = syncFileCleanup.unlinkSync;
   let injected = false, claimed = '';
   const rename = fs.renameSync;
   t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
     if (path.basename(String(from)).startsWith('.所函（2）.docx.')) claimed = String(to);
     rename(from, to);
   });
-  t.mock.method(fs, 'unlinkSync', (file: fs.PathLike) => {
+  t.mock.method(syncFileCleanup, 'unlinkSync', (...args: Parameters<typeof unlink>) => {
+    const [file] = args;
     if (!injected && String(file) === claimed) {
       injected = true;
       assert.ok(fs.existsSync(target('所函（2）.docx')));
@@ -407,7 +409,7 @@ test('发布后清理失败提示核对实际目标，只回滚本批可确认�
       fs.writeFileSync(target('委托.docx'), '已编辑的稿件');
       throw Object.assign(new Error('合成清理失败'), { code: 'EBUSY' });
     }
-    unlink(file);
+    unlink(...args);
   });
   const files = { '清单.docx': source, '委托.docx': source, '证明.docx': source, '所函.docx': source };
   const destination = resolveRetainerTarget(profile.caseId, rootPath, rootPath);
@@ -629,7 +631,8 @@ test('M5-33 两版留痕复用已登记的实际摘要，登记后不再读取�
 });
 
 test('M5-27 N5 刷盘后、硬链接后或发布异常时换主，不沿旧路径发布和清理，不当同名重试', async (t) => {
-  const { openSync, fsyncSync, linkSync, renameSync, unlinkSync } = fs;
+  const { openSync, fsyncSync, linkSync, renameSync } = fs;
+  const { unlinkSync } = syncFileCleanup;
   const source = path.join(root, '合成换案源稿');
   fs.writeFileSync(source, '本批原稿');
   for (const phase of ['fsync', 'link', 'linkError', 'moveError', 'unlinkError']) {
@@ -676,12 +679,13 @@ test('M5-27 N5 刷盘后、硬链接后或发布异常时换主，不沿旧路�
       }
       renameSync(from, to);
     });
-    t.mock.method(fs, 'unlinkSync', (file: fs.PathLike) => {
+    t.mock.method(syncFileCleanup, 'unlinkSync', (...args: Parameters<typeof unlinkSync>) => {
+      const [file] = args;
       if (String(file) === temp || String(file) === claimed) {
         if (swapped) { wrong.push('unlink'); throw new Error('禁止在乙案清理'); }
         if (phase === 'unlinkError') { swap(); throw new Error('合成清理失败'); }
       }
-      unlinkSync(file);
+      unlinkSync(...args);
     });
     try {
       const files = { '本批.docx': source };

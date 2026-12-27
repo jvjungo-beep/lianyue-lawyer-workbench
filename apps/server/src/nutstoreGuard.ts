@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { discoverNutstoreSyncRoots } from './nutstoreRoots.js';
+import { retireSyncFile } from './syncFileCleanup.js';
 import { windowsProtectedFiles } from './windowsProtectedFiles.js';
 
 export interface NutstoreCheckOptions {
@@ -233,14 +234,18 @@ export function syncFileIdentity(stat: fs.BigIntStats) {
  * 仅在 withVerifiedSyncDirectory 内对固定目录的直接子项使用。版本应在发布时取自本批文件，
  * 不得临删除时从路径重新认领。expected 为原字节或十六进制 SHA-256。
  * 共享名称可能在最后一次检查后换主，先移入独占空目录，再核实实际移入的实体与内容。
+ * 如另有唯一、已核实且应保留的硬链接，传入同样由调用方固定的 retainedLink；其余多链接不清理。
  */
-export function discardVerifiedSyncFile(file: string, version: string, expected: Buffer | string): void {
+export function discardVerifiedSyncFile(
+  file: string, version: string, expected: Buffer | string, retainedLink?: string
+): void {
   const matches = (candidate: string) => {
     const stat = fs.lstatSync(candidate, { bigint: true, throwIfNoEntry: false });
     return stat?.isFile() && stat.ino && syncFileIdentity(stat) === version;
   };
   try {
     if (!matches(file)) throw new Error('文件已变更');
+    if (retainedLink && (retainedLink === file || !matches(retainedLink))) throw new Error('保留链接已变化');
     const dir = fs.mkdtempSync(path.join(path.dirname(file), '.cleanup-'));
     const created = fs.lstatSync(dir, { bigint: true });
     const check = () => {
@@ -253,10 +258,9 @@ export function discardVerifiedSyncFile(file: string, version: string, expected:
         fs.renameSync(file, claimed);
         try {
           if (!matches(claimed)) throw new Error('移入的文件已换主');
-          const bytes = fs.readFileSync(claimed);
-          const same = Buffer.isBuffer(expected) ? bytes.equals(expected) : createHash('sha256').update(bytes).digest('hex') === expected;
-          if (!same || !matches(claimed)) throw new Error('移入的文件内容已变更');
-          fs.unlinkSync(claimed);
+          const same = (bytes: Buffer) => Buffer.isBuffer(expected) ? bytes.equals(expected)
+            : createHash('sha256').update(bytes).digest('hex') === expected;
+          retireSyncFile(claimed, version, syncFileIdentity, same, retainedLink);
         } catch (error) {
           // 只能以排他链接补回原名。有人接手时不覆盖，保留隔离件供人工核对。
           try { fs.linkSync(claimed, file); } catch { /* 同目录隐藏隔离件保留 */ }
@@ -311,11 +315,12 @@ function publishInDirectory(dir: string, resolved: string, data: Buffer | string
   const payload = typeof data === 'string' ? Buffer.from(data, 'utf-8') : data;
   let fd: number | undefined;
   let written: fs.BigIntStats | undefined;
+  let linked = false;
   let cleaning = false;
   function discardTemp() {
     if (!recheckDirectory) return fs.unlinkSync(tempPath);
     cleaning = true;
-    discardVerifiedSyncFile(tempPath, syncFileIdentity(written!), payload);
+    discardVerifiedSyncFile(tempPath, syncFileIdentity(written!), payload, linked ? resolved : undefined);
   }
   function checkTemp() {
     if (!recheckDirectory) return;
@@ -343,6 +348,7 @@ function publishInDirectory(dir: string, resolved: string, data: Buffer | string
     }
     checkTemp();
     fs.linkSync(tempPath, resolved);
+    linked = true;
     checkTemp();
     discardTemp();
     fsyncDirBestEffort(dir);
