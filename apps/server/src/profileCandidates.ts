@@ -376,7 +376,7 @@ function candidateSourceIssue(candidate: StoredProfileCandidate, cache?: SourceC
   const legacyDisk = needsLegacyDiskText(candidate);
   const changed = '候选依据已变更或不可用，请核对材料和登记页后重新提取';
   const row = getCaseRow(caseId);
-  if (!row || (docId && doc?.caseId !== caseId)) return changed;
+  if (!row || (doc && doc.caseId !== caseId)) return changed;
   if (sourceKind === 'document_text' && doc?.parseStatus !== 'ready') return changed;
   const relPath = source || doc?.relPath || '';
   const key = sourcePath(relPath);
@@ -387,6 +387,9 @@ function candidateSourceIssue(candidate: StoredProfileCandidate, cache?: SourceC
     const sha = basis?.sha ?? doc?.sha256 ?? profileSourceVersion(caseId, row.rootPath, relPath)?.sha;
     if (!sha || digests.has(sha.toLowerCase())) return '候选来源为本案已生成文书或无法核对版本，请核对独立材料后重新提取';
   }
+  // 无来源类型的旧候选可能只带历史标识，仍先排除命中留痕的原件。
+  if (!basis && !doc && !sourceKind && !legacyDisk) return;
+  if (docId && !doc) return changed;
   if (!basis && !docId && sourceKind !== 'document_text' && !legacyDisk) return;
   // 超出补读上限的登记件只能按登记大小核实，不与同路径补读共享结果。
   const cacheKey = !legacyDisk && doc && doc.sizeBytes > MAX_PROFILE_DISK_BYTES ? `${doc.id}\0${key}` : key;
