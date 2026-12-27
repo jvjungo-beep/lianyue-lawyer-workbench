@@ -507,6 +507,8 @@ class Redline(unittest.TestCase):
         pair = '甲方（签字）郭平；乙方（签字）常宁'
         date = '签署日期：2026年12月27日'
         fields = [pair, date]
+        designated = '乙方指定的签署人为应晓梅。'
+        signer = '乙方（签字）应晓梅'
         additions = ['双方应保存送达记录。', '双方应核对收件地址。']
         # Mark the final substantive sentence and the first field independently
         # of the plan. Some originals need a split, others have no fields at all.
@@ -523,14 +525,27 @@ class Redline(unittest.TestCase):
             ('乙方（签字）就结清。', ['签署地点：合成县', date, pair], False),
             ('', ['甲方（签字）时雨', '乙方（签字）应宁', date], False),
             ('', ['甲方（盖章）即时通公司', '授权代表（签字）付明', date], False),
+            (designated, [signer], False),
+            (designated, [signer, '甲方（签字）郑亮', date], False),
+            (designated, [signer + '。甲方（签字）郑亮。', date], True),
+            (designated, ['乙方（签字）：应晓梅'], False),
+            ('乙方指定的签署人为时明远。', ['乙方（签字）时明远', date], False),
+            ('乙方指定的签署人为应梅。', ['乙方（签字）应梅'], False),
+            ('受托方的授权代表是方可安宁。', ['授权代表（签名）方可安宁', date], False),
+            ('甲方指定时明远为签字人。', ['甲方（签字） 时 明远；乙方（签字）顾晓梅', date], False),
+            (designated + '\n乙方（签字）应付款。', [signer + '；甲方（盖章）合成公司', date], True),
+            (designated + '\n乙方（签字）应付款。', [], False),
+            ('本合同约定的应付款为五元。\n乙方（签字）应付款。', fields, False),
+            ('乙方指定的签署人为应付。\n乙方（签字）应付款。', ['乙方（签字）应付'], False),
+            ('乙方（签字）即付清。', ['甲方（盖章）合成公司', '乙方（签字）顾晓梅'], False),
         ]
         for i, (clause, tail, inline) in enumerate(cases):
             for count in (1, 2):
                 with self.subTest(clause=clause, tail=tail, count=count):
-                    before = [body] + ([clause] if clause else [])
+                    before = [body] + clause.splitlines()
                     rows = before + tail
                     if inline:
-                        rows[1:3] = [clause + pair]
+                        rows = before[:-1] + [before[-1] + tail[0]] + tail[1:]
                     src = self.source('\n'.join(rows), f'predicate-{i}-{count}.docx')
                     result = self.result(src, 'notice_delivery')
                     risk = next(r for r in result['risks'] if r['id'] == 'notice_delivery')
@@ -544,6 +559,10 @@ class Redline(unittest.TestCase):
                                   for p in xml.iter(qn('w:p'))]
                         self.assertEqual(actual, before + additions[:count] + tail, kind)
                         self.assertEqual(len(list(xml.iter(qn('w:ins')))), count if kind == 'redline' else 0)
+
+        mixed = self.source('\n'.join([body, designated, signer, '乙方还应交付原件。', pair]))
+        with self.assertRaisesRegex(ValueError, '签署区与正文交错'):
+            build_revision_plan(mixed, self.result(mixed, 'notice_delivery'))
 
     def test_complex_signature_can_be_preceded_but_not_split(self):
         for index, separator in enumerate(('\t', '\n')):
