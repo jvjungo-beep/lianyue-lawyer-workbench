@@ -13,12 +13,12 @@ import type {
   KinglexSessionStatus,
   LawyerProfile,
   PartyPosition,
-  RetainerGenerateRequest,
+  RetainerGenerateRequest, RetainerTargetSnapshot,
   RetainerGenerateResult
 } from '@litigation/shared';
 import {
   DEFAULT_FILING_APPROVER, FILING_PROXY_TRIAL_OPTIONS, FILING_PUBLIC_INTEREST_OPTIONS,
-  localDateString, makeFilingDraft, parseMoneyToCents, resolveFilingFee
+  localDateString, makeFilingDraft, parseMoneyToCents, resolveFilingFee, retainerProfileSnapshot
 } from '@litigation/shared';
 import { api } from '../api';
 import type { Retainer342TemplateCatalog } from '../api/retainer';
@@ -46,7 +46,13 @@ import {
   partyDraftNames, partyDraftsFromNames, type RetainerPartyDraft
 } from '../retainerParties';
 
-interface CreatedCase { caseId: string; profile: CaseProfile; rootPath: string }
+interface CreatedCase { caseId: string; profile: CaseProfile; rootPath: string; target?: RetainerTargetSnapshot }
+
+async function selectRetainerCase(caseId: string): Promise<CreatedCase> {
+  const { profile, rootPath, directoryToken } = await api.getCaseDirectory(caseId);
+  const target = await api.checkRetainerTarget(caseId, directoryToken);
+  return { caseId, profile, rootPath, target };
+}
 interface WizardProps {
   open: boolean;
   onClose: () => void;
@@ -152,6 +158,11 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
   const [form, setForm] = useState<FormState>(initialForm);
   const createAttempt = useRef<{ key: string; operationId: string } | null>(null);
   const [created, setCreated] = useState<CreatedCase | null>(null);
+  const selection = useRef(created);
+  useLayoutEffect(() => {
+    selection.current = created;
+    return () => { selection.current = null; };
+  }, [created, open, caseId]);
   const [lawyers, setLawyers] = useState<LawyerProfile[]>([]);
   const [selectedLawyerIds, setSelectedLawyerIds] = useState<string[]>([]);
   const [genResult, setGenResult] = useState<RetainerGenerateResult | null>(null);
@@ -253,9 +264,9 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
     let active = true;
     void (async () => {
       try {
-        const detail = await api.getCase(caseId);
+        const detail = await selectRetainerCase(caseId);
         if (!active) return;
-        setCreated({ caseId, profile: detail.profile, rootPath: detail.rootPath });
+        setCreated(detail);
         setForm((previous) => ({ ...previous, ...intakeProfileFields(detail.profile), court: letterAuthority ?? detail.profile.court }));
         if (localOnly || !filingAvailable) { setStep(2); return; }
         const latest = await api.kinglexLatestFiling(caseId);
@@ -330,7 +341,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
   const effectivePartyType: IntakePartyType = partyCompose.partyType ?? form.partyType;
   // 生成器未收到逐人明细时，仍按委托方文本校验多组织证明。
   const needsCertificateDetails = generationCaseType === 'civil' && !letterOnly &&
-    effectivePartyType === 'organization' && parseIntakePartyNames(form.ourPartyName).length > 1;
+    effectivePartyType === 'organization' && declaredClientNames.length > 1;
   const templateGroupLabel = generationCaseType === 'legal_counsel' ? '常年法律顾问' : generationCaseType === 'criminal' ? '刑事' : effectivePartyType === 'organization' ? '公司委托' : effectivePartyType === 'individual' ? '个人委托' : '待选主体类型';
   const feeModeLabel = generationCaseType === 'civil' ? (form.feeType === 'semi-risk' ? '半风险收费' : form.feeType === 'pure-risk' ? '全风险收费' : '固定收费') : '固定收费';
 
@@ -421,7 +432,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
     if (created) { setStep(2); return; }
     if (caseId) return;
     const validation = intakeCaseError({
-      caseName: form.caseName, category: form.businessCategory, causeOfAction: form.causeOfAction,
+      caseName: form.caseName, caseNumber: form.caseNumber, clientNames: form.ourPartyName, category: form.businessCategory, causeOfAction: form.causeOfAction,
       stage: form.stage, opponentNames: form.oppPartyName
     });
     if (busy || validation) { if (validation) onNotify(validation); return; }
@@ -442,6 +453,15 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
       setForm((previous) => ({ ...previous, ...intakeProfileFields(result.profile) }));
       setStep(2);
       await onCaseCreated(result.profile.caseId);
+      // 建案成功与选址核验分开处理，后者失败也不能在重试时重复建案。
+      try {
+        const selected = await selectRetainerCase(result.profile.caseId);
+        if (selected.rootPath !== next.rootPath) throw new Error('新建案件目录已变更');
+        setCreated((current) => current === next ? { ...next, target: selected.target } : current);
+      } catch (error) {
+        onNotify('已建案，请重新打开委托手续核对保存位置。' + (error instanceof Error ? error.message : String(error)));
+        return;
+      }
       onNotify('案件已建立；返回上一步不会重复建案');
     } catch (error) { onNotify(`建立案件失败：${error instanceof Error ? error.message : String(error)}`); }
     finally { setBusy(false); }
@@ -462,7 +482,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
   };
 
   /** 当事人与承办律师只有这一处 PATCH，文书生成和进入准备单共同复用。 */
-  const syncIntakeProfile = async (attorneyOverride?: string, isCurrent = () => true, checked?: IntakeProfile) => {
+  const syncIntakeProfile = async (attorneyOverride?: string, isCurrent = () => true, checked?: IntakeProfile, target = created?.target) => {
     if (!created) throw new Error('请先建立案件');
     const attorney = (attorneyOverride ?? form.attorney).trim();
     const desired = { ...form, attorney };
@@ -478,7 +498,10 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
     if (conflicts.length) rejectConflict(conflicts, latest);
     const expected = { ...created.profile, ...latest, ...patch };
     const attempt = pendingGeneration.current;
-    const profile = Object.keys(patch).length ? (await api.updateCaseProfile(created.caseId, patch)).profile : expected;
+    if (!target) throw new Error('缺少所选目录核验信息，请重新打开委托手续');
+    const profile = Object.keys(patch).length ? (await api.updateCaseProfile(created.caseId, patch, {
+      ...target, expectedProfile: retainerProfileSnapshot(latest)
+    })).profile : expected;
     if (!isCurrent()) {
       // 本次 PATCH 可能已成功。保留新草稿，且不把旧响应带入重开后的向导。
       if (attempt && pendingGeneration.current === attempt) {
@@ -528,6 +551,21 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
     setPartyDraftNotice(`已按明细同步委托方名单：${names.join('、')}`);
   };
 
+  const selectSaveTarget = async (dir: string) => {
+    if (!created?.target || !dir || busy) return;
+    setBusy(true);
+    try {
+      const target = await api.checkRetainerTarget(created.caseId, created.target.expectedDirectory, dir);
+      if (selection.current !== created) return;
+      setCreated({ ...created, target });
+      setField('saveTargetDir', dir);
+    } catch (error) {
+      if (selection.current === created) onNotify('保存位置核对失败：' + (error instanceof Error ? error.message : String(error)));
+    } finally {
+      if (selection.current === created) setBusy(false);
+    }
+  };
+
   const handleGenerate = async () => {
     if (!created || busy || pendingGeneration.current || !generationCaseType) return;
     setGenResult(null);
@@ -548,13 +586,20 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
         onNotify('选中律师的名册信息已变更，请核对后重新勾选');
         return;
       }
-      const check = await api.validateRetainerRequest(created.caseId, { ...payload, includeIntakeProfile: true });
+      if (!created.target) throw new Error('请重新打开委托手续核对保存位置');
+      const { expectedDirectory, expectedTarget } = created.target;
+      const check = await api.validateRetainerRequest(created.caseId, {
+        ...payload, expectedDirectory, expectedTarget, includeIntakeProfile: true
+      });
       if (!isCurrent()) return;
       if (!check.ok) throw Object.assign(new Error(check.issues[0]?.message || '请核对委托手续资料'), { fieldPaths: check.issues });
-      if (!check.intakeProfile) throw new Error('未取得最新案件资料，请刷新后重试');
-      const synced = await syncIntakeProfile(payload.expectedLawyerNames.join('、'), isCurrent, check.intakeProfile);
+      if (!check.intakeProfile || !check.target) throw new Error('未取得最新案件资料或目录，请刷新后重试');
+      const synced = await syncIntakeProfile(payload.expectedLawyerNames.join('、'), isCurrent, check.intakeProfile, check.target);
       if (!synced || !isCurrent()) return;
-      const result = await api.generateRetainerDocuments(created.caseId, payload);
+      const result = await api.generateRetainerDocuments(created.caseId, {
+        ...payload, expectedDirectory: check.target.expectedDirectory, expectedTarget: check.target.expectedTarget,
+        expectedProfile: retainerProfileSnapshot(synced.profile)
+      });
       if (!isCurrent()) return;
       setGenFingerprint(currentGenFingerprint);
       setGenResult(result);
@@ -931,7 +976,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
       <div className="mb-1 flex items-center justify-between text-[11px] text-slate-500"><span>第 {position} 位当事人</span><button type="button" onClick={() => removePartyDraft(draft, position)} className={buttonCls}>删除本行</button></div>
       <div className="grid grid-cols-4 gap-2">
         <label className={labelCls}>主体类型 *<select aria-label={`第${position}位当事人主体类型`} value={draft.partyType} onChange={(event) => patchPartyDraft(draft.id, { partyType: event.target.value as RetainerPartyDraft['partyType'] })} className={`mt-1 ${inputCls}`}><option value="">请选择</option><option value="individual">个人</option><option value="organization">组织 / 公司</option></select></label>
-        <label className={labelCls}>{isOrganization ? '名称' : '姓名'} *<input aria-label={`第${position}位当事人姓名`} value={draft.name} onChange={(event) => patchPartyDraft(draft.id, { name: event.target.value })} placeholder="一人一行，不得含顿号等分隔符" className={`mt-1 ${inputCls}`} /></label>
+        <label className={labelCls}>{isOrganization ? '名称' : '姓名'} *<input aria-label={`第${position}位当事人姓名`} value={draft.name} onChange={(event) => patchPartyDraft(draft.id, { name: event.target.value })} placeholder="一人一行，机构名称可保留括注" className={`mt-1 ${inputCls}`} /></label>
         <label className={labelCls}>身份证号（个人）<input aria-label={`第${position}位当事人身份证号`} value={draft.idNo} onChange={(event) => patchPartyDraft(draft.id, { idNo: event.target.value })} className={`mt-1 ${inputCls}`} /></label>
         <label className={labelCls}>统一社会信用代码（组织）<input aria-label={`第${position}位当事人统一社会信用代码`} value={draft.creditCode} onChange={(event) => patchPartyDraft(draft.id, { creditCode: event.target.value })} className={`mt-1 ${inputCls}`} /></label>
       </div>
@@ -1051,7 +1096,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
               {generationCaseType === 'criminal' && <><label className={labelCls}>委托人身份证号<input aria-label="委托人身份证号" value={form.clientIdNo} onChange={(event) => setField('clientIdNo', event.target.value)} className={`mt-1 ${inputCls}`} /></label><label className={labelCls}>委托人电话<input aria-label="委托人电话" value={form.clientPhone} onChange={(event) => setField('clientPhone', event.target.value)} className={`mt-1 ${inputCls}`} /></label><label className={labelCls}>与被告人关系<input aria-label="与被告人关系" value={form.clientRelationship} onChange={(event) => setField('clientRelationship', event.target.value)} className={`mt-1 ${inputCls}`} /></label><label className={labelCls}>看守所<input aria-label="看守所" value={form.detention} onChange={(event) => setField('detention', event.target.value)} className={`mt-1 ${inputCls}`} /></label></>}
             </div></details>}
             {!letterOnly && generationCaseType && <CaseIntakeFeeFields filingEnabled={filingAvailable} allowRisk={generationCaseType === 'civil'} allowPureRisk={!filingAvailable} feeType={form.feeType} feeAmount={form.feeAmount} secondInstanceFee={form.secondInstanceFee} upfrontFee={form.upfrontFee} riskRate={form.riskRate} onChange={updateFeeField} legacyMissingUpfront={progress?.draft?.feeMode === 'risk' && progress.draft.upfrontFeeCents === null} />}
-            {generationCaseType && <div className="rounded-lg border border-slate-200 p-3"><div className={labelCls}>委托手续保存位置（必选；默认已填入本案目录）</div><div className="mt-1.5 flex items-start gap-2"><span data-testid="save-target-dir" className="min-w-0 flex-1 break-all rounded border bg-white px-2 py-1.5">{form.saveTargetDir || defaultRetainerTargetDir(created.rootPath)}</span><button type="button" onClick={() => setPickerMode('saveDir')} className={buttonCls}>选择其他文件夹…</button></div><button type="button" disabled={busy} onClick={() => void handleGenerate()} className={`${primaryCls} mt-3`}>{letterOnly ? '生成所函 Word' : '确认保存到上述位置并生成'}</button></div>}
+            {generationCaseType && <div className="rounded-lg border border-slate-200 p-3"><div className={labelCls}>委托手续保存位置（必选；默认已填入本案目录）</div><div className="mt-1.5 flex items-start gap-2"><span data-testid="save-target-dir" className="min-w-0 flex-1 break-all rounded border bg-white px-2 py-1.5">{form.saveTargetDir || defaultRetainerTargetDir(created.rootPath)}</span><button type="button" disabled={busy} onClick={() => setPickerMode('saveDir')} className={buttonCls}>选择其他文件夹…</button></div><button type="button" disabled={busy} onClick={() => void handleGenerate()} className={`${primaryCls} mt-3`}>{letterOnly ? '生成所函 Word' : '确认保存到上述位置并生成'}</button></div>}
             {!generationCaseType && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-700">专项非诉暂无委托手续模板，可直接进入下一步。</div>}
             {genError && <div role="alert" className="rounded-lg border border-red-300 bg-red-50 p-3 text-red-800">
               {genError.kind === 'template_slot_missing'
@@ -1130,7 +1175,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
           setField('caseParentDir', dir);
           rememberCaseParentDir(dir);
         }
-        if (pickerMode === 'saveDir') setField('saveTargetDir', paths[0] || '');
+        if (pickerMode === 'saveDir') void selectSaveTarget(paths[0] || '');
         setPickerMode(null);
       }} onClose={() => setPickerMode(null)} />
     </div>

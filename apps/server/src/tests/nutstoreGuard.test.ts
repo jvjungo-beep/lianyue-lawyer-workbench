@@ -150,3 +150,61 @@ test('团队办案日志 YAML Frontmatter + Markdown 往返序列化无损', () 
   assert.deepEqual(parsed.frontmatter, meta);
   assert.equal(parsed.body, body);
 });
+
+test('N5 最后一次检查之后才换主，创建、发布和临时清理仍只能作用于原目录实体', (t) => {
+  const { openSync, linkSync, unlinkSync } = fs;
+  for (const phase of ['open', 'link', 'unlink', 'exception']) {
+    const a = fs.mkdtempSync(path.join(tmpDir, '原-'));
+    const b = fs.mkdtempSync(path.join(tmpDir, '另-'));
+    const id = fs.statSync(a).ino;
+    let temp = '', swapped = false;
+    const swap = () => {
+      // 乙案预置同名临时件。不能用它建立链接，也不能按甲案的名字删它。
+      if (temp) fs.writeFileSync(path.join(b, path.basename(temp)), '乙案原稿');
+      fs.renameSync(a, a + '-移走');
+      fs.renameSync(b, a);
+      swapped = true;
+    };
+    t.mock.method(fs, 'openSync', (...args: Parameters<typeof openSync>) => {
+      if (args[1] === 'wx' && String(args[0]).endsWith('.tmp')) {
+        if (phase === 'open') swap();
+        temp = String(args[0]);
+      }
+      return openSync(...args);
+    });
+    t.mock.method(fs, 'linkSync', (from: fs.PathLike, to: fs.PathLike) => {
+      if (phase === 'link') swap();
+      if (phase === 'exception') throw new Error('合成硬链接失败');
+      linkSync(from, to);
+    });
+    t.mock.method(fs, 'unlinkSync', (file: fs.PathLike) => {
+      if (!swapped && (phase === 'unlink' || phase === 'exception')) swap();
+      unlinkSync(file);
+    });
+    try {
+      const check = () => { if (fs.statSync(a).ino !== id) throw new Error('已换主'); };
+      assert.throws(() => atomicPublishImmutableFile(path.join(a, '甲.docx'), '甲案内容', check), /已换主/);
+      assert.ok(swapped && temp);
+      assert.deepEqual(fs.readdirSync(a), phase === 'open' ? [] : [path.basename(temp)]);
+      if (phase !== 'open') assert.equal(fs.readFileSync(path.join(a, path.basename(temp)), 'utf8'), '乙案原稿');
+    } finally {
+      t.mock.restoreAll();
+    }
+  }
+});
+
+test('N5 稳定目录不可访问时拒绝带归属校验的写入，普通调用仍可用', (t) => {
+  const dir = fs.mkdtempSync(path.join(tmpDir, '目录不可用-'));
+  const dest = path.join(dir, '合成.docx');
+  const { statSync } = fs;
+  t.mock.method(fs, 'statSync', (...args: Parameters<typeof statSync>) => {
+    if (/^\/(?:\.vol|proc\/self\/fd)\//.test(String(args[0]))) throw new Error('合成卷不支持实体寻址');
+    return statSync(...args);
+  });
+  assert.throws(() => atomicPublishImmutableFile(dest, '有归属', () => {}), {
+    code: 'IMMUTABLE_PUBLISH_UNCERTAIN', statusCode: 409
+  });
+  assert.deepEqual(fs.readdirSync(dir), []);
+  atomicPublishImmutableFile(dest, '普通写入');
+  assert.equal(fs.readFileSync(dest, 'utf8'), '普通写入');
+});

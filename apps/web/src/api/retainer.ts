@@ -9,6 +9,7 @@ import type {
   KinglexSessionStatus,
   LawyerProfile,
   LawyerTitle,
+  RetainerChecks, RetainerTargetSnapshot,
   RetainerFieldValidationResult,
   RetainerGenerateRequest,
   RetainerGenerateResult,
@@ -43,7 +44,13 @@ export const retainerApi = {
     }),
   deleteLawyer: (id: string) =>
     req<{ ok: boolean }>(`/api/lawyers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  generateRetainerDocuments: (caseId: string, payload: Omit<RetainerGenerateRequest, 'caseId'> & { expectedLawyerNames?: string[] }) =>
+  checkRetainerTarget: (caseId: string, expectedDirectory: string, targetDir?: string) =>
+    req<RetainerTargetSnapshot>('/api/cases/' + encodeURIComponent(caseId) + '/retainer/target', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expectedDirectory, targetDir })
+    }),
+  generateRetainerDocuments: (caseId: string, payload: Omit<RetainerGenerateRequest, 'caseId'> & RetainerChecks & { expectedLawyerNames?: string[] }) =>
     req<RetainerGenerateResult>(`/api/cases/${encodeURIComponent(caseId)}/retainer/generate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -51,8 +58,8 @@ export const retainerApi = {
     }),
   getRetainerTemplateRegistry: () => req<RetainerTemplateRegistryReport>('/api/retainer-templates'),
   getRetainer342TemplateCatalog: () => req<Retainer342TemplateCatalog>('/api/retainer-templates/342'),
-  validateRetainerRequest: (caseId: string, payload: Partial<RetainerGenerateRequest> & { includeIntakeProfile?: boolean }) =>
-    req<RetainerFieldValidationResult & { intakeProfile?: IntakeProfile }>(`/api/cases/${encodeURIComponent(caseId)}/retainer/validate`, {
+  validateRetainerRequest: (caseId: string, payload: Partial<RetainerGenerateRequest> & RetainerChecks & { includeIntakeProfile?: boolean }) =>
+    req<RetainerFieldValidationResult & { intakeProfile?: IntakeProfile; target?: RetainerTargetSnapshot }>(`/api/cases/${encodeURIComponent(caseId)}/retainer/validate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)

@@ -1,11 +1,12 @@
 import { execFilePython, spawnPython } from './pythonRuntime.js';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { RetainerFieldIssue, RetainerGenerateRequest, RetainerGenerateResult, RetainerTemplateGenerationRecord, RetainerTemplateSnapshot } from '@litigation/shared';
-import { getCaseRow } from './db.js';
+import { verifyCaseDirectory } from './caseDirectoryGuard.js';
+import { assertCaseProfileExpected } from './caseManager.js';
+import { retainerProfileSnapshot } from '@litigation/shared';
 import {
   collectRetainerFactIssues, collectRetainerSelectionIssues, hasRetainerFeeInput, resolveRetainerFixedFees,
   resolveRetainerPartyNames, resolveRetainerPureRiskFee, resolveRetainerRiskFee
@@ -110,7 +111,8 @@ function normalizeFeeType(value: unknown, caseType: string): 'fixed' | 'semi_ris
 function feeDescForRequest(request: RetainerGenerateRequest, feeType: 'fixed' | 'semi_risk' | 'pure_risk'): string {
   const amount = text(request.feeAmount);
   const upfront = text(request.upfrontFee);
-  const risk = text(request.riskRate);
+  // 非合同选件也会由生成器读取费用，补单位前只剥掉一个已有百分号。
+  const risk = text(request.riskRate).replace(/[%％]$/, '').trim();
   const description = text(request.feeDesc);
   if (feeType === 'fixed') return amount || description;
   if (feeType === 'semi_risk') {
@@ -173,8 +175,8 @@ function runGenerate342(inputFile: string, outDir: string, cwd: string, timeoutM
  * → 回读无占位符 → 案件文档登记 → template_generation_records 留痕。旧 /retainer/generate 的 legacy 27 模板路径不变。
  */
 export async function generateRetainer342Documents(request: RetainerGenerationRequest): Promise<RetainerGenerateResult> {
-  const row = getCaseRow(request.caseId);
-  if (!row) throw new RetainerInputError('案件不存在');
+  const row = verifyCaseDirectory(request.caseId, { expectedDirectory: request.expectedDirectory });
+  if (request.expectedProfile !== undefined) assertCaseProfileExpected(row.profile, request.expectedProfile);
   if (!fs.existsSync(SCRIPT)) throw new Error('3.4.2 委托文书生成器缺失（vendor/litigation-retainer-generator/generate_342.py）');
   const caseType = request.caseType;
   const input = request.contentVersion === undefined ? { ...request, contentVersion: '342' as const } : request;
@@ -254,7 +256,9 @@ export async function generateRetainer342Documents(request: RetainerGenerationRe
   const feeDesc = withoutFee ? '' : risk?.feeDesc ?? feeDescForRequest(request, feeType);
   const targetDirInput = text(request.targetDir);
   if (targetDirInput && !path.isAbsolute(targetDirInput)) throw new RetainerInputError('保存位置必须是绝对目录路径，不能按服务进程目录解析相对路径');
-  const target = resolveRetainerTarget(request.caseId, row.rootPath, targetDirInput);
+  const target = resolveRetainerTarget(request.caseId, row.rootPath, targetDirInput, {
+    expectedDirectory: row.directoryToken, expectedTarget: request.expectedTarget, expectedProfile: retainerProfileSnapshot(row.profile)
+  });
   const normalizedParties = parties.map((party) => ({
     name: party.name, partyType: party.partyType, idNo: party.idNo ?? '', creditCode: party.creditCode ?? '',
     legalRep: party.legalRep ?? '', legalRepPosition: party.legalRepPosition ?? '', relationship: party.relationship ?? ''
@@ -279,20 +283,14 @@ export async function generateRetainer342Documents(request: RetainerGenerationRe
     const result = await runGenerate342(inputFile, outDir, workDir);
     if (!result.success) {
       const message = result.errors?.join('；') || '3.4.2 委托文书生成失败';
-      if (result.error_kind === 'input') throw new RetainerInputError(message);
+      if (result.error_kind === 'input') {
+        throw new RetainerInputError(message, result.field === 'feeDesc'
+          ? { fieldPaths: [{ field: 'feeDesc', label: '费用描述', message }] } : undefined);
+      }
       throw new Error(message);
     }
     const files = registerGeneratedDocs(target, result);
-    const outputFiles = files.map((file) => {
-      let sha256: string | undefined;
-      try {
-        const abs = file.relPath ? path.join(row.rootPath, ...file.relPath.split('/')) : path.join(target.targetDirAbs, file.fileName);
-        if (fs.existsSync(abs)) sha256 = crypto.createHash('sha256').update(fs.readFileSync(abs)).digest('hex');
-      } catch {
-        sha256 = undefined;
-      }
-      return { ...file, sha256 };
-    });
+    const outputFiles = files;
     const templateSnapshot: RetainerTemplateSnapshot[] = [
       ...selectedCore.map((entry) => ({ key: `342/${entry.relativePath}`, profile: group, fileName: entry.fileName, kind: entry.kind, role: entry.role, version: entry.version, sha256: entry.sha256 })),
       ...proceduralEntries.map((entry) => ({ key: `342/procedural/${entry.id}`, profile: entry.category, fileName: entry.fileName, kind: 'procedural', role: entry.role, version: entry.version, sha256: entry.sha256 }))

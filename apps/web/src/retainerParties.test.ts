@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { changedLawyerFields } from './components/LawyerRosterPanel';
+import { afterLawyerCreated, changedLawyerFields } from './components/LawyerRosterPanel';
 import { confirmedIntakeProfilePatch, intakeDocumentError, intakePartyText, parseIntakePartyNames, planIntakeProfileSync, resolveSelectedLawyerIds, retainerSelectionMatches, selectedRetainerLawyers, type IntakeProfile } from './intake';
 import {
   RETAINER_PARTY_LIMIT, buildRetainerParties, composeRetainerPartyFields, createPartyDraft,
@@ -152,6 +152,16 @@ test('姓名含分隔符时报明确错误，并阻断提交', () => {
   assert.match(validateRetainerPartyDrafts([organization('p2', { name: '甲公司、乙公司', creditCode: 'X1', legalRep: '李四' })])[0], /分隔符/);
 });
 
+test('M5-28、29 新增与恢复组织均按括注外分列，真多人和占位不能塞入同一行', () => {
+  for (const name of ['合成甲（设备、材料）有限公司', '甲(设计〔设备、材料〕，施工)公司', 'Example Co., Ltd.']) {
+    assert.deepEqual(parseIntakePartyNames(name + '、合成乙'), [name, '合成乙']);
+    assert.deepEqual(validateRetainerPartyDrafts([organization('p1', { name, creditCode: 'X', legalRep: '合成丙' })]), []);
+  }
+  for (const name of ['甲，待填', '甲公司,乙公司', '甲（设备、材料）有限公司、乙公司']) {
+    assert.ok(validateRetainerPartyDrafts([organization('p2', { name, creditCode: 'X', legalRep: '合成丙' })]).length);
+  }
+});
+
 test('重复姓名报错并指出重复位置', () => {
   const errors = validateRetainerPartyDrafts([
     individual('p1', { name: '张三' }), individual('p2', { name: '张三' })
@@ -283,6 +293,7 @@ test('案号占位或明显不是案号时不显式提交，保持服务端旧�
   for (const value of [
     '', '   ', '待核实', '无', '______', '一审', '临时编号123', '民初'.repeat(50),
     '本案无案号，另案案号为' + valid, '原审案号' + valid + '，本案待填', valid + '______',
+    '（2026）粤0305民初占位123号', '（2026）粤0305民初暂缺123号', '（2026）粤0305民初待查123号',
     '（2026）粤0305待填1234号', '（2026）粤0305待 核 实1234号', valid + '附注', valid + valid
   ]) {
     assert.equal(usableCaseNo(value), '', value);
@@ -358,6 +369,15 @@ test('向导在更新资料前拦截倒序常法日期，允许同日与正序',
   assert.match(intakeDocumentError({ ...base, counselEnd: '2026-04-30' }), /结束日不得早于开始日/);
   for (const counselEnd of ['2026-05-01', '2026-05-02']) {
     assert.equal(intakeDocumentError({ ...base, counselEnd }), '');
+  }
+});
+
+test('M5-37 新增响应只清理本次草稿，后填任意字段及改回同值均保留', () => {
+  const sent = { name: '合成甲', phone: '00001', title: '律师' as const, isDefault: false };
+  assert.deepEqual(afterLawyerCreated(sent, sent), { ...sent, name: '', phone: '' });
+  for (const patch of [{ name: '合成乙' }, { phone: '00002' }, { title: '实习律师' as const }, { isDefault: true }, {}]) {
+    const later = { ...sent, ...patch };
+    assert.equal(afterLawyerCreated(later, sent), later);
   }
 });
 

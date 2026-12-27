@@ -275,3 +275,40 @@ test('本机留痕表暂不可读时仍展示旧记录，带降级提示且不�
     db.exec('ALTER TABLE template_generation_unavailable RENAME TO template_generation_records');
   }
 });
+
+test('M5-33 逐件验证旧留痕与本机行，混合批补缺，坏路径和坏摘要不能占号', () => {
+  const { rootPath, profile: { caseId } } = createNewCase({ caseName: '合成留痕明细' });
+  const dir = templateGenerationRecordsDir(rootPath);
+  fs.mkdirSync(dir, { recursive: true });
+  const old = legacyRecord(caseId);
+  const file = old.outputFiles[0];
+  const external = { fileName: file.fileName, kind: file.kind, role: file.role, relPath: '' };
+  const newer = { ...file, sha256: 'C'.repeat(64) };
+  const bad = [null, {}, { ...file, sha256: '' }, { ...file, sha256: null }, { ...file, role: {} },
+    ...[' ', '../', '/手续/', 'C:\\', '手续/../', '手续冲突副本/'].map((prefix) => ({ ...file, relPath: prefix + file.fileName }))];
+  const local = writeTemplateGenerationRecord(caseId, rootPath, { ...old, outputFiles: [file] });
+  const bytes = JSON.stringify({ ...old, id: local.id });
+  const json = path.join(dir, 'old.json');
+  fs.writeFileSync(json, bytes);
+  const read = (files: unknown[], degraded: boolean) => {
+    getDb().prepare('UPDATE template_generation_records SET output_files_json=? WHERE id=?').run(JSON.stringify(files), local.id);
+    const warnings: string[] = [];
+    const records = listTemplateGenerationRecords(caseId, rootPath, warnings, { backfill: false });
+    assert.equal(!!warnings.length, degraded, JSON.stringify(files));
+    assert.equal(records.length, 1);
+    return records[0].outputFiles;
+  };
+  for (const item of bad) assert.deepEqual(read([item], true), [file]);
+  assert.deepEqual(read([external, null], true), [external, file]);
+  assert.deepEqual(read([newer, {}], true), [newer]);
+  assert.deepEqual(read([newer], false), [newer]);
+  assert.deepEqual(read([], false), []);
+  assert.equal(fs.readFileSync(json, 'utf8'), bytes);
+  const other = { ...old, id: 'legacy-mixed', outputFiles: [...bad, external, file] };
+  fs.writeFileSync(path.join(dir, 'mixed.json'), JSON.stringify(other));
+  const warnings: string[] = [];
+  const first = listTemplateGenerationRecords(caseId, rootPath, warnings);
+  assert.equal(first.find((r) => r.id === other.id)?.outputFiles.length, 2);
+  assert.match(warnings.join(''), /部分输出/);
+  assert.deepEqual(listTemplateGenerationRecords(caseId, rootPath), first);
+});
