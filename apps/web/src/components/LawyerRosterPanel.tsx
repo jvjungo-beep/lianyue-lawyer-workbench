@@ -1,9 +1,16 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { LawyerProfile, LawyerTitle } from '@litigation/shared';
 import { api } from '../api';
 
 interface LawyerRosterPanelProps {
   onNotify?: (message: string) => void;
+}
+
+const emptyDraft = { name: '', phone: '', title: '律师' as LawyerTitle, isDefault: false };
+
+// 用户等待新增响应时可以继续填写下一人。只清理发出请求的那一版草稿。
+export function afterLawyerCreated(current: typeof emptyDraft, sent: typeof emptyDraft) {
+  return current === sent ? emptyDraft : current;
 }
 
 type LawyerEdit = Pick<LawyerProfile, 'name' | 'phone' | 'title'>;
@@ -20,10 +27,8 @@ export function changedLawyerFields(original: LawyerEdit, edited: LawyerEdit): P
 export const LawyerRosterPanel: React.FC<LawyerRosterPanelProps> = ({ onNotify }) => {
   const [lawyers, setLawyers] = useState<LawyerProfile[]>([]);
   const [loading, setLoading] = useState(false);
-  const [newName, setNewName] = useState('');
-  const [newPhone, setNewPhone] = useState('');
-  const [newTitle, setNewTitle] = useState<LawyerTitle>('律师');
-  const [newIsDefault, setNewIsDefault] = useState(false);
+  const [draft, setDraft] = useState(emptyDraft);
+  const pendingSave = useRef(false);
   const [editing, setEditing] = useState<LawyerProfile | null>(null);
   const editingId = editing?.id;
   const [editName, setEditName] = useState('');
@@ -46,20 +51,23 @@ export const LawyerRosterPanel: React.FC<LawyerRosterPanelProps> = ({ onNotify }
   useEffect(() => { void refresh(); }, [refresh]);
 
   const addLawyer = async () => {
-    if (!newName.trim()) { onNotify?.('请填写律师姓名'); return; }
+    if (busy || pendingSave.current) return;
+    if (!draft.name.trim()) { onNotify?.('请填写律师姓名'); return; }
+    pendingSave.current = true;
     setBusy(true);
     try {
-      await api.createLawyer({ name: newName.trim(), phone: newPhone.trim(), title: newTitle, isDefault: newIsDefault });
-      setNewName(''); setNewPhone(''); setNewTitle('律师'); setNewIsDefault(false);
+      await api.createLawyer({ ...draft, name: draft.name.trim(), phone: draft.phone.trim() });
+      setDraft((current) => afterLawyerCreated(current, draft));
       await refresh();
       onNotify?.('已添加律师');
     } catch (err) {
       onNotify?.(`添加失败：${err instanceof Error ? err.message : String(err)}`);
-    } finally { setBusy(false); }
+    } finally { pendingSave.current = false; setBusy(false); }
   };
 
   const saveEdit = async () => {
-    if (!editing || busy) return;
+    if (!editing || busy || pendingSave.current) return;
+    pendingSave.current = true;
     const patch = changedLawyerFields(editing, { name: editName, phone: editPhone, title: editTitle });
     const changed = Object.keys(patch).length > 0;
     setBusy(true);
@@ -70,7 +78,7 @@ export const LawyerRosterPanel: React.FC<LawyerRosterPanelProps> = ({ onNotify }
       onNotify?.(changed ? '已保存' : '未修改律师资料');
     } catch (err) {
       onNotify?.(`保存失败：${err instanceof Error ? err.message : String(err)}`);
-    } finally { setBusy(false); }
+    } finally { pendingSave.current = false; setBusy(false); }
   };
 
   const removeLawyer = async (lawyer: LawyerProfile) => {
@@ -105,13 +113,13 @@ export const LawyerRosterPanel: React.FC<LawyerRosterPanelProps> = ({ onNotify }
       <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3">
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_140px_110px_auto] sm:items-end">
           <label className="text-[11px] font-medium text-slate-600">姓名
-            <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="如：张三" className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs" />
+            <input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder="如：张三" className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs" />
           </label>
           <label className="text-[11px] font-medium text-slate-600">手机号
-            <input value={newPhone} onChange={(e) => setNewPhone(e.target.value)} placeholder="13800000000" className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs" />
+            <input value={draft.phone} onChange={(e) => setDraft({ ...draft, phone: e.target.value })} placeholder="13800000000" className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs" />
           </label>
           <label className="text-[11px] font-medium text-slate-600">职务
-            <select value={newTitle} onChange={(e) => setNewTitle(e.target.value as LawyerTitle)} className="select-control mt-1 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs">
+            <select value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value as LawyerTitle })} className="select-control mt-1 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs">
               <option value="律师">律师</option>
               <option value="实习律师">实习律师</option>
             </select>
@@ -119,7 +127,7 @@ export const LawyerRosterPanel: React.FC<LawyerRosterPanelProps> = ({ onNotify }
           <button type="button" disabled={busy} onClick={() => void addLawyer()} className="brand-primary h-[30px] rounded-md px-3 text-xs font-medium text-white cursor-pointer disabled:opacity-50">新增律师</button>
         </div>
         <label className="mt-2 flex items-center gap-1.5 text-[11px] text-slate-600">
-          <input type="checkbox" checked={newIsDefault} onChange={(e) => setNewIsDefault(e.target.checked)} /> 设为默认主办律师（新建案件时默认勾选）
+          <input type="checkbox" checked={draft.isDefault} onChange={(e) => setDraft({ ...draft, isDefault: e.target.checked })} /> 设为默认主办律师（新建案件时默认勾选）
         </label>
       </div>
 

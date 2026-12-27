@@ -1,7 +1,7 @@
 import {
   RETAINER_DOCUMENT_KINDS,
   normalizeCaseNumber,
-  parseCaseNumber,
+  invalidRetainerName, splitRetainerNames, usableRetainerCaseNo, validRetainerStage,
   resolveFilingFee,
   type RetainerDocumentKind,
   type RetainerFieldIssue,
@@ -51,9 +51,9 @@ function issue(field: string, label: string, message: string): RetainerFieldIssu
   return { field, label, message };
 }
 
-export function partyNameSeparatorIssue(name: string, position: number): RetainerFieldIssue | undefined {
-  if (/[、，,；;/／\\|\r\n]/.test(name)) {
-    return issue('parties', `第 ${position} 位当事人姓名`, `第 ${position} 位当事人姓名不能包含分隔符，请逐人结构化后再生成`);
+export function partyNameSeparatorIssue(name: string, position: number, type?: unknown): RetainerFieldIssue | undefined {
+  if (invalidRetainerName(name, type)) {
+    return issue('parties', `第 ${position} 位当事人姓名`, `第 ${position} 位当事人姓名含占位或不明确的分隔符，请逐人结构化后再生成`);
   }
 }
 
@@ -79,7 +79,7 @@ function validateParties(input: unknown, caseType: string, add: (item: RetainerF
     const record = item as Record<string, unknown>;
     const name = text(record.name);
     if (isPlaceholder(name)) add(issue('parties', `第 ${position} 位当事人姓名`, `第 ${position} 位当事人姓名不能为空或使用占位内容`));
-    const separatorIssue = partyNameSeparatorIssue(name, position);
+    const separatorIssue = partyNameSeparatorIssue(name, position, record.partyType);
     if (separatorIssue) add(separatorIssue);
     if (name && seen.has(name)) add(issue('parties', `第 ${position} 位当事人姓名`, `当事人姓名重复：${name}，请核对后重试`));
     if (name) seen.add(name);
@@ -139,19 +139,14 @@ export function retainerCaseNoIssue(input: unknown): RetainerFieldIssue | undefi
   if (!caseNo) return;
   if (caseNo.length > 80 || /[\r\n\0]/.test(caseNo)) return issue('caseNo', '案号', '案件案号包含无效内容或超长');
   if (!/[0-9]/.test(normalizeCaseNumber(caseNo))) return issue('caseNo', '案号', '案件案号必须包含数字，如（2026）粤0305民初1234号；不得编造');
-  const parsed = parseCaseNumber(caseNo);
-  // 共享解析器可在长文中取号。M5 只接收整栏，保留其年份括号、缺尾“号”和代字兼容性。
-  const whole = parsed.raw.replace(/^\(?(\d{4})\)?/, '$1').replace(/号$/, '');
-  if (!parsed.year || !parsed.courtCode || !parsed.caseType || !parsed.serial ||
-      whole !== parsed.year + parsed.courtCode + parsed.caseType + parsed.serial ||
-      /待填|待补|待核|待确认|待定|未填|另案|本案|原审|案号/.test(whole)) {
+  if (!usableRetainerCaseNo(caseNo)) {
     return issue('caseNo', '案号', '案件案号格式无法识别，请按“（年份）法院代字＋案件类型＋流水号”填写，如（2026）粤0305民初1234号；不得编造');
   }
 }
 
 /** 按向导建档的 parseIntakePartyNames 拆分。仅刑事双方各一人时，关系核对和出件都用去掉空项的姓名。 */
 export function resolveRetainerPartyNames(request: Partial<RetainerGenerateRequest>) {
-  const split = (value: string) => value.split(/[、;；\n]/).map((name) => name.trim()).filter(Boolean);
+  const split = splitRetainerNames;
   const plaintiff = text(request.plaintiff);
   const defendant = text(request.defendant);
   const clients = split(plaintiff);
@@ -175,8 +170,8 @@ export function collectRetainerFactIssues(request: Partial<RetainerGenerateReque
   }
   const { plaintiff, defendant, clients, opponents } = names;
   if (plaintiff && !clients.length) issues.push(issue('plaintiff', '委托方', '委托方名单不能只有分隔符，请填写真实名称'));
-  if (clients.some(isPlaceholder)) {
-    issues.push(issue('plaintiff', '委托方', '委托方不能为空或使用占位内容，必须依据真实案件事实填写'));
+  if (clients.some((name) => invalidRetainerName(name))) {
+    issues.push(issue('plaintiff', '委托方', '委托方不能为空或使用占位内容，姓名分隔不明确时请逐人确认并使用顿号分列'));
   }
   if (request.caseType === 'criminal' && clients.length > 1) {
     issues.push(issue('plaintiff', '委托方', '刑事签约方只能填写一人，请核对委托人身份'));
@@ -185,15 +180,16 @@ export function collectRetainerFactIssues(request: Partial<RetainerGenerateReque
   const label = request.caseType === 'criminal' ? '犯罪嫌疑人/被告人' : '对方当事人';
   if (defendant && !opponents.length) {
     issues.push(issue('defendant', label, label + '名单不能只有分隔符，请填写真实名称'));
-  } else if (!defendant || opponents.some(isPlaceholder)) {
-    issues.push(issue('defendant', label, label + '不能为空或使用占位内容，必须依据真实案件事实填写'));
-  } else if (request.caseType === 'civil' && opponents.some((name) => name === '对方当事人' || name === '对方')) {
-    issues.push(issue('defendant', label, '对方当事人必须填写真实名称，不能使用占位文字'));
+  } else if (!defendant || opponents.some((name) => invalidRetainerName(name))) {
+    issues.push(issue('defendant', label, label + '不能为空或使用占位内容，姓名分隔不明确时请逐人确认并使用顿号分列'));
   }
   if (request.caseType === 'civil') {
     const cause = text(request.cause);
     if (isPlaceholder(cause)) issues.push(issue('cause', '案由', '民事案由不能为空或使用占位内容，必须依据真实案件事实填写'));
     else if (cause === '案由' || cause === '民事案件') issues.push(issue('cause', '案由', '民事案由必须填写真实案由，不能使用占位文字'));
+  }
+  if (!validRetainerStage(text(request.stage), request.contentVersion)) {
+    issues.push(issue('stage', '代理阶段', '代理阶段不能为空或使用占位内容，请逐项核对真实代理阶段'));
   }
   const caseNoIssue = retainerCaseNoIssue(request.caseNo);
   if (caseNoIssue) issues.push(caseNoIssue);
@@ -313,25 +309,30 @@ const riskNumerals: Record<string, string> = {
   〇: '零', 两: '二', 兩: '二', 壹: '一', 贰: '二', 貳: '二', 叁: '三', 參: '三',
   肆: '四', 伍: '五', 陆: '六', 陸: '六', 柒: '七', 捌: '八', 玖: '九', 拾: '十', 佰: '百', 點: '点'
 };
-// “百分之…”和“…%”共用数字边界。句末的点不属于小数，数字间的逗号则不能截断后只比对一段。
-const riskNumber = /[+-]?(?:\d+(?:[.,]\d+)+|\.\d+|[\d零一二三四五六七八九十百点]+)/;
-const riskPercentPattern = new RegExp(`百分之(${riskNumber.source})%?|(${riskNumber.source})%`, 'g');
+// 每个标记都必须被完整消费。保留括号边界，避免把相邻两次表述拼成同一个数字。
+const riskNumber = /(?:\d+(?:\.\d{1,2})?|[零一二三四五六七八九十百]+(?:点[零一二三四五六七八九]{1,2})?)/;
+const riskValue = '(?:' + riskNumber.source + '|\\(' + riskNumber.source + '\\))';
+const explicitPercent = new RegExp(
+  '百分之:?(' + riskValue + ')(?![\\d零一二三四五六七八九十百千万亿点]|[.,][\\d零一二三四五六七八九]|[eE][+-]?\\d)' +
+  '|(?<![+\\-\\d.零一二三四五六七八九十百千万亿点]|\\d,|\\d[eE])(' + riskValue + ')%', 'g');
 
-/** 只比对描述中明确写出的比例，不要求回款措辞相同，也不从描述反推结构化输入。 */
+/** 不从描述反推结构化比例；文字可不同，所有明确比例都须与已核实的比例相等。 */
 function pureRiskDescriptionMatches(description: string, percent: number): boolean {
-  const compact = description.normalize('NFKC').replace(/\s+/g, '');
+  const compact = description.replace(/(?<=[零一二三四五六七八九十百壹贰叁肆伍陆柒捌玖拾佰])，/g, '、').normalize('NFKC').replace(/\s+/g, '');
   const normalized = Array.from(compact, (c) => riskNumerals[c] ?? c).join('');
-  for (const [, after, before] of normalized.matchAll(riskPercentPattern)) {
-    const value = after || before;
-    if (/^[+\-.\d]/.test(value)) {
-      if (Number(value) !== percent) return false;
+  let matches = true;
+  const remaining = normalized.replace(explicitPercent, (_, after, before) => {
+    const value = String(after || before).replace(/[()]/g, '');
+    if (/^\d/.test(value)) {
+      matches &&= Number(value) === percent;
     } else {
       let written = value.replace(/^一十/, '十');
       if (written.includes('点')) written = written.replace(/零+$/, '').replace(/点$/, '');
-      if ((written === '百' ? '一百' : written) !== writtenRiskPercent(percent)) return false;
+      matches &&= (written === '百' ? '一百' : written) === writtenRiskPercent(percent);
     }
-  }
-  return true;
+    return ' ';
+  });
+  return matches && !/百分之|%/.test(remaining);
 }
 
 /** 342 全风险合同只校验有结构化比例的请求；仅传旧描述时仍交给原生成器。 */
@@ -354,7 +355,7 @@ export function resolveRetainerPureRiskFee(request: Partial<RetainerGenerateRequ
     return { issues };
   }
   if (percent === null) return { issues };
-  if (!pureRiskDescriptionMatches(text(request.feeDesc), percent)) {
+  if ((request.feeDesc != null && typeof request.feeDesc !== 'string') || !pureRiskDescriptionMatches(text(request.feeDesc), percent)) {
     issues.push(issue('feeDesc', '费用描述', '费用描述与结构化全风险比例矛盾，请核对回款比例'));
   }
   return { issues, feeDesc: `${percent}%` };
@@ -375,7 +376,7 @@ export function collectRetainerFieldIssues(input: Partial<RetainerGenerateReques
   const partiesUsable = parties.length > 0 && mergedParties.length > 0 &&
     parties.every((party) => !isPlaceholder(text((party as RetainerPartyLike)?.name)));
   if (!partiesUsable) {
-    if (!plaintiff) add(issue('plaintiff', '委托方', '委托方不能为空或使用占位内容，必须依据真实案件事实填写'));
+    if (!plaintiff) add(issue('plaintiff', '委托方', '委托方不能为空或使用占位内容，姓名分隔不明确时请逐人确认并使用顿号分列'));
   } else if (plaintiff && plaintiff !== mergedParties) {
     add(issue('plaintiff', '委托方', `委托方名称与逐人结构化当事人不一致：${plaintiff} ≠ ${mergedParties}；请逐人填写后由系统合并，不得丢名或并名`));
   }
@@ -396,13 +397,8 @@ export function collectRetainerFieldIssues(input: Partial<RetainerGenerateReques
     } else if (partyType !== 'individual' && partyType !== 'organization') {
       add(issue('partyType', '主体类型', '民事委托方主体类型必须明确选择 individual 或 organization'));
     }
-    const stage = text(request.stage);
-    // 与 3.4.2 民事生成器移除“阶段”、拆分并滤空的规则一致，在向导写档前反馈。
-    const noStage = request.contentVersion === '342' && !stage.replaceAll('阶段', '').split(/[、，,；;/]+/).some((item) => item.trim());
-    if (isPlaceholder(stage) || noStage) add(issue('stage', '代理阶段', '代理阶段不能为空或使用占位内容，必须依据真实案件事实填写'));
     if (!hasFee && !(letterOnly && !hasFee)) add(issue('feeAmount', '律师费', '固定律师费金额不能为空'));
   } else if (caseType === 'criminal') {
-    if (isPlaceholder(text(request.stage))) add(issue('stage', '代理阶段', '代理阶段不能为空或使用占位内容，必须依据真实案件事实填写'));
     if (!hasFee) add(issue('feeAmount', '律师费', '固定律师费金额不能为空'));
   } else if (caseType === 'legal_counsel') {
     const counselStartDate = text(request.counselStartDate);

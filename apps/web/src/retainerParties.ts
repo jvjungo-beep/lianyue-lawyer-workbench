@@ -1,4 +1,4 @@
-import { parseCaseNumber, type RetainerPartyFact } from '@litigation/shared';
+import { invalidRetainerName, usableRetainerCaseNo, type RetainerPartyFact } from '@litigation/shared';
 
 /**
  * R-10：委托手续「当事人明细」的表单草稿与校验。
@@ -39,8 +39,6 @@ export interface RetainerPartiesBuildResult {
 
 /** 与服务端 retainerService 的上限保持一致，避免前端超限后才被拒绝。 */
 export const RETAINER_PARTY_LIMIT = 10;
-/** 与服务端一致：当事人姓名中出现分隔符即视为把多人并成一条。 */
-export const PARTY_NAME_SEPARATORS = /[、，,；;/／\\|\r\n]/;
 /** 证件、信用代码、法定代表人与关系等可选事实的服务端长度上限。 */
 export const RETAINER_PARTY_FACT_LIMIT = 60;
 
@@ -94,12 +92,12 @@ export function validateRetainerPartyDrafts(drafts: RetainerPartyDraft[]): strin
     const name = draft.name.trim();
     if (!name) {
       errors.push(`第 ${position} 位当事人缺少姓名/名称；若该行不适用请删除，系统不会自动丢弃已填内容`);
-    } else if (PARTY_NAME_SEPARATORS.test(draft.name)) {
-      errors.push(`第 ${position} 位当事人姓名“${name}”包含分隔符（顿号、逗号、分号等）；请逐人各建一行，不要把多人写成一条`);
+    } else if (invalidRetainerName(draft.name, draft.partyType)) {
+      errors.push(`第 ${position} 位当事人姓名“${name}”含占位或不明确的分隔符；请逐人各建一行，不要把多人写成一条`);
     } else if (name.length > RETAINER_PARTY_FACT_LIMIT) {
       errors.push(`第 ${position} 位当事人姓名超过 ${RETAINER_PARTY_FACT_LIMIT} 个字符，请核对是否误把多人或说明写进姓名`);
     }
-    if (name && !PARTY_NAME_SEPARATORS.test(draft.name)) {
+    if (name && !invalidRetainerName(draft.name, draft.partyType)) {
       const previous = seen.get(name);
       if (previous !== undefined) {
         errors.push(`当事人姓名重复：第 ${previous} 位与第 ${position} 位均为“${name}”；请合并或改用可区分的完整名称`);
@@ -219,16 +217,7 @@ export interface RetainerPartyComposeResult {
  * 让服务端按旧规则回退到案件资料并在文书中留空占位，避免旧案件被新校验挡住。
  */
 export function usableCaseNo(value: string): string {
-  const text = value.trim();
-  if (!text || text.includes('______') || ['待填', '待补充', '待核实', '无'].includes(text)) return '';
-  if (text.length > 80 || /[\r\n\0]/.test(text)) return '';
-  const parsed = parseCaseNumber(text);
-  // 和服务端 retainerCaseNoIssue 一样按整栏核对。规范化仅用于比较，提交仍保留原文。
-  const whole = parsed.raw.replace(/^\(?(\d{4})\)?/, '$1').replace(/号$/, '');
-  if (!parsed.year || !parsed.courtCode || !parsed.caseType || !parsed.serial ||
-      whole !== parsed.year + parsed.courtCode + parsed.caseType + parsed.serial ||
-      /待填|待补|待核|待确认|待定|未填|另案|本案|原审|案号/.test(whole)) return '';
-  return text;
+  return usableRetainerCaseNo(value);
 }
 
 /**

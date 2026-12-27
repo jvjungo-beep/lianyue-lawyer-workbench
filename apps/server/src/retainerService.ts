@@ -81,6 +81,7 @@ export interface GenerateJsonResult {
   pending_items?: string[];
   errors?: string[];
   error_kind?: 'input' | 'system';
+  field?: 'feeDesc';
   /** v0.139 V-01：模板缺槽位的结构化回传（只有该场景才带）。 */
   missing_slots?: string[];
   template?: string;
@@ -199,7 +200,7 @@ export function normalizeRetainerParties(input: unknown, caseType: string): Reta
     }
     const record = item as Record<string, unknown>;
     const name = requiredText(record.name, `第 ${position} 位当事人姓名`);
-    const separatorIssue = partyNameSeparatorIssue(name, position);
+    const separatorIssue = partyNameSeparatorIssue(name, position, record.partyType);
     if (separatorIssue) throw new RetainerInputError(separatorIssue.message, { fieldPaths: [separatorIssue] });
     if (seen.has(name)) throw new RetainerInputError(`当事人姓名重复：${name}，请核对后重试`);
     seen.add(name);
@@ -375,9 +376,11 @@ function uniqueTargetFile(target: RetainerTarget, fileName: string, sourceAbs: s
   throw new Error(`同名文件过多，无法自动命名：${fileName}`);
 }
 
-export function registerGeneratedDocs(target: RetainerTarget, result: GenerateJsonResult): RetainerGeneratedFile[] {
+type RegisteredRetainerFile = RetainerGeneratedFile & { sha256: string };
+
+export function registerGeneratedDocs(target: RetainerTarget, result: GenerateJsonResult): RegisteredRetainerFile[] {
   const { caseId, targetDirAbs, targetInsideCase, targetRelDir } = target;
-  const registered: RetainerGeneratedFile[] = [];
+  const registered: RegisteredRetainerFile[] = [];
   const attemptedFiles: Array<{ file: string; stat?: fs.Stats }> = [];
   const newDocIds: string[] = [];
   const newDocs: CaseDocument[] = [];
@@ -422,7 +425,7 @@ export function registerGeneratedDocs(target: RetainerTarget, result: GenerateJs
         newDocs.push(doc);
         downloadUrl = `/api/documents/${encodeURIComponent(doc.id)}/raw?download=1`;
       }
-      registered.push({ fileName: finalName, kind: meta?.kind || 'other', role: meta?.role || '委托手续', relPath, downloadUrl });
+      registered.push({ fileName: finalName, kind: meta?.kind || 'other', role: meta?.role || '委托手续', relPath, downloadUrl, sha256 });
     }
     target.checkTarget();
     for (const doc of newDocs) caseEvents.emit('case_update', { caseId, type: 'doc_moved', docId: doc.id });
@@ -606,18 +609,7 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
       throw new Error(message);
     }
     const files = registerGeneratedDocs(target, result);
-    const outputFiles = files.map((file) => {
-      let sha256: string | undefined;
-      try {
-        const abs = file.relPath
-          ? path.join(row.rootPath, ...file.relPath.split('/'))
-          : path.join(targetDirAbs, file.fileName);
-        if (fs.existsSync(abs)) sha256 = crypto.createHash('sha256').update(fs.readFileSync(abs)).digest('hex');
-      } catch {
-        sha256 = undefined;
-      }
-      return { ...file, sha256 };
-    });
+    const outputFiles = files;
     const selectedLawyerIds = Array.from(new Set(
       (request.lawyerIds || []).map((id) => id.trim()).filter(Boolean)
     ));

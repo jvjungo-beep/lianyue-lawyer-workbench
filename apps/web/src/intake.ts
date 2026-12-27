@@ -1,4 +1,4 @@
-import { resolveFilingFee } from '@litigation/shared';
+import { invalidRetainerName, splitRetainerNames, resolveFilingFee, usableRetainerCaseNo, validRetainerStage } from '@litigation/shared';
 import type {
   CaseBusinessCategory,
   CaseProfile,
@@ -51,7 +51,7 @@ export function parseIntakePartyNames(value: string, original?: CaseProfile['our
   if (original && value.trim() === intakePartyText(original).trim()) {
     return original.map((party) => party.name.trim());
   }
-  return value.split(/[、;；\n]/).map((name) => name.trim()).filter(Boolean);
+  return splitRetainerNames(value);
 }
 
 export type IntakeProfile = Pick<CaseProfile,
@@ -112,12 +112,23 @@ export function confirmedIntakeProfilePatch(caseId: string, sent: Partial<Intake
 
 export function intakeCaseError(input: {
   caseName: string;
+  caseNumber?: string;
+  clientNames?: string;
   category: CaseBusinessCategory;
   causeOfAction: string;
   stage: string;
   opponentNames: string;
 }): string {
   if (!input.caseName.trim()) return '请填写案件名称';
+  for (const value of [input.clientNames, input.opponentNames]) {
+    if (value?.trim() && (!splitRetainerNames(value).length || splitRetainerNames(value).some((name) => invalidRetainerName(name)))) {
+      return '当事人姓名含占位或不明确的分隔符，请核对后用顿号逐人分列';
+    }
+  }
+  if (input.category === 'civil' || input.category === 'criminal') {
+    if (input.caseNumber?.trim() && !usableRetainerCaseNo(input.caseNumber)) return '请核对完整案号，立案前可留空';
+    if (input.stage.trim() && !validRetainerStage(input.stage, '342')) return '请逐项核对代理阶段，不能使用占位内容';
+  }
   if ((input.category === 'civil' || input.category === 'criminal') && !input.causeOfAction.trim()) {
     return input.category === 'criminal' ? '刑事辩护必须先填写罪名' : '民事 / 商事诉讼必须先填写案由';
   }
