@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { MIME_BY_EXT } from './shared.js';
+import { readRetainerDownload } from '../retainerDownload.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -323,10 +324,11 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     const absPath = resolveSafeCasePath(caseRow.rootPath, doc.relPath);
     if (!fs.existsSync(absPath)) return reply.code(404).send({ error: '磁盘原件不存在' });
 
+    const retainer = readRetainerDownload(doc, caseRow.rootPath);
     const mime = MIME_BY_EXT[doc.ext.toLowerCase()] || doc.mimeType || 'application/octet-stream';
     reply.header('Content-Type', mime);
     reply.header('Content-Disposition', `${req.query.download === '1' ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(doc.fileName)}`);
-    return reply.send(openSafeCaseReadStream(caseRow.rootPath, doc.relPath));
+    return reply.send(retainer ?? openSafeCaseReadStream(caseRow.rootPath, doc.relPath));
   });
 
   app.get<{ Params: { docId: string } }>('/api/documents/:docId/docx-preview', async (req, reply) => {

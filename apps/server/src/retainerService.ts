@@ -416,7 +416,7 @@ export function registerGeneratedDocs(target: RetainerTarget, result: GenerateJs
       let downloadUrl: string | undefined;
       if (targetInsideCase) {
         const doc: CaseDocument = {
-          id: `doc_${crypto.randomUUID().slice(0, 8)}`,
+          id: `doc_retainer_${crypto.randomUUID().slice(0, 8)}`,
           caseId,
           folderPath: targetRelDir,
           fileName: finalName,
