@@ -1,5 +1,6 @@
 """本地合成材料通过处理服务、SQLite 与两表脚本的回归。"""
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -518,7 +519,7 @@ class ProcessingSources(unittest.TestCase):
         _, revision, markdown = self.legacy_year_failure()
         self.provider.add("C", ["2026年5月1日 后续"])
         # 模拟已在后续任务复用旧响应并被逐件校验拒绝的状态。
-        with patch.object(self.service, "_cached_year_error_tx", return_value=False):
+        with patch.object(self.service, "_cached_citation_error", return_value=False):
             result = self.sync()
         self.assertEqual(result["units"][3]["error_code"], "CITATION_ERROR")
         self.assertEqual([r["materials"][0]["material_id"] for r in self.gateway.calls], ["C"])
@@ -529,6 +530,80 @@ class ProcessingSources(unittest.TestCase):
         self.assertEqual([r["materials"][0]["material_id"] for r in self.gateway.calls], ["B"])
         self.assertIn("2025年4月3日", self.tables_and_markdown()[1])
         self.assertEqual(self.service.get_export(CASE, revision)["markdown"], markdown)
+
+    def legacy_page_result(self, wrong_year=False):
+        self.provider.add("A", ["2025年4月3日 签收"])
+        self.provider.add("B", ["2026年5月4日 独立材料"])
+        generate = self.gateway.generate
+
+        def with_range(request):
+            draft = generate(request)
+            if request["materials"][0]["material_id"] == "A":
+                draft["sources"]["S1"]["locator"] = "A.txt P1-2"
+                if wrong_year:
+                    draft["events"][0]["time"] = "2024年4月3日"
+            return draft
+
+        # 旧处理器只识别 P1，错年则到独立脚本才失败。
+        with patch("app.processing.service._LABELLED_PAGES", re.compile(r"P(\d+)")), \
+                patch("app.processing.service._missing_event_year", return_value=None), \
+                patch.object(self.gateway, "generate", with_range):
+            result = self.sync()
+        self.assertEqual(result["units"][-1]["error_code"], "SKILL_BUILD_FAILED" if wrong_year else None)
+        self.gateway.calls.clear()
+        return result["job"]
+
+    def test_new_job_rechecks_only_legacy_range_and_keeps_the_seal(self):
+        self.legacy_page_result()
+        tables, old = self.tables_and_markdown()
+        self.assertIn("A.txt P1-2", old)
+        self.service.review_revision(tables["revision_id"], "合成复核", True)
+        self.provider.add("C", ["2026年7月2日 新材料"])
+        result = self.sync()
+        self.assertEqual(result["job"]["state"], "completed")
+        self.assertEqual([r["materials"][0]["material_id"] for r in self.gateway.calls], ["A", "C"])
+        self.assertEqual(result["units"][3]["state"], "reused")
+        self.assertNotIn("P1-2", self.tables_and_markdown()[1])
+        self.assertEqual(self.service.get_export(CASE, tables["revision_id"])["markdown"], old)
+
+    def test_valid_quoted_filename_with_page_range_does_not_invalidate_another_material(self):
+        self.provider.add("A", ["2025年4月3日，附件提及P1-2（签收段）.txt。"])
+        self.provider.add("B", ["2025年4月3日，甲签收。"])
+        self.provider._materials["B"]["name"] = "P1-2（签收段）.txt"
+        locator = "A.txt 第1页（附件提及P1-2（签收段）.txt）"
+        self.assertEqual(self.sync_with_locator(locator)["job"]["state"], "completed")
+        self.gateway.calls.clear()
+        self.provider.add("C", ["2026年7月2日 新材料"])
+        self.assertEqual(self.sync()["job"]["state"], "completed")
+        self.assertEqual([r["materials"][0]["material_id"] for r in self.gateway.calls], ["C"])
+        self.assertIn(locator, self.tables_and_markdown()[1])
+
+    def test_range_and_year_after_first_failed_upgrade_retry_recompute_only_a(self):
+        job = self.legacy_page_result(wrong_year=True)
+        with patch.object(self.service, "_cached_citation_error", return_value=False):
+            self.service.retry_job(job["job_id"])
+            result = self.run_job(job)
+        self.assertEqual(result["units"][-1]["error_code"], "CITATION_ERROR")
+        self.assertEqual(self.gateway.calls, [])
+        self.service.retry_job(job["job_id"])
+        self.assertEqual(self.run_job(job)["job"]["state"], "completed")
+        self.assertEqual([r["materials"][0]["material_id"] for r in self.gateway.calls], ["A"])
+        self.assertEqual(len(self.tables_and_markdown()[0]["events"]), 2)
+
+    def test_invalid_legacy_location_does_not_bypass_attempt_limit(self):
+        self.legacy_page_result()
+        self.service.max_model_attempts_per_unit = 1
+        self.provider.add("C", ["2026年7月2日 新材料"])
+        result = self.sync()
+        self.assertEqual(result["units"][1]["error_code"], "MODEL_ATTEMPTS_EXHAUSTED")
+        self.assertEqual([r["materials"][0]["material_id"] for r in self.gateway.calls], ["C"])
+        job = result["job"]
+        with self.assertRaises(ProcessingConflict):
+            self.service.retry_job(job["job_id"])
+        self.service.max_model_attempts_per_unit = 2
+        self.service.retry_job(job["job_id"])
+        self.assertEqual(self.run_job(job)["job"]["state"], "completed")
+        self.assertEqual([r["materials"][0]["material_id"] for r in self.gateway.calls], ["C", "A"])
 
     def test_year_supported_by_resolved_filename_keeps_response_reusable(self):
         self.provider.add("A", ["4月3日 签收"])

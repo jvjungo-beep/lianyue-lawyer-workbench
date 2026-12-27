@@ -74,6 +74,13 @@ class FragmentValidationError(ValueError):
         self.message = message
 
 
+class _CitationMismatch(FragmentValidationError):
+    """引文已命中原文，但定位或事件年份与该出处不符。"""
+
+    def __init__(self, message):
+        super().__init__("CITATION_ERROR", message)
+
+
 def _canonical(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
@@ -178,7 +185,7 @@ def _citation_page(key, record, pages, material_names):
             if not labelled.startswith(name) or not re.match(
                 r"(?:$|[^\w.]|第|\d+页|(?:p(?:age)?\.?|页码)\s*:?\s*\d)", suffix, re.I
             ):
-                raise FragmentValidationError("CITATION_ERROR", "来源 %s 标注文件与引文所属材料不符" % key)
+                raise _CitationMismatch("来源 %s 标注文件与引文所属材料不符" % key)
         # 以本卷完整名称为准。长名先匹配，不能把“补交收据.txt”认作“收据.txt”。
         names = {item for item in material_names if item and item in position}
         names.add(name)
@@ -188,13 +195,13 @@ def _citation_page(key, record, pages, material_names):
             if item != name:
                 before = locator.strip().rpartition(item)[0]
                 if mention or name not in before or position.count(item) != 1:
-                    raise FragmentValidationError("CITATION_ERROR", "来源 %s 标注文件与引文所属材料不符" % key)
+                    raise _CitationMismatch("来源 %s 标注文件与引文所属材料不符" % key)
                 mention = item, _without_citation_name(before, name)
             position = _without_citation_name(position, item)
         if name not in locator:
             # 未明示文件名时只认开头的文件标注，不能把段落说明中的编号或网址当作另一材料。
             if re.match(r"\S+\.[a-zA-Z][a-zA-Z0-9]+(?=$|\s|第|[:：,，、;；|｜])", position):
-                raise FragmentValidationError("CITATION_ERROR", "来源 %s 标注文件与引文所属材料不符" % key)
+                raise _CitationMismatch("来源 %s 标注文件与引文所属材料不符" % key)
             locator = "%s %s" % (name, locator)
     # “第1/2页”的分母是总页数；范围或多个标注不能代替唯一页码。
     position = position.translate(_PAGE_WIDTH)
@@ -203,11 +210,11 @@ def _citation_page(key, record, pages, material_names):
     for pattern in (_CHINESE_PAGES, _LABELLED_PAGES):
         for match in pattern.finditer(position):
             if re.search(r"[~—–至到-]", match[1]):
-                raise FragmentValidationError("CITATION_ERROR", "来源 %s 标注页码无法唯一核实" % key)
+                raise _CitationMismatch("来源 %s 标注页码无法唯一核实" % key)
             for token in re.findall(_PAGE_TOKEN, match[1]):
                 page_no = _citation_page_number(token)
                 if not page_no:
-                    raise FragmentValidationError("CITATION_ERROR", "来源 %s 标注页码无法唯一核实" % key)
+                    raise _CitationMismatch("来源 %s 标注页码无法唯一核实" % key)
                 numbers.add(page_no)
             last_page_end = max(last_page_end, match.end())
     if mention:
@@ -215,13 +222,13 @@ def _citation_page(key, record, pages, material_names):
         item, before = mention
         context = re.sub(r"^\W+", "", before[last_page_end:].rsplit("\n", 1)[-1])
         if not numbers or not context or context + item not in quote:
-            raise FragmentValidationError("CITATION_ERROR", "来源 %s 标注文件与引文所属材料不符" % key)
+            raise _CitationMismatch("来源 %s 标注文件与引文所属材料不符" % key)
     if numbers:
         matches = [page for page in matches if page.get("page_no") in numbers]
         if not matches or len(numbers) != 1:
-            raise FragmentValidationError("CITATION_ERROR", "来源 %s 标注页码与引文不符或不唯一" % key)
+            raise _CitationMismatch("来源 %s 标注页码与引文不符或不唯一" % key)
     if len(matches) != 1:
-        raise FragmentValidationError("CITATION_ERROR", "来源 %s 引文命中多页，请明确页码" % key)
+        raise _CitationMismatch("来源 %s 引文命中多页，请明确页码" % key)
     page = matches[0]
     if not numbers:
         locator = "%s 第%s页" % (locator, page["page_no"])
@@ -299,9 +306,7 @@ def _validate_fragment(fragment, pages, material_names):
                 raise FragmentValidationError("CITATION_ERROR", "事件引用未知来源 %s" % ref)
         year = _missing_event_year(event["time"], [r for ref in refs for r in cited[ref]])
         if year:
-            raise FragmentValidationError(
-                "CITATION_ERROR", f"{event['title']} 所引材料缺少 {year} 年依据，请核原文或保留月日"
-            )
+            raise _CitationMismatch(f"{event['title']} 所引材料缺少 {year} 年依据，请核原文或保留月日")
         actions = event.get("actions")
         if not isinstance(actions, dict) or not actions:
             raise FragmentValidationError("MODEL_SCHEMA_ERROR", "事件缺少参与者行动")
@@ -845,52 +850,36 @@ class ProcessingService(object):
         return int(row["total"] or 0)
 
     @staticmethod
-    def _cached_year_error_tx(connection, task):
-        """旧版可能在汇总才拒绝错年。只对明确可定位的旧响应放弃复用。"""
-        fragment = _json_loads(task["response_json"], {})
-        pages = None
+    def _cached_citation_error(task, material_names):
+        """按当次冻结请求复查旧响应，只有明确的定位或年份错误才重算。"""
         try:
-            for event in fragment["events"]:
-                sources = [(key, record) for key in event["refs"]
-                           for record in _source_records(fragment["sources"][key])]
-                if not sources or not _missing_event_year(event["time"], [r for _, r in sources]):
-                    continue
-                # 仅疑似错年时读冻结请求。定位可能省略了包含年份的材料名。
-                if pages is None:
-                    row = connection.execute(
-                        "SELECT request_json FROM model_tasks WHERE model_task_id = ?",
-                        (task["model_task_id"],),
-                    ).fetchone()
-                    materials = _json_loads(row["request_json"], {})["materials"]
-                    if not isinstance(materials, list) or len(materials) != 1:
-                        return False
-                    material = materials[0]
-                    name = material.get("name")
-                    if not all(isinstance(page, dict) for page in material["pages"]):
-                        return False
-                    pages = [dict(page, name=name) for page in material["pages"]]
-                records = []
-                for key, record in sources:
-                    _, locator = _citation_page(key, record, pages, {name})
-                    records.append({"quote": record["quote"], "locator": locator})
-                if _missing_event_year(event["time"], records):
-                    return True
+            materials = _json_loads(task["request_json"], {})["materials"]
+            if not isinstance(materials, list) or len(materials) != 1:
+                return False
+            name, pages = materials[0]["name"], materials[0]["pages"]
+            if not name or not pages or not all(isinstance(page.get("page_no"), int)
+                                               and isinstance(page.get("text"), str) for page in pages):
+                return False
+            _validate_fragment(_json_loads(task["response_json"], {}),
+                               [dict(page, name=name) for page in pages], material_names)
+        except _CitationMismatch:
+            return True
         except (KeyError, IndexError, TypeError, AttributeError, FragmentValidationError):
             # 缺少可核验的原请求或另有结构、出处问题时，仍交原有校验路径处理。
             return False
         return False
 
     def _reusable_model_response_tx(
-        self, connection, case_id, idempotency_key, request_digest
+        self, connection, case_id, idempotency_key, request_digest, material_names
     ):
         row = connection.execute(
-            "SELECT model_task_id, response_json, response_digest FROM model_tasks WHERE case_id = ? "
+            "SELECT model_task_id, request_json, response_json, response_digest FROM model_tasks WHERE case_id = ? "
             "AND idempotency_key = ? AND COALESCE(request_digest, '') = ? "
             "AND state IN ('completed', 'reused') "
             "AND response_json IS NOT NULL ORDER BY rowid DESC LIMIT 1",
             (case_id, idempotency_key, request_digest or ""),
         ).fetchone()
-        if row is not None and not self._cached_year_error_tx(connection, row):
+        if row is not None and not self._cached_citation_error(row, material_names):
             return row
         return None
 
@@ -904,11 +893,11 @@ class ProcessingService(object):
                 (job["job_id"], material_id),
             ).fetchone()
             if prepare is None:
-                return None, None
+                return None, None, set()
             prepare_checkpoint = _json_loads(prepare["checkpoint_json"], {}) or {}
         pages = prepare_checkpoint.get("pages") or []
         if not pages:
-            return None, None
+            return None, None, set()
         snapshot_row = None
         if job["snapshot_id"]:
             snapshot_row = connection.execute(
@@ -939,7 +928,8 @@ class ProcessingService(object):
         semantic_request = self._model_semantic_request(
             job["case_id"], material_id, entry, pages, case_meta
         )
-        return task_key, _sha256_json(semantic_request)
+        # 与逐件执行共用当前快照的材料名，避免把引文中提到的另件名当成页码。
+        return task_key, _sha256_json(semantic_request), {item.get("name") for item in entries}
 
     def _model_task_budget_info_tx(self, connection, case_id):
         used = self._count_model_tasks_used_tx(connection, case_id)
@@ -1265,7 +1255,7 @@ class ProcessingService(object):
                                 task_key = None
                                 task_digest = None
                                 if pages:
-                                    task_key, task_digest = (
+                                    task_key, task_digest, material_names = (
                                         self._resolve_model_unit_identity_tx(
                                             connection,
                                             job,
@@ -1294,6 +1284,7 @@ class ProcessingService(object):
                                             job["case_id"],
                                             task_key,
                                             task_digest or "",
+                                            material_names,
                                         ) is not None
                                     )
                                 # 尝试上限按稳定任务身份跨 job/unit/快照累计；
@@ -1655,7 +1646,7 @@ class ProcessingService(object):
                     in_progress = True
                 else:
                     completed = self._reusable_model_response_tx(
-                        connection, job["case_id"], idempotency_key, request_digest
+                        connection, job["case_id"], idempotency_key, request_digest, material_names
                     )
                     if completed is not None:
                         existing_row = dict(completed)
@@ -2776,9 +2767,10 @@ class ProcessingService(object):
                 decision["code"] = "job_not_retryable"
                 decision["message"] = "任务仍有运行中单元，不能重试"
                 return decision
-            if any(u["kind"] == "build" and u["error_code"] == "SKILL_BUILD_FAILED"
+            if any(u["kind"] == "build" and u["error_code"] in ("SKILL_BUILD_FAILED", "CITATION_ERROR")
                    for u in retryable):
                 # 旧失败任务只有汇总报错。用当次检查点定位，不能误取同件的其他响应。
+                material_names = {item.get("name") for item in _json_loads(snapshot["manifest_json"], []) or []}
                 for unit in units:
                     if unit["kind"] != "model" or unit["state"] not in ("completed", "reused"):
                         continue
@@ -2786,11 +2778,11 @@ class ProcessingService(object):
                     if not isinstance(checkpoint, dict) or not checkpoint.get("model_task_id"):
                         continue
                     task = connection.execute(
-                        "SELECT model_task_id, response_json FROM model_tasks "
+                        "SELECT request_json, response_json FROM model_tasks "
                         "WHERE unit_id = ? AND model_task_id = ?",
                         (unit["unit_id"], checkpoint.get("model_task_id")),
                     ).fetchone()
-                    if task is not None and self._cached_year_error_tx(connection, task):
+                    if task is not None and self._cached_citation_error(task, material_names):
                         retryable.append(unit)
             decision["retry_unit_ids"] = [u["unit_id"] for u in retryable]
             max_attempts = int(self.max_model_attempts_per_unit)
@@ -2801,7 +2793,7 @@ class ProcessingService(object):
                 if int(unit["attempts"] or 0) >= max_attempts:
                     exhausted_attempts.append(unit)
                     continue
-                task_key, task_digest = self._resolve_model_unit_identity_tx(
+                task_key, task_digest, material_names = self._resolve_model_unit_identity_tx(
                     connection, job, unit["material_id"]
                 )
                 if task_key is not None:
@@ -2816,6 +2808,7 @@ class ProcessingService(object):
                         job["case_id"],
                         task_key,
                         task_digest or "",
+                        material_names,
                     ) is not None
                     if identity_attempts >= max_attempts and not reusable_response:
                         exhausted_attempts.append(unit)
