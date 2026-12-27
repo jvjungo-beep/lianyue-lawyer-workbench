@@ -11,7 +11,7 @@ import { assertCaseProfileExpected, caseEvents } from './caseManager.js';
 import { verifyCaseDirectory } from './caseDirectoryGuard.js';
 import { retainerProfileSnapshot, type RetainerTargetSnapshot } from '@litigation/shared';
 import { listLawyers, resolveLawyersByIds } from './lawyerService.js';
-import { atomicPublishImmutableFile, normalizeSyncPathNFC } from './nutstoreGuard.js';
+import { atomicPublishImmutableFile, normalizeSyncPathNFC, withVerifiedSyncDirectory } from './nutstoreGuard.js';
 import { getRetainerTemplateRegistryVersion, selectRetainerTemplates, writeTemplateGenerationRecord } from './templateRegistry.js';
 import { collectRetainerFieldIssues, partyNameSeparatorIssue, resolveRetainerPartyNames, retainerCaseNoIssue } from './retainerValidation.js';
 
@@ -321,8 +321,8 @@ export function resolveRetainerTarget(caseId: string, caseRootPath: string, targ
   if (!targetDirInput) {
     for (const dir of [path.dirname(target.targetDir), target.targetDir]) {
       if (fs.existsSync(dir)) continue;
-      assertCaseProfileExpected(verifyCaseDirectory(caseId, target).profile, expected);
-      fs.mkdirSync(dir);
+      const check = () => assertCaseProfileExpected(verifyCaseDirectory(caseId, target).profile, expected);
+      withVerifiedSyncDirectory(path.dirname(dir), check, (parent) => fs.mkdirSync(path.join(parent, path.basename(dir))));
       target.expectedTarget = verifyCaseDirectory(caseId, target).targetToken;
     }
   }
@@ -470,18 +470,20 @@ export function registerGeneratedDocs(target: RetainerTarget, result: GenerateJs
     for (const { file, stat, sha256 } of attemptedFiles.reverse()) {
       try {
         // 字段冲突仍可撤回本批，目录变更时绝不沿旧路径操作。
-        target.checkDirectory();
-        const current = fs.lstatSync(file, { throwIfNoEntry: false });
-        if (!current) continue;
-        // 只有发布已确认、且仍是当时那份文件才回滚。不能按同名删除后来替换的稿件。
-        if (!stat?.ino || !current.isFile() || current.ino !== stat.ino || current.dev !== stat.dev ||
-            current.size !== stat.size || current.mtimeMs !== stat.mtimeMs ||
-            crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex') !== sha256) {
-          rollbackErrors.push(`无法确认“${path.basename(file)}”的归属，已保留`);
-          continue;
-        }
-        target.checkDirectory();
-        fs.rmSync(file, { force: true });
+        withVerifiedSyncDirectory(path.dirname(file), target.checkDirectory, (dir) => {
+          const stable = path.join(dir, path.basename(file));
+          const current = fs.lstatSync(stable, { throwIfNoEntry: false });
+          if (!current) return;
+          // 只撤回本批已确认的原件，保留后来替换的同名稿件。
+          if (!stat?.ino || !current.isFile() || current.ino !== stat.ino || current.dev !== stat.dev ||
+              current.size !== stat.size || current.mtimeMs !== stat.mtimeMs ||
+              crypto.createHash('sha256').update(fs.readFileSync(stable)).digest('hex') !== sha256) {
+            rollbackErrors.push(`无法确认“${path.basename(file)}”的归属，已保留`);
+            return;
+          }
+          target.checkDirectory();
+          fs.unlinkSync(stable);
+        });
       } catch (rollbackError) {
         rollbackErrors.push(`文件 ${file}: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`);
       }

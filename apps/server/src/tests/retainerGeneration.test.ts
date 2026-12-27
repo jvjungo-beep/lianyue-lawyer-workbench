@@ -599,7 +599,8 @@ test('M5-27 N5 刷盘后、硬链接后或发布异常时换主，不沿旧路�
     };
     t.mock.method(fs, 'openSync', (...args: Parameters<typeof openSync>) => {
       const handle = openSync(...args);
-      if (String(args[0]).endsWith('.tmp') && String(args[0]).startsWith(a.rootPath + path.sep)) {
+      if (String(args[0]).endsWith('.tmp') && path.basename(String(args[0])).startsWith('.本批.docx.')) {
+        assert.equal(fs.statSync(path.dirname(String(args[0]))).ino, fs.statSync(a.rootPath).ino);
         temp = String(args[0]);
         fd = handle;
         opened++;
@@ -648,4 +649,100 @@ test('M5-27 N5 刷盘后、硬链接后或发布异常时换主，不沿旧路�
       t.mock.restoreAll();
     }
   }
+});
+
+test('M5-27 正式名不存在的检查返回时换案，两版不能向乙案写入临时或正式文件', async (t) => {
+  const { lstatSync } = fs;
+  for (const generate of [generateRetainerDocuments, generateRetainer342Documents]) {
+    const a = newCase(), b = newCase();
+    const target = resolveRetainerTarget(a.profile.caseId, a.rootPath, generate === generateRetainerDocuments ? '' : a.rootPath);
+    const dir = target.targetDirAbs;
+    const peer = path.join(b.rootPath, path.relative(a.rootPath, dir));
+    fs.mkdirSync(peer, { recursive: true });
+    const before = fs.readdirSync(peer);
+    let swapped = false;
+    t.mock.method(fs, 'lstatSync', (...args: Parameters<typeof lstatSync>) => {
+      try { return lstatSync(...args); }
+      catch (error) {
+        const p = String(args[0]);
+        if (!swapped && path.dirname(p) === dir && p.endsWith('.docx') && (error as NodeJS.ErrnoException).code === 'ENOENT') {
+          fs.renameSync(a.rootPath, a.rootPath + '-原');
+          fs.renameSync(b.rootPath, a.rootPath);
+          swapped = true;
+        }
+        throw error;
+      }
+    });
+    try {
+      await assert.rejects(generate({ ...civilRequest(a.profile.caseId), documentKinds: ['law_firm_letter'],
+        targetDir: generate === generateRetainerDocuments ? undefined : dir }), { code: 'CASE_DIRECTORY_CONFLICT' });
+      assert.equal(swapped, true);
+      assert.deepEqual(fs.readdirSync(dir), before);
+      assert.deepEqual(listDocuments(a.profile.caseId), []);
+      assert.deepEqual(listDocuments(b.profile.caseId), []);
+      assert.deepEqual(listTemplateGenerationRecords(a.profile.caseId, a.rootPath + '-原'), []);
+    } finally {
+      t.mock.restoreAll();
+    }
+  }
+});
+
+test('M5-27 默认目录创建的最后时点换案，不能在乙案建目录', (t) => {
+  const a = newCase(), b = newCase();
+  const segment = '01_委托合同与授权委托书';
+  const parent = '01_基础信息与代理手续';
+  for (const { rootPath } of [a, b]) {
+    const dir = path.join(rootPath, parent, segment);
+    if (fs.existsSync(dir)) fs.renameSync(dir, dir + '-初始');
+    fs.mkdirSync(path.dirname(dir), { recursive: true });
+  }
+  const { mkdirSync } = fs;
+  let swapped = false;
+  t.mock.method(fs, 'mkdirSync', (...args: Parameters<typeof mkdirSync>) => {
+    if (!swapped && path.basename(String(args[0])) === segment) {
+      fs.renameSync(a.rootPath, a.rootPath + '-原');
+      fs.renameSync(b.rootPath, a.rootPath);
+      swapped = true;
+    }
+    return mkdirSync(...args);
+  });
+  assert.throws(() => resolveRetainerTarget(a.profile.caseId, a.rootPath, ''), { code: 'CASE_DIRECTORY_CONFLICT' });
+  assert.equal(swapped, true);
+  assert.equal(fs.existsSync(path.join(a.rootPath, parent, segment)), false);
+});
+
+test('M5-27 回滚最后时点换案，不尝试撤销乙案同名原稿', (t) => {
+  const a = newCase(), b = newCase();
+  const source = path.join(root, '合成撤回原件');
+  const first = '首件.docx';
+  fs.writeFileSync(source, '甲案本批');
+  fs.writeFileSync(path.join(b.rootPath, first), '乙案原稿');
+  const { rmSync, unlinkSync, linkSync } = fs;
+  const target = resolveRetainerTarget(a.profile.caseId, a.rootPath, a.rootPath);
+  const bId = fs.statSync(b.rootPath).ino;
+  let swapped = false, wrong = 0;
+  function beforeRemove(file: fs.PathLike) {
+    if (path.basename(String(file)) !== first) return;
+    fs.renameSync(a.rootPath, a.rootPath + '-原');
+    fs.renameSync(b.rootPath, a.rootPath);
+    swapped = true;
+    if (fs.statSync(path.dirname(String(file))).ino === bId) {
+      wrong++;
+      throw new Error('禁止按乙案路径删除');
+    }
+  }
+  t.mock.method(fs, 'rmSync', (...args: Parameters<typeof rmSync>) => { beforeRemove(args[0]); rmSync(...args); });
+  t.mock.method(fs, 'unlinkSync', (file: fs.PathLike) => { beforeRemove(file); unlinkSync(file); });
+  t.mock.method(fs, 'linkSync', (from: fs.PathLike, to: fs.PathLike) => {
+    if (String(to).endsWith('第二件.docx')) throw new Error('合成第二件发布失败');
+    linkSync(from, to);
+  });
+  assert.throws(() => registerGeneratedDocs(target, {
+    success: true, files: { [first]: source, '第二件.docx': source }
+  }), /合成第二件发布失败/);
+  assert.equal(swapped, true);
+  assert.equal(wrong, 0);
+  assert.equal(fs.readFileSync(path.join(a.rootPath, first), 'utf8'), '乙案原稿');
+  assert.deepEqual(listDocuments(a.profile.caseId), []);
+  assert.deepEqual(listDocuments(b.profile.caseId), []);
 });
