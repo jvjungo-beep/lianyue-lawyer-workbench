@@ -465,7 +465,7 @@ test('M6-43 旧清单及缺清单核对来源头、正文位置和源件，换�
   const old = await pdf.save();
   pdf.addPage();
   const next = await pdf.save();
-  for (const mode of ['missing', 'legacy', 'during', 'badPath', 'manual']) {
+  for (const mode of ['missing', 'legacy', 'during', 'badPath', 'manual', 'legacyManual']) {
     const { profile: { caseId }, rootPath } = createNewCase({ caseName: '旧识别稿' + mode });
     const source = '卷/受理通知书.pdf';
     const original = path.join(rootPath, source);
@@ -478,7 +478,12 @@ test('M6-43 旧清单及缺清单核对来源头、正文位置和源件，换�
     const md = (await run()).summary.entries[0].outputRelPath;
     const file = path.join(rootPath, md);
     const manifest = path.join(rootPath, OCR_MANIFEST_REL);
-    if (mode === 'manual') {
+    if (mode === 'manual' || mode === 'legacyManual') {
+      if (mode === 'legacyManual') {
+        const parsed = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+        delete parsed.entries[0].outputBasis;
+        fs.writeFileSync(manifest, JSON.stringify(parsed));
+      }
       fs.appendFileSync(file, '\n人工改版');
       fs.writeFileSync(original, next);
       await run();
@@ -519,7 +524,8 @@ test('M6-43 自动稿格式变动、待核附注与恢复旧版不能证明人�
   const a = '合成甲区人民法院';
   const b = '合成乙区人民法院';
   for (const registered of [false, true]) for (const mode of [
-    'restore', 'restoreLegacy', 'format', 'legacyFormat', 'missing', 'note', 'edit', 'editLegacy', 'blankCurrent'
+    'restore', 'restoreLegacy', 'format', 'legacyFormat', 'missing', 'note', 'edit', 'editLegacy', 'blankCurrent',
+    'restorePreface', 'missingPreface', 'bodyNote', 'legacyGap', 'legacyNote', 'rewrite'
   ]) {
     const { profile: { caseId }, rootPath } = createNewCase({ caseName: '合成来源' + mode });
     const source = '卷/受理通知书.pdf';
@@ -535,13 +541,18 @@ test('M6-43 自动稿格式变动、待核附注与恢复旧版不能证明人�
     const manifest = path.join(rootPath, OCR_MANIFEST_REL);
     if (mode !== 'blankCurrent') fs.writeFileSync(original, next);
     if (mode.startsWith('restore')) await run(b);
-    if (mode === 'missing' || mode === 'blankCurrent') fs.renameSync(manifest, manifest + '.old');
+    if (mode.startsWith('missing') || mode === 'blankCurrent') fs.renameSync(manifest, manifest + '.old');
     if (/legacy/i.test(mode)) {
       const parsed = JSON.parse(fs.readFileSync(manifest, 'utf8'));
       delete parsed.entries[0].outputBasis;
       fs.writeFileSync(manifest, JSON.stringify(parsed));
     }
-    const text = mode.startsWith('edit') ? auto.replace(a, b)
+    const pending = '人工校对，待核。\n';
+    const text = mode.endsWith('Preface') ? pending + auto
+      : mode === 'legacyGap' ? auto.replace('\n\n', '\n\n\n')
+      : mode === 'rewrite' ? '受理通知书。' + b
+      : mode === 'bodyNote' || mode === 'legacyNote' ? auto.replace('通知书。', pending + '通知书。')
+      : mode.startsWith('edit') ? auto.replace(a, b)
       : mode.startsWith('restore') ? auto
       : mode === 'note' ? auto + '\n人工校对，待核。'
       : '\ufeff \n' + auto.replaceAll('\n', '\r\n');
@@ -551,7 +562,7 @@ test('M6-43 自动稿格式变动、待核附注与恢复旧版不能证明人�
       const court = [a,b].find(c => materials.includes(c));
       return court ? extraction({ court, evidence: [{ field: 'court', quote: court }] }) : extraction({});
     });
-    assert.equal(result.profile.court, mode.startsWith('edit') ? b : mode === 'blankCurrent' ? a : '', mode);
+    assert.equal(result.profile.court, mode === 'rewrite' || mode.startsWith('edit') ? b : mode === 'blankCurrent' ? a : '', mode);
     assert.deepEqual(result.candidates, [], mode);
     assert.equal(fs.readFileSync(file, 'utf8'), text);
   }

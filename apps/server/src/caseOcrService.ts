@@ -418,9 +418,14 @@ function ocrHeader(buffer: Buffer): string {
 const textDigest = (text: string) => computeBufferSha256(Buffer.from(text, 'utf8'));
 
 function outputBasis(output: string): OcrOutputBasis {
-  const [header, ...lines] = output.trimStart().split(/[\r\n]/);
-  const text = lines.join('').replace(/\s/g, '');
-  return { headerSha: textDigest(header.trimEnd()), textSha: textDigest(text), textLength: text.length };
+  const header = output.split(/\r?\n/, 1)[0].trimEnd();
+  const text = output.slice(header.length).replace(/\s/g, '');
+  return { headerSha: textDigest(header), textSha: textDigest(text), textLength: text.length };
+}
+
+const pendingNote = /待核|未核|未确认|待校/;
+function confirmedEdit(note: string) {
+  return !pendingNote.test(note) && /人工(?:核对|校对|修订|修正|修改|改)?[稿版]|已(?:核对|校对|复核|确认)/.test(note);
 }
 
 /** 先由调用方核对来源头和正文路径。字节有差异不等于改了正文。 */
@@ -429,20 +434,29 @@ export function isEditedOcrOutput(
 ): boolean {
   const output = buffer.toString('utf8').replace(/\r\n?/g, '\n').trim();
   if (textDigest(output + '\n') === originalSha) return false;
-  const body = (headerSource ? output.slice(output.indexOf('\n') + 1) : output).replace(/\s/g, '');
-  if (!body) return false;
+  // 有机器头时，头前的题注不作为正文改动。缺头的独立重写稿仍可比对原正文。
+  const header = headerSource ? output.match(/<!--\s*OCR_SOURCE[^\n]*/i)?.[0].trimEnd() : undefined;
+  const raw = header ? output.slice(output.indexOf(header) + header.length).trim() : output;
+  if (!raw) return false;
+  const note = raw.match(/(?:^|\n)([^\n]+)$/)?.[1] || '';
+  const withoutNote = raw.slice(0, raw.length - note.length).trimEnd();
+  const withoutPending = raw.split('\n').filter(line => !pendingNote.test(line)).join('\n').trim();
   if (!basis) {
-    // 老清单只能用当时登记的原件摘要与完整自动稿作对照。
-    if (headerSource && headerSource !== recordedSource) return false;
-    const note = /\n+([^\n]*?(?:待核|未核|未确认|待校)[^\n]*)$/.exec(output);
-    return !note || textDigest(output.slice(0, note.index).trimEnd() + '\n') !== originalSha;
+    // 旧清单用原摘要反证仅改格式或添加题注。即使新自动稿已另存，仍可核验旧稿的显式人工标记。
+    const original = (value: string) => textDigest(header + '\n\n' + value + '\n') === originalSha;
+    if (header && (original(raw) || (raw !== withoutPending && original(withoutPending)))) return false;
+    if (header && original(withoutNote)) return confirmedEdit(note);
+    return !headerSource || headerSource === recordedSource;
   }
-  if (headerSource && basis.headerSha !== textDigest(ocrHeader(buffer))) return false;
-  if (textDigest(body.slice(0, basis.textLength)) !== basis.textSha) return true;
-  const appended = body.slice(basis.textLength);
-  // 原文无改动时，不能把待核批注等同于明确的人工版本。
-  return /人工(?:核对|校对|修订|修正|修改|改)?[稿版]|已(?:核对|校对|复核|确认)/.test(appended) &&
-    !/(待核|未核|未确认|待校)/.test(appended);
+  if (header && basis.headerSha !== textDigest(header)) return false;
+  const body = raw.replace(/\s/g, '');
+  if (textDigest(body.slice(0, basis.textLength)) === basis.textSha) {
+    return confirmedEdit(body.slice(basis.textLength));
+  }
+  if (textDigest(body.slice(-basis.textLength)) === basis.textSha) {
+    return confirmedEdit(body.slice(0, -basis.textLength));
+  }
+  return raw === withoutPending || textDigest(withoutPending.replace(/\s/g, '')) !== basis.textSha;
 }
 
 /** The MD header records the source actually converted, even after later scans. */
@@ -455,10 +469,11 @@ export function convertedSourceSha(buffer: Buffer, sourceRelPath: string): strin
 
 /** 旧清单可能已丢失。来源头必须与系统实际生成的正文路径相符。 */
 export function readOcrOutputOrigin(buffer: Buffer, outputRelPath: string) {
-  const header = ocrHeader(buffer);
-  if (!/^<!--\s*OCR_SOURCE/i.test(header)) return;
+  // 恢复旧稿时可能另加题注或前导空行，仍以完整机器头核对来源。
+  const header = buffer.toString('utf8').match(/<!--\s*OCR_SOURCE[^\r\n]*/i)?.[0].trimEnd();
+  if (!header) return;
   const source = /^<!-- OCR_SOURCE: (.+\.pdf) \| SHA256: /i.exec(header)?.[1];
-  const sha = source && convertedSourceSha(buffer, source);
+  const sha = source && convertedSourceSha(Buffer.from(header), source);
   const canonical = source && toOutputMdRelPath(source).normalize('NFC').slice(0, -3);
   const output = outputRelPath.normalize('NFC');
   if (!source || !sha || !canonical || !output.startsWith(canonical) ||
