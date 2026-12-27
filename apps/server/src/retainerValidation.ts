@@ -1,7 +1,7 @@
 import {
   RETAINER_DOCUMENT_KINDS,
   normalizeCaseNumber,
-  usableRetainerCaseNo, validRetainerStage,
+  invalidRetainerName, splitRetainerNames, usableRetainerCaseNo, validRetainerStage,
   resolveFilingFee,
   type RetainerDocumentKind,
   type RetainerFieldIssue,
@@ -51,9 +51,9 @@ function issue(field: string, label: string, message: string): RetainerFieldIssu
   return { field, label, message };
 }
 
-export function partyNameSeparatorIssue(name: string, position: number): RetainerFieldIssue | undefined {
-  if (/[、，,；;/／\\|\r\n]/.test(name)) {
-    return issue('parties', `第 ${position} 位当事人姓名`, `第 ${position} 位当事人姓名不能包含分隔符，请逐人结构化后再生成`);
+export function partyNameSeparatorIssue(name: string, position: number, type?: unknown): RetainerFieldIssue | undefined {
+  if (invalidRetainerName(name, type)) {
+    return issue('parties', `第 ${position} 位当事人姓名`, `第 ${position} 位当事人姓名含占位或不明确的分隔符，请逐人结构化后再生成`);
   }
 }
 
@@ -79,7 +79,7 @@ function validateParties(input: unknown, caseType: string, add: (item: RetainerF
     const record = item as Record<string, unknown>;
     const name = text(record.name);
     if (isPlaceholder(name)) add(issue('parties', `第 ${position} 位当事人姓名`, `第 ${position} 位当事人姓名不能为空或使用占位内容`));
-    const separatorIssue = partyNameSeparatorIssue(name, position);
+    const separatorIssue = partyNameSeparatorIssue(name, position, record.partyType);
     if (separatorIssue) add(separatorIssue);
     if (name && seen.has(name)) add(issue('parties', `第 ${position} 位当事人姓名`, `当事人姓名重复：${name}，请核对后重试`));
     if (name) seen.add(name);
@@ -146,7 +146,7 @@ export function retainerCaseNoIssue(input: unknown): RetainerFieldIssue | undefi
 
 /** 按向导建档的 parseIntakePartyNames 拆分。仅刑事双方各一人时，关系核对和出件都用去掉空项的姓名。 */
 export function resolveRetainerPartyNames(request: Partial<RetainerGenerateRequest>) {
-  const split = (value: string) => value.split(/[、;；\n]/).map((name) => name.trim()).filter(Boolean);
+  const split = splitRetainerNames;
   const plaintiff = text(request.plaintiff);
   const defendant = text(request.defendant);
   const clients = split(plaintiff);
@@ -170,8 +170,8 @@ export function collectRetainerFactIssues(request: Partial<RetainerGenerateReque
   }
   const { plaintiff, defendant, clients, opponents } = names;
   if (plaintiff && !clients.length) issues.push(issue('plaintiff', '委托方', '委托方名单不能只有分隔符，请填写真实名称'));
-  if (clients.some(isPlaceholder)) {
-    issues.push(issue('plaintiff', '委托方', '委托方不能为空或使用占位内容，必须依据真实案件事实填写'));
+  if (clients.some((name) => invalidRetainerName(name))) {
+    issues.push(issue('plaintiff', '委托方', '委托方不能为空或使用占位内容，姓名分隔不明确时请逐人确认并使用顿号分列'));
   }
   if (request.caseType === 'criminal' && clients.length > 1) {
     issues.push(issue('plaintiff', '委托方', '刑事签约方只能填写一人，请核对委托人身份'));
@@ -180,10 +180,8 @@ export function collectRetainerFactIssues(request: Partial<RetainerGenerateReque
   const label = request.caseType === 'criminal' ? '犯罪嫌疑人/被告人' : '对方当事人';
   if (defendant && !opponents.length) {
     issues.push(issue('defendant', label, label + '名单不能只有分隔符，请填写真实名称'));
-  } else if (!defendant || opponents.some(isPlaceholder)) {
-    issues.push(issue('defendant', label, label + '不能为空或使用占位内容，必须依据真实案件事实填写'));
-  } else if (request.caseType === 'civil' && opponents.some((name) => name === '对方当事人' || name === '对方')) {
-    issues.push(issue('defendant', label, '对方当事人必须填写真实名称，不能使用占位文字'));
+  } else if (!defendant || opponents.some((name) => invalidRetainerName(name))) {
+    issues.push(issue('defendant', label, label + '不能为空或使用占位内容，姓名分隔不明确时请逐人确认并使用顿号分列'));
   }
   if (request.caseType === 'civil') {
     const cause = text(request.cause);
@@ -378,7 +376,7 @@ export function collectRetainerFieldIssues(input: Partial<RetainerGenerateReques
   const partiesUsable = parties.length > 0 && mergedParties.length > 0 &&
     parties.every((party) => !isPlaceholder(text((party as RetainerPartyLike)?.name)));
   if (!partiesUsable) {
-    if (!plaintiff) add(issue('plaintiff', '委托方', '委托方不能为空或使用占位内容，必须依据真实案件事实填写'));
+    if (!plaintiff) add(issue('plaintiff', '委托方', '委托方不能为空或使用占位内容，姓名分隔不明确时请逐人确认并使用顿号分列'));
   } else if (plaintiff && plaintiff !== mergedParties) {
     add(issue('plaintiff', '委托方', `委托方名称与逐人结构化当事人不一致：${plaintiff} ≠ ${mergedParties}；请逐人填写后由系统合并，不得丢名或并名`));
   }

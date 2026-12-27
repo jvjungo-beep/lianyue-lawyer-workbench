@@ -152,6 +152,16 @@ test('姓名含分隔符时报明确错误，并阻断提交', () => {
   assert.match(validateRetainerPartyDrafts([organization('p2', { name: '甲公司、乙公司', creditCode: 'X1', legalRep: '李四' })])[0], /分隔符/);
 });
 
+test('M5-28、29 新增与恢复组织均按括注外分列，真多人和占位不能塞入同一行', () => {
+  for (const name of ['合成甲（设备、材料）有限公司', '甲(设计〔设备、材料〕，施工)公司', 'Example Co., Ltd.']) {
+    assert.deepEqual(parseIntakePartyNames(name + '、合成乙'), [name, '合成乙']);
+    assert.deepEqual(validateRetainerPartyDrafts([organization('p1', { name, creditCode: 'X', legalRep: '合成丙' })]), []);
+  }
+  for (const name of ['甲，待填', '甲公司,乙公司', '甲（设备、材料）有限公司、乙公司']) {
+    assert.ok(validateRetainerPartyDrafts([organization('p2', { name, creditCode: 'X', legalRep: '合成丙' })]).length);
+  }
+});
+
 test('重复姓名报错并指出重复位置', () => {
   const errors = validateRetainerPartyDrafts([
     individual('p1', { name: '张三' }), individual('p2', { name: '张三' })

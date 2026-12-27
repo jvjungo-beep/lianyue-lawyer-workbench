@@ -623,7 +623,7 @@ def _validate_criminal_stages(stages, allowed=CRIMINAL_STAGES):
 
 def _validate_criminal_relationship(params: dict) -> None:
     def names(key):
-        return [name.strip() for name in re.split(r"[、;；\n]", str(params[key])) if name.strip()]
+        return _party_names(str(params[key]))
 
     clients, defendants = names("plaintiff"), names("defendant")
     if len(clients) == len(defendants) == 1:
@@ -663,6 +663,47 @@ def _validate_party_name_line_breaks(name: str, index: int) -> None:
         raise ValidationError(f"第 {index} 位当事人姓名不能包含分隔符「换行」，请逐人结构化后再生成")
 
 
+def _party_names(value, separators="、;；\r\n"):
+    pairs = dict(zip("(（[【〔", ")）]】〕"))
+    stack, names, name = [], [], ""
+    for char in value:
+        if char in pairs:
+            stack.append(pairs[char])
+        elif stack and char == stack[-1]:
+            stack.pop()
+        if char in separators and (not stack or char in "\r\n"):
+            if name.strip():
+                names.append(name.strip())
+            name = ""
+        else:
+            name += char
+    if stack:
+        return [part.strip() for part in re.split("[" + re.escape(separators) + "]", value) if part.strip()]
+    return names + ([name.strip()] if name.strip() else [])
+
+
+def _check_party_name(name, party_type=None):
+    separators = "、,，;；/／\\|\r\n"
+    parts = _party_names(name, separators)
+    if not parts or any(_is_placeholder(item) or item in {"占位", "暂缺", "待定", "对方", "对方当事人"} for item in parts):
+        raise ValidationError("当事人姓名含占位内容，请逐人核对")
+    if not any(char in separators for char in name):
+        return
+    org_end = re.compile(r"(?:公司|集团|企业|商行|中心|事务所|合伙|银行|分行|支行|协会|医院|学校|厂|社|\b(?:ltd|inc|llc|corp|limited|plc)\.?)$", re.I)
+    if (party_type == "individual" or name[0] in separators or name[-1] in separators or "\n" in name or "\r" in name
+            or len(_party_names(name, "、;；/／\\|\r\n")) > 1
+            or (len(parts) > 1 and (not org_end.search(parts[-1]) or any(org_end.search(part) for part in parts[:-1])))):
+        raise ValidationError("当事人姓名包含不明确的分隔符，请逐人核对")
+
+
+def _check_party_list(value):
+    names = _party_names(value)
+    if not names:
+        raise ValidationError("当事人名单不能为空或只有分隔符")
+    for name in names:
+        _check_party_name(name)
+
+
 def _normalize_party_facts(values) -> list:
     """逐人校验并规范化当事人事实；姓名逐人保留，用分隔符合并姓名一律报错。"""
     if values in (None, "", []):
@@ -678,11 +719,7 @@ def _normalize_party_facts(values) -> list:
         if _is_placeholder(name):
             raise ValidationError(f"第 {index} 位当事人姓名不能为空或使用占位内容")
         _validate_party_name_line_breaks(name, index)
-        for separator in ("、", "，", ",", "；", ";", "/", "\\"):
-            if separator in name:
-                raise ValidationError(
-                    f"第 {index} 位当事人姓名不能包含分隔符「{separator}」，请逐人结构化后再生成"
-                )
+        _check_party_name(name, item.get("party_type") or item.get("partyType"))
         if name in seen:
             raise ValidationError(f"当事人姓名重复：{name}，请核对后重试")
         seen.add(name)
@@ -1097,6 +1134,9 @@ def _validate_params(params: dict, *, letter_only=False):
         params.pop("parties", None)
     if _is_placeholder(params.get("plaintiff")):
         raise ValidationError("委托方必须填写真实名称")
+    _check_party_list(params["plaintiff"])
+    if case_type != "legal_counsel" and params.get("defendant"):
+        _check_party_list(params["defendant"])
     if case_type != "legal_counsel" and (_is_placeholder(params.get("stage")) or not _normalize_stages(params["stage"])):
         raise ValidationError("代理阶段必须明确填写")
     for index in (1, 2):
@@ -1638,7 +1678,7 @@ def _params_from_intake(intake: dict, output_base, options=None) -> tuple:
 def validate_certificate_parties(params: dict) -> None:
     """只在本批出具证明时检查名单，避免把未分列的多位委托方写进同一份证明。"""
     if not params.get("parties"):
-        names = re.split(r"[、;；\n]", str(params.get("plaintiff") or ""))
+        names = _party_names(str(params.get("plaintiff") or ""))
         if sum(bool(name.strip()) for name in names) > 1:
             raise ValidationError("多位委托方出具法定代表人身份证明，请填写当事人明细并逐人核对主体类型")
 

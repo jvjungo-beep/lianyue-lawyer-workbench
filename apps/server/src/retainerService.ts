@@ -200,7 +200,7 @@ export function normalizeRetainerParties(input: unknown, caseType: string): Reta
     }
     const record = item as Record<string, unknown>;
     const name = requiredText(record.name, `第 ${position} 位当事人姓名`);
-    const separatorIssue = partyNameSeparatorIssue(name, position);
+    const separatorIssue = partyNameSeparatorIssue(name, position, record.partyType);
     if (separatorIssue) throw new RetainerInputError(separatorIssue.message, { fieldPaths: [separatorIssue] });
     if (seen.has(name)) throw new RetainerInputError(`当事人姓名重复：${name}，请核对后重试`);
     seen.add(name);

@@ -330,7 +330,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
   const effectivePartyType: IntakePartyType = partyCompose.partyType ?? form.partyType;
   // 生成器未收到逐人明细时，仍按委托方文本校验多组织证明。
   const needsCertificateDetails = generationCaseType === 'civil' && !letterOnly &&
-    effectivePartyType === 'organization' && parseIntakePartyNames(form.ourPartyName).length > 1;
+    effectivePartyType === 'organization' && declaredClientNames.length > 1;
   const templateGroupLabel = generationCaseType === 'legal_counsel' ? '常年法律顾问' : generationCaseType === 'criminal' ? '刑事' : effectivePartyType === 'organization' ? '公司委托' : effectivePartyType === 'individual' ? '个人委托' : '待选主体类型';
   const feeModeLabel = generationCaseType === 'civil' ? (form.feeType === 'semi-risk' ? '半风险收费' : form.feeType === 'pure-risk' ? '全风险收费' : '固定收费') : '固定收费';
 
@@ -421,7 +421,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
     if (created) { setStep(2); return; }
     if (caseId) return;
     const validation = intakeCaseError({
-      caseName: form.caseName, caseNumber: form.caseNumber, category: form.businessCategory, causeOfAction: form.causeOfAction,
+      caseName: form.caseName, caseNumber: form.caseNumber, clientNames: form.ourPartyName, category: form.businessCategory, causeOfAction: form.causeOfAction,
       stage: form.stage, opponentNames: form.oppPartyName
     });
     if (busy || validation) { if (validation) onNotify(validation); return; }
@@ -931,7 +931,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
       <div className="mb-1 flex items-center justify-between text-[11px] text-slate-500"><span>第 {position} 位当事人</span><button type="button" onClick={() => removePartyDraft(draft, position)} className={buttonCls}>删除本行</button></div>
       <div className="grid grid-cols-4 gap-2">
         <label className={labelCls}>主体类型 *<select aria-label={`第${position}位当事人主体类型`} value={draft.partyType} onChange={(event) => patchPartyDraft(draft.id, { partyType: event.target.value as RetainerPartyDraft['partyType'] })} className={`mt-1 ${inputCls}`}><option value="">请选择</option><option value="individual">个人</option><option value="organization">组织 / 公司</option></select></label>
-        <label className={labelCls}>{isOrganization ? '名称' : '姓名'} *<input aria-label={`第${position}位当事人姓名`} value={draft.name} onChange={(event) => patchPartyDraft(draft.id, { name: event.target.value })} placeholder="一人一行，不得含顿号等分隔符" className={`mt-1 ${inputCls}`} /></label>
+        <label className={labelCls}>{isOrganization ? '名称' : '姓名'} *<input aria-label={`第${position}位当事人姓名`} value={draft.name} onChange={(event) => patchPartyDraft(draft.id, { name: event.target.value })} placeholder="一人一行，机构名称可保留括注" className={`mt-1 ${inputCls}`} /></label>
         <label className={labelCls}>身份证号（个人）<input aria-label={`第${position}位当事人身份证号`} value={draft.idNo} onChange={(event) => patchPartyDraft(draft.id, { idNo: event.target.value })} className={`mt-1 ${inputCls}`} /></label>
         <label className={labelCls}>统一社会信用代码（组织）<input aria-label={`第${position}位当事人统一社会信用代码`} value={draft.creditCode} onChange={(event) => patchPartyDraft(draft.id, { creditCode: event.target.value })} className={`mt-1 ${inputCls}`} /></label>
       </div>

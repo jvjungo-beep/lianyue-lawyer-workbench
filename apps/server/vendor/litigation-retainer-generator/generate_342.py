@@ -165,6 +165,7 @@ def _party_detail_lines(inp, plaintiff, party_type, legal_rep, legal_rep_positio
         name = _get_any(item, 'name')
         legacy._validate_party_name_line_breaks(name, index)
         pt = _get_any(item, 'partyType', 'party_type') or 'individual'
+        legacy._check_party_name(name, pt)
         parties.append({
             'name': name,
             'party_type': pt,
@@ -221,6 +222,8 @@ def normalize_342(inp):
     case_type = {'民事': 'civil', '民商事': 'civil', '商事': 'civil', 'civil': 'civil', '刑事': 'criminal', 'criminal': 'criminal', '常年法律顾问': 'legal_counsel', 'legal_counsel': 'legal_counsel'}.get(p['case_type'])
     if not case_type:
         fail('案件类型只能是 civil、criminal 或 legal_counsel')
+    if p['plaintiff']:
+        legacy._check_party_list(p['plaintiff'])
     if case_type == 'legal_counsel':
         if p['fee_type'] not in ('', 'fixed', '固定'):
             fail('常年法律顾问合同只支持固定收费')
@@ -250,6 +253,7 @@ def normalize_342(inp):
             continue
         if not p[key]:
             fail(label + '不能为空')
+    legacy._check_party_list(p['defendant'])
     legacy._validate_case_no(p)
     stages = _criminal_stages(p['stage']) if case_type == 'criminal' else legacy._normalize_stages(p['stage'], '342')
     if case_type == 'criminal':

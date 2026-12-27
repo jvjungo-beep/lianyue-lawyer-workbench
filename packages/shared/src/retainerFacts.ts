@@ -20,3 +20,39 @@ export function validRetainerStage(value: string, version: 'legacy' | '342' = 'l
       !/(?:^|[／/|])(?:待填|待补充|待核实|待定|暂缺|占位)(?:阶段)*(?:$|[／/|])/.test(stage);
   });
 }
+
+// 只在成对括注之外断行。逗号可能是公司名的一部分，单独检查，不据此更改档案人数。
+export function splitRetainerNames(value: string, separator = /[、;；\r\n]/): string[] {
+  const pairs: Record<string, string> = { '(': ')', '（': '）', '[': ']', '【': '】', '〔': '〕' };
+  const stack: string[] = [];
+  const names: string[] = [];
+  let name = '';
+  for (const char of value) {
+    if (pairs[char]) stack.push(pairs[char]);
+    else if (char === stack.at(-1)) stack.pop();
+    if (separator.test(char) && (!stack.length || /[\r\n]/.test(char))) {
+      if (name.trim()) names.push(name.trim());
+      name = '';
+    } else name += char;
+  }
+  // 不配对时不能把后面所有姓名都藏进括注。
+  if (stack.length) return value.split(separator).map((item) => item.trim()).filter(Boolean);
+  if (name.trim()) names.push(name.trim());
+  return names;
+}
+
+const allSeparators = /[、，,；;/／\\|\r\n]/;
+const organizationEnd = /(?:公司|集团|企业|商行|中心|事务所|合伙|银行|分行|支行|协会|医院|学校|厂|社|\b(?:ltd|inc|llc|corp|limited|plc)\.?)$/i;
+
+export function invalidRetainerName(name: string, type?: unknown): boolean {
+  if (!name.trim() || name.includes('______')) return true;
+  const parts = splitRetainerNames(name, allSeparators);
+  if (!parts.length || parts.some((item) => /^(?:待填|待补充|待核实|暂缺|占位|待定|对方当事人|对方)$/.test(item.trim()))) return true;
+  if (!allSeparators.test(name)) return false;
+  if (/[\r\n]/.test(name) || type === 'individual') return true;
+  if (allSeparators.test(name.trim()[0]) || allSeparators.test(name.trim().slice(-1))) return true;
+  if (parts.length === 1) return false;
+  // 明确的英文、中文组织名称保留逗号。多家单位或身份不明时要求逐行确认。
+  return splitRetainerNames(name, /[、；;/／\\|\r\n]/).length > 1 ||
+    !organizationEnd.test(parts.at(-1)!) || parts.slice(0, -1).some((item) => organizationEnd.test(item));
+}

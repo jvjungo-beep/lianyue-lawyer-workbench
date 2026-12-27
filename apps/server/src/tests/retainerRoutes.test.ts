@@ -227,6 +227,9 @@ test('预检和两版逐人核对占位姓名，民事对方与案由使用同�
   for (const contentVersion of ['legacy', '342']) {
     const ctx = fixture();
     for (const [payload, field] of [
+      ...['合成甲，待填', '待补充,合成乙', '合成甲/待核实', '合成甲\r待填', '合成甲，合成乙'].flatMap((name) => [
+        [{ ...letter, plaintiff: name }, 'plaintiff'] as const, [{ ...letter, defendant: name }, 'defendant'] as const
+      ]),
       [{ ...letter, defendant: '对方当事人、' }, 'defendant'], [{ ...letter, defendant: '；对方' }, 'defendant'],
       [{ ...letter, defendant: '合成甲; 对方当事人' }, 'defendant'], [{ ...letter, defendant: '对方' }, 'defendant'],
       [{ ...letter, plaintiff: '待核实、' }, 'plaintiff'], [{ ...letter, plaintiff: '合成甲、待补充' }, 'plaintiff'],
@@ -249,6 +252,33 @@ test('预检和两版逐人核对占位姓名，民事对方与案由使用同�
     assert.equal(ok.statusCode, 200, ok.body);
     const doc = await mammoth.extractRawText({ path: path.join(ctx.rootPath, ok.json().files[0].relPath) });
     assert.ok(doc.value.includes(input.plaintiff) && doc.value.includes(input.defendant));
+  }
+});
+
+test('M5-28、29 两版组织名称保留成对括注与英文逗号，代表人证明逐行核对', async () => {
+  for (const contentVersion of ['342', 'legacy']) {
+    const ctx = fixture();
+    const base = { ...letter, partyType: 'organization', contentVersion, feeAmount: '2000', documentKinds: undefined };
+    for (const name of ['合成甲，待填', '甲公司,乙公司']) {
+      const bad = { ...base, plaintiff: undefined, parties: [{ name, partyType: 'organization' }] };
+      assert.equal((await ctx.validate(bad)).json().issues[0]?.field, 'parties');
+      assert.equal((await ctx.generate(bad)).statusCode, 400);
+    }
+    ctx.untouched();
+    for (const name of ['合成甲（设备、材料）有限公司', 'Example Co., Ltd.']) {
+      const party = { name, partyType: 'organization', legalRep: '合成代表', creditCode: 'TEST-X' };
+      const payload = { ...base, plaintiff: name, parties: [party] };
+      assert.equal((await ctx.validate(payload)).json().ok, true);
+      const result = await ctx.generate(payload);
+      assert.equal(result.statusCode, 200, result.body);
+      const { files, recordId } = result.json();
+      assert.equal(files.length, 6);
+      const certs = files.filter((file: { kind: string }) => file.kind === 'legal_rep_certificate');
+      assert.equal(certs.length, 1);
+      const doc = await mammoth.extractRawText({ path: path.join(ctx.rootPath, certs[0].relPath) });
+      for (const value of [name, party.legalRep, party.creditCode]) assert.ok(doc.value.includes(value), doc.value);
+      assert.equal(ctx.records().find((item) => item.id === recordId)?.inputsSnapshot.plaintiff, name);
+    }
   }
 });
 
