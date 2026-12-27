@@ -22,8 +22,8 @@ import { getCaseRow, getDb } from '../../db.js';
 import { verifyCaseDirectory, type CaseDirectoryCheck } from '../../caseDirectoryGuard.js';
 import { createNewCase } from '../../caseManager.js';
 import {
-  assertSafeLocalSqliteRoot, atomicPublishImmutableFile, isIgnoredSyncNoiseFile, isNutstoreConflictFileName,
-  normalizeSyncNameNFC, normalizeSyncPathNFC, withVerifiedSyncDirectory
+  assertSafeLocalSqliteRoot, atomicPublishImmutableFile, discardVerifiedSyncFile, isIgnoredSyncNoiseFile, isNutstoreConflictFileName,
+  normalizeSyncNameNFC, normalizeSyncPathNFC, syncFileIdentity, withVerifiedSyncDirectory
 } from '../../nutstoreGuard.js';
 import { MODEL_TASK_TIMEOUT_MS } from '../../modelProvider.js';
 import { execPythonAsync } from '../../pythonRuntime.js';
@@ -1291,7 +1291,7 @@ function transferBatch(caseId: string, projectId: string, expected?: string) {
           if (stat.dev !== created.dev || stat.ino !== created.ino || stat.ctimeNs !== created.ctimeNs ||
               !readTransferTarget(target, file.digest)) throw new Error('随案文件已改变');
           recheck();
-          fs.unlinkSync(target);
+          discardVerifiedSyncFile(target, syncFileIdentity(created), file.digest);
         });
         recheck();
       });
@@ -1458,7 +1458,7 @@ export async function convertTempProject(
       if (db.isTransaction) db.exec('ROLLBACK');
       if (!restored) {
         const detail = error instanceof ContractReviewError ? error.message : '随案发布或登记中断';
-        throw new ContractReviewError(`${detail}。无法确认本批新增内容可安全撤回，已保留待核对，请检查原目录和转正登记。`,
+        throw new ContractReviewError(`${detail}。无法确认本批新增内容可安全撤回，已保留待核对，请检查原目录、隐藏隔离件和转正登记。`,
           error instanceof ContractReviewError ? error.statusCode : 500, 'CONTRACT_TRANSFER_VERIFY_REQUIRED');
       }
       throw error;

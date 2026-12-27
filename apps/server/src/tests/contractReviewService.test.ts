@@ -412,6 +412,62 @@ test('M4-37 竞争后不盲返成功，登记失败只撤回本批未变新增�
   }
 });
 
+test('M4-37 撤回时原件读后或移走时同名稿接手，保留两稿并提示核对', async t => {
+  const db = getDb();
+  const contract = await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为合成市。']);
+  const { readFileSync, renameSync } = fs;
+  for (const phase of ['read', 'move', 'same']) {
+    const a = makeCase('撤回甲' + phase), b = makeCase('撤回乙' + phase);
+    const upload = await uploadReview(contract, { role: '甲方' });
+    assert.equal(upload.statusCode, 201, upload.body);
+    const { id, tempProjectId } = upload.json().review;
+    const name = '原件_contract.docx';
+    const dir = path.join(a.rootPath, '05_办案工作底稿', '04_合同审查', tempProjectId);
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, name), other = path.join(b.rootPath, name);
+    const peer = phase === 'same' ? contract : await makeContract(['乙案另稿']);
+    fs.writeFileSync(other, peer);
+    let hits = 0, rollingBack = false;
+    function replace(source: unknown) {
+      if (!rollingBack || hits || typeof source !== 'string' || path.basename(source) !== name) return;
+      assert.equal(fs.statSync(path.dirname(source)).ino, fs.statSync(dir).ino);
+      assert.deepEqual(readFileSync(file), contract);
+      hits++;
+      renameSync(file, file + '.batch');
+      fs.linkSync(other, file);
+    }
+    db.function('interrupt_' + phase, () => { rollingBack = true; return 1; });
+    db.exec(`CREATE TEMP TRIGGER interrupt_link BEFORE UPDATE OF case_id ON contract_reviews
+      BEGIN SELECT interrupt_${phase}(); SELECT RAISE(ABORT, '登记中断'); END`);
+    t.mock.method(fs, 'readFileSync', (...args: Parameters<typeof readFileSync>) => {
+      const bytes = readFileSync(...args);
+      if (phase === 'read') replace(args[0]);
+      return bytes;
+    });
+    t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+      if (phase !== 'read') replace(from);
+      renameSync(from, to);
+    });
+    try {
+      const result = await app.inject({ method: 'POST', url: `/api/temp-projects/${tempProjectId}/convert`,
+        headers: UI_HEADERS, payload: { mode: 'link_case', caseId: a.profile.caseId, confirm: true } });
+      assert.equal(hits, 1, phase);
+      assert.equal(result.statusCode, 500);
+      assert.equal(result.json().code, 'CONTRACT_TRANSFER_VERIFY_REQUIRED');
+      assert.match(result.json().error, /核对.*原目录.*转正登记/);
+      assert.equal(db.prepare('SELECT case_id FROM contract_reviews WHERE id=?').get(id)?.case_id, null);
+      assert.equal(db.prepare('SELECT status FROM temp_projects WHERE id=?').get(tempProjectId)?.status, 'active');
+      assert.equal(fs.statSync(file).ino, fs.statSync(other).ino);
+      assert.deepEqual(readFileSync(file), peer);
+      assert.deepEqual(readFileSync(file + '.batch'), contract);
+      assert.deepEqual(readFileSync(other), peer);
+    } finally {
+      t.mock.restoreAll();
+      db.exec('DROP TRIGGER interrupt_link');
+    }
+  }
+});
+
 test('M4-37 硬链接发布后换主，不沿旧路径尝试清理隐藏临时文件', async () => {
   const a = makeCase('转正发布甲'), b = makeCase('转正发布乙');
   const contract = await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为合成市。']);
@@ -453,7 +509,7 @@ test('M4-37 硬链接发布后换主，不沿旧路径尝试清理隐藏临时�
 });
 
 test('M4-37 建目录和失败撤销时交换案卷，系统调用仍指向原父目录', async () => {
-  for (const operation of ['mkdirSync', 'openSync', 'unlinkSync', 'rmdirSync', 'readFileSync'] as const) {
+  for (const operation of ['mkdirSync', 'openSync', 'renameSync', 'unlinkSync', 'rmdirSync', 'readFileSync'] as const) {
     const a = makeCase('转正父目录甲' + operation), b = makeCase('转正父目录乙' + operation);
     const upload = await uploadReview(await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为合成市。']), { role: '甲方' });
     assert.equal(upload.statusCode, 201, upload.body);
@@ -462,18 +518,24 @@ test('M4-37 建目录和失败撤销时交换案卷，系统调用仍指向原�
       headers: UI_HEADERS, payload: { mode: 'link_case', caseId: a.profile.caseId, confirm: true } });
     const retry = operation === 'readFileSync';
     if (retry) assert.equal((await convert()).statusCode, 200);
-    const rollback = operation === 'unlinkSync' || operation === 'rmdirSync';
+    const rollback = operation === 'renameSync' || operation === 'unlinkSync' || operation === 'rmdirSync';
     const relative = path.join('05_办案工作底稿', '04_合同审查', tempProjectId);
     const dir = path.join(a.rootPath, relative);
     fs.mkdirSync(path.join(b.rootPath, operation === 'mkdirSync' ? path.dirname(relative) : relative), { recursive: true });
     const peer = fs.readdirSync(b.rootPath, { recursive: true });
     const db = getDb();
-    if (rollback) db.exec("CREATE TEMP TRIGGER fail_convert BEFORE UPDATE OF case_id ON contract_reviews BEGIN SELECT RAISE(ABORT, '模拟登记失败'); END");
+    let reverting = false;
+    if (rollback) {
+      db.function('reverting_' + operation, () => { reverting = true; return 1; });
+      db.exec(`CREATE TEMP TRIGGER fail_convert BEFORE UPDATE OF case_id ON contract_reviews
+        BEGIN SELECT reverting_${operation}(); SELECT RAISE(ABORT, '模拟登记失败'); END`);
+    }
     const original = fs[operation];
     let hits = 0, wrong = false;
     const directoryOp = operation === 'mkdirSync' || operation === 'rmdirSync';
     Object.assign(fs, { [operation](file: unknown, ...args: unknown[]) {
       if (!hits && typeof file === 'string' && (directoryOp ? path.basename(file) === tempProjectId :
+          operation === 'unlinkSync' ? reverting && file.endsWith('.tmp') :
           (operation === 'openSync' ? args[0] === 'wx' && file.endsWith('.tmp') : !file.endsWith('.tmp')) &&
           fs.existsSync(dir) && fs.statSync(path.dirname(file)).ino === fs.statSync(dir).ino)) {
         hits++;
