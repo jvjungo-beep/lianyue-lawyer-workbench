@@ -24,8 +24,10 @@ function lookup(doc: CaseDocument): Evidence | undefined {
 }
 
 function matches(doc: CaseDocument, output: Output): boolean {
-  return pathKey(output.relPath) === pathKey(doc.relPath) &&
-    (!output.sha256 || output.sha256.toLowerCase() === doc.sha256.toLowerCase());
+  if (pathKey(output.relPath) !== pathKey(doc.relPath)) return false;
+  // 旧 JSON 离线后，本机缺摘要的明细仍可使用此前已核过的凭据，不能按现址首次补记。
+  const digest = output.sha256 ?? lookup(doc)?.sha256;
+  return digest?.toLowerCase() === doc.sha256.toLowerCase();
 }
 
 // 只记同案、精确旧链接和已核对的登记版本。即使此后旧 JSON 离线，也不能退回普通下载。
@@ -76,11 +78,36 @@ function historicalArray(json: unknown): unknown[] {
   return [];
 }
 
+// 只有精确链接能确定批次归属。旧索引缺链接时，只在同批、同路径上补版本，不能用当前登记反推原稿。
+function generationVersions(doc: CaseDocument, link: string) {
+  const batches = new Set<string>();
+  const versions = new Map<string, Set<string>>();
+  function collect(batch: string, item: object) {
+    const { downloadUrl, relPath, sha256 } = item as Record<string, unknown>;
+    const samePath = typeof relPath === 'string' && pathKey(relPath) === pathKey(doc.relPath);
+    if (downloadUrl === link) {
+      if (relPath && !samePath) changed();
+      batches.add(batch);
+    }
+    const digest = typeof sha256 === 'string' && /^[a-f0-9]{64}$/i.test(sha256) ? sha256.toLowerCase() : undefined;
+    if (samePath && (!downloadUrl || downloadUrl === link) && digest) {
+      if (!versions.has(batch)) versions.set(batch, new Set());
+      versions.get(batch)!.add(digest);
+    }
+    return { downloadUrl, samePath, digest };
+  }
+  return {
+    collect, batches,
+    digests: () => [...batches].flatMap(batch => [...(versions.get(batch) ?? [])])
+  };
+}
+
 // 先独立核对登记与同案模板，不用输出清单是否为空来决定是否保护。
 // 仅有模板线索时防止错取，不据此持久认领；能确认本批实际属于另一文档时保留普通读取。
 function localSource(doc: CaseDocument, link: string) {
-  let exact = false, protect = false;
-  const rows = getDb().prepare(`SELECT output_files_json, template_snapshot_json, batch_dir_rel_path
+  const source = generationVersions(doc, link);
+  let protect = false, sameVersion = false;
+  const rows = getDb().prepare(`SELECT id, output_files_json, template_snapshot_json, batch_dir_rel_path
     FROM template_generation_records WHERE case_id=?`).all(doc.caseId);
   for (const row of rows) {
     const templateMatches = doc.docType && doc.parseMethod === 'manual' &&
@@ -93,14 +120,8 @@ function localSource(doc: CaseDocument, link: string) {
     let elsewhere = false, unresolved = false;
     for (const item of historicalArray(row.output_files_json)) {
       if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-      const { downloadUrl, relPath, sha256 } = item as Record<string, unknown>;
-      const samePath = typeof relPath === 'string' && pathKey(relPath) === pathKey(doc.relPath);
-      const digest = typeof sha256 === 'string' && /^[a-f0-9]{64}$/i.test(sha256) ? sha256.toLowerCase() : undefined;
-      if (downloadUrl === link) {
-        if ((relPath && !samePath) || (digest && digest !== doc.sha256.toLowerCase())) changed();
-        exact = true;
-        continue;
-      }
+      const { downloadUrl, samePath, digest } = source.collect(String(row.id), item);
+      if (downloadUrl === link) continue;
       if (!samePath) continue;
       // 仅同名、同路径乃至同字节的另一登记，不是该链接指向的输出。坏链接不能消除批次线索。
       const otherId = typeof downloadUrl === 'string' && documentLink.exec(downloadUrl)?.[1];
@@ -111,22 +132,25 @@ function localSource(doc: CaseDocument, link: string) {
         continue;
       }
       unresolved = true;
-      if (digest === doc.sha256.toLowerCase()) protect = true;
+      if (digest === doc.sha256.toLowerCase()) sameVersion = true;
     }
     if (templateMatches && (!elsewhere || unresolved)) protect = true;
   }
-  return { exact, protect };
+  return { source, exact: !!source.batches.size, protect: protect || sameVersion, sameVersion };
 }
 
-export function readRetainerDownload(doc: CaseDocument, rootPath: string): Buffer | undefined {
+export function readRetainerDownload(
+  doc: CaseDocument, rootPath: string, preview?: { currentSha?: unknown; download?: unknown }
+): Buffer | undefined {
   const marked = /^doc_retainer_[a-f0-9]{8}$/.test(doc.id);
   if (!marked && (doc.ext.toLowerCase() !== '.docx' || !/^doc_[a-f0-9]{8}$/.test(doc.id))) return;
   const link = '/api/documents/' + encodeURIComponent(doc.id) + '/raw?download=1';
   const local = localSource(doc, link);
-  const saved = marked ? undefined : lookup(doc);
+  const saved = lookup(doc);
+  if (saved && (saved.case_id !== doc.caseId || saved.rel_path !== pathKey(doc.relPath))) changed();
   const known = marked || !!saved || local.exact || local.protect;
   // 可能直接打开升级前收藏的链接。只在可信案卷内查旧 JSON，不按名称或同路径猜测普通文档。
-  const hasLegacy = !marked && fs.existsSync(templateGenerationRecordsDir(rootPath));
+  const hasLegacy = fs.existsSync(templateGenerationRecordsDir(rootPath));
   if (!known && !hasLegacy) return;
   const targetDir = path.dirname(path.resolve(rootPath, doc.relPath));
   let checked;
@@ -140,19 +164,38 @@ export function readRetainerDownload(doc: CaseDocument, rootPath: string): Buffe
     if (!known) return;
     changed();
   }
-  // 展示以同号本机行为先，可能只补了摘要。下载须单独核对未被展示的旧 JSON 精确链接。
-  const outputs = hasLegacy ? readLegacyTemplateGenerationRecords(doc.caseId, rootPath, [])
-    .flatMap((record) => record.outputFiles as Output[]).filter((item) => item.relPath && item.downloadUrl === link) : [];
-  if (!known && !outputs.length) return;
-  if (outputs.some((output) => !matches(doc, output))) changed();
+  // 重新登记及正文保存可以复用 doc_retainer_ 号。两类编号都要查旧 JSON，包括本机已知链接的残缺行。
+  const { source } = local;
+  if (hasLegacy) {
+    for (const record of readLegacyTemplateGenerationRecords(doc.caseId, rootPath, [], { separate: true })) {
+      for (const item of record.outputFiles) source.collect(record.id, item);
+    }
+  }
+  if (!known && !source.batches.size) return;
+  const sha = doc.sha256.toLowerCase();
+  const current = preview?.currentSha !== undefined;
+  if (current) {
+    // 仅供当前稿内联预览。不能用重复参数、下载参数或失效版本取件，不能据此补记原件。
+    if (preview.download !== undefined || typeof preview.currentSha !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(preview.currentSha) || preview.currentSha !== sha ||
+        !(marked || saved || source.batches.size)) changed();
+  } else {
+    const versions = source.digests();
+    if (saved) versions.push(saved.sha256);
+    if (versions.some(version => version !== sha)) changed();
+    // 仅弱线索的旧登记可用同路径同摘要作核对。明确的手续号不能借用另一批的同名新稿。
+    if (!versions.length && (marked || source.batches.size || !local.sameVersion)) changed();
+  }
   if (inspectSafeCasePath(rootPath, doc.relPath, 'file')?.stat.size !== doc.sizeBytes) changed();
   // 返回核过摘要的同一份字节，不能验完再按原路径打开一次。
   const file = readSafeCaseFile(rootPath, doc.relPath);
   verifyCaseDirectory(doc.caseId, {
     targetDir, expectedDirectory: checked.directoryToken, expectedTarget: checked.targetToken
   });
-  if (file.sourceSha !== doc.sha256.toLowerCase()) changed();
+  const latest = getDocument(doc.id);
+  if (file.sourceSha !== sha || !latest || latest.caseId !== doc.caseId || latest.relPath !== doc.relPath ||
+      latest.sha256 !== doc.sha256 || latest.sizeBytes !== doc.sizeBytes) changed();
   // 校验目录和实际字节后才可记住从旧 JSON 找回的精确链接。失败的首次打开不产生依据。
-  if (!marked && (saved || (!local.exact && outputs.length))) remember(doc);
+  if (!current && !marked && !saved && !local.exact && source.batches.size) remember(doc);
   return file.buffer;
 }

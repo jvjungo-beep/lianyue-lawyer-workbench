@@ -216,7 +216,9 @@ function readableTemplateRecord(record: Record<string, unknown>): CheckedRecord 
  * 旧版留痕只读扫描：用于无损回填 SQLite 与 SQLite 不可用时的只读兼容。
  * 损坏的单个 JSON 不阻断其余记录；不删除、不改写旧文件。
  */
-export function readLegacyTemplateGenerationRecords(caseId: string, caseRootPath: string, warnings: string[]): RetainerTemplateGenerationRecord[] {
+export function readLegacyTemplateGenerationRecords(
+  caseId: string, caseRootPath: string, warnings: string[], options?: { separate?: boolean }
+): RetainerTemplateGenerationRecord[] {
   const dir = templateGenerationRecordsDir(caseRootPath);
   let names: string[];
   try {
@@ -228,6 +230,7 @@ export function readLegacyTemplateGenerationRecords(caseId: string, caseRootPath
     return [];
   }
   const records = new Map<string, CheckedRecord>();
+  const separate: RetainerTemplateGenerationRecord[] = [];
   let conflicts = 0;
   let unreadable = 0;
   for (const name of names) {
@@ -245,14 +248,16 @@ export function readLegacyTemplateGenerationRecords(caseId: string, caseRootPath
         continue;
       }
       if (valid.partial) warnings.push('旧版留痕中部分输出明细损坏，已保留可读明细和旧文件');
-      records.set(valid.record.id, mergeOutputs(records.get(valid.record.id), valid));
+      // 下载需逐条核对同批次的不同有效版本，不能被展示合并顺序遮住。
+      if (options?.separate) separate.push(valid.record);
+      else records.set(valid.record.id, mergeOutputs(records.get(valid.record.id), valid));
     } catch {
       unreadable++;
     }
   }
   if (conflicts) warnings.push(`已跳过 ${conflicts} 份旧版留痕冲突副本，原文件已保留，请核对`);
   if (unreadable) warnings.push(`有 ${unreadable} 份旧版留痕读取失败，原文件已保留`);
-  return [...records.values()].map(({ record }) => record);
+  return options?.separate ? separate : [...records.values()].map(({ record }) => record);
 }
 
 function sortTemplateGenerationRecords(records: RetainerTemplateGenerationRecord[]): RetainerTemplateGenerationRecord[] {

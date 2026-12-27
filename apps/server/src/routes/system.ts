@@ -331,13 +331,13 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     return reply.send(retainer ?? openSafeCaseReadStream(caseRow.rootPath, doc.relPath));
   });
 
-  app.get<{ Params: { docId: string } }>('/api/documents/:docId/docx-preview', async (req, reply) => {
+  app.get<{ Params: { docId: string }; Querystring: { currentSha?: string; download?: string } }>('/api/documents/:docId/docx-preview', async (req, reply) => {
     const doc = getDocument(req.params.docId);
     if (!doc) return reply.code(404).send({ error: '文档不存在' });
     const caseRow = getCaseRow(doc.caseId);
     if (!caseRow) return reply.code(404).send({ error: '案件不存在' });
     const absPath = resolveSafeCasePath(caseRow.rootPath, doc.relPath);
-    const retainer = readRetainerDownload(doc, caseRow.rootPath);
+    const retainer = readRetainerDownload(doc, caseRow.rootPath, req.query);
     if (retainer) return reply.type(MIME_BY_EXT['.docx']).send(retainer);
     const cacheDir = resolveSafeCasePath(caseRow.rootPath, '.litigation_index');
     const previewPath = await ensureDocxPreviewFile(absPath, doc.ext, cacheDir);

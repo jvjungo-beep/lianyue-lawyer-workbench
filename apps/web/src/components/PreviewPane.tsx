@@ -184,10 +184,17 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
 
     void (async () => {
       try {
-        const [response, { renderAsync }] = await Promise.all([
-          fetch(api.documentDocxPreviewUrl(doc.id), { signal: fetchController.signal }),
+        const url = api.documentDocxPreviewUrl(doc.id);
+        const loadCurrent = () => fetch(url + '?currentSha=' + encodeURIComponent(doc.sha256), { signal: fetchController.signal });
+        const marked = /^doc_retainer_[a-f0-9]{8}$/.test(doc.id);
+        const [initial, { renderAsync }] = await Promise.all([
+          marked ? loadCurrent() : fetch(url, { signal: fetchController.signal }),
           import('docx-preview')
         ]);
+        // 旧手续与普通件共用编号，只在服务端明确识别为手续版本冲突后才请求当前登记稿。
+        const legacy = !marked && initial.status === 409 &&
+          (await initial.json().catch(() => null))?.code === 'RETAINER_FILE_CONFLICT';
+        const response = legacy ? await loadCurrent() : initial;
         if (!response.ok) throw new Error('无法加载 Word 预览内容');
         sourceBlob = await response.blob();
         await validateDocxPreviewBlob(sourceBlob);
@@ -224,7 +231,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       fetchController.abort();
       container.replaceChildren();
     };
-  }, [doc?.id, doc?.updatedAt, isDocx, viewMode]);
+  }, [doc?.id, doc?.updatedAt, doc?.sha256, isDocx, viewMode]);
 
   // Scroll DOCX preview to the requested page section when clicking citation or paging
   useEffect(() => {
