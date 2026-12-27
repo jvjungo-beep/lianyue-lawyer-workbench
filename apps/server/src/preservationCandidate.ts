@@ -10,11 +10,11 @@ const TERM = String.raw`(?:壹年|贰年|叁年|一年|二年|两年|三年|半�
 // Table row on 查封/扣押/冻结财产通知书: 实施保全措施时间 + 保全期限 + 保全到期日.
 const TABLE_ROW_RE = new RegExp(String.raw`${DATE}\s*${TERM}\s*${DATE}`, 'g');
 // Prose form: "冻结期限至 2027 年 5 月 27 日" / "查封期限自…至…".
-// “自…日起，至…”的折行拼接和起点核验使用同一段明示区间。
-const RANGE_START = new RegExp(String.raw`自\s*${DATE}\s*(?:起\s*)?(?:[，,]\s*)?至`);
-const EXPLICIT_RANGE_RE = new RegExp(String.raw`(?:期限|期间)\s*${RANGE_START.source}\s*${DATE}`, 'g');
-const PROSE_RE = new RegExp(String.raw`(?:查封|冻结|扣押|保全)[^\n。；;]{0,40}?(?:\r?\n[ \t]*(?:期限|期间)?)?至\s*${DATE}`, 'g');
-const PROCEDURAL_DEADLINE_RE = /补交|补正|补充提交|补缴|提交.{0,8}(?:材料|申请书)|(?:申请|材料).{0,8}(?:递交|提交)期限/;
+// 起始日由紧邻“至”的完整日历日期识别，不依赖是否用了“自”字。
+const RANGE_START = new RegExp(String.raw`${DATE}\s*(?:起\s*)?(?:[，,]\s*)?至`);
+const EXPLICIT_RANGE_RE = new RegExp(String.raw`(?:期限|期间)\s*(?:为|[：:])?\s*(?:自|从)?\s*${RANGE_START.source}\s*${DATE}`, 'g');
+const PROSE_RE = new RegExp(String.raw`(?:查封|冻结|扣押|保全)[^\n。；;]{0,80}?(?:\r?\n[ \t]*(?:期限|期间)?)?至\s*${DATE}`, 'g');
+const PROCEDURAL_DEADLINE_RE = /补交|补正|补充提交|补缴|(?:提交|递交).{0,12}(?:材料|申请书)|保全(?:申请材料|申请书|材料)|(?:申请|材料).{0,8}(?:递交|提交)期限/;
 const PRESERVATION_RELEASED_RE = /解除|解封|撤销|已到期|期满失效/;
 const PRINTED_DATE = new RegExp(DATE);
 
@@ -42,10 +42,10 @@ function joinPreservationLines(text: string): string {
   for (const line of text.split(/\r?\n/)) {
     const previous = lines.at(-1)?.trim() || '';
     const action = previous.match(/查封|冻结|扣押|保全/g)?.at(-1);
-    const term = line.match(/^\s*(查封|冻结|扣押|保全)?(?:期限|期间)\s*(?:自|至)/);
+    const term = line.match(/^\s*(查封|冻结|扣押|保全)?(?:期限|期间)\s*(?:自|从|至|为|[：:])/);
     const continuesMeasure = action && term && (!term[1] || term[1] === action) &&
       !PRINTED_DATE.test(previous.slice(previous.lastIndexOf(action))) && !PRESERVATION_RELEASED_RE.test(previous);
-    const continuesRequest = /(?:补交|补正|补充提交|补缴|提交)(?:保全(?:申请)?)?$/.test(previous)
+    const continuesRequest = /(?:补交|补正|补充提交|补缴|提交|递交)(?:以下|下列|上述)?(?:财产)?(?:保全(?:申请)?)?$/.test(previous)
       && /^\s*(?:(?:财产)?保全)?(?:申请书|申请材料|材料)/.test(line);
     if (continuesMeasure || continuesRequest) {
       lines[lines.length - 1] += ' ' + line.trimStart();
@@ -70,6 +70,13 @@ function precedingTableProperty(segments: string[], index: number, property: str
     if (/^(?:本院|依法|现)?\s*(?:查封|冻结|扣押|保全)|^\d+$/.test(row)) break;
   }
   return parts.join(' ');
+}
+
+/** 解析时折叠的换行在引句中还原，便于和原页逐字核对。 */
+function originalQuote(page: string, quote: string): string {
+  if (page.includes(quote)) return quote;
+  const pattern = quote.split(/\s+/).map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+');
+  return page.match(new RegExp(pattern))?.[0] ?? quote;
 }
 
 function courtFromText(text: string): string {
@@ -104,7 +111,7 @@ export function extractPreservationExpiries(pages: DocumentPage[]): Preservation
           seen.add(key);
           results.push({
             eventDate: expiry,
-            quote,
+            quote: originalQuote(text, quote),
             sourcePage: page.pageNumber,
             sourceLabel: sourceLabel(page),
             propertySummary,
@@ -117,7 +124,7 @@ export function extractPreservationExpiries(pages: DocumentPage[]): Preservation
         while ((match = TABLE_ROW_RE.exec(segment)) !== null) {
           const expiry = toIsoDate(match[4], match[5], match[6]);
           const implemented = toIsoDate(match[1], match[2], match[3]);
-          if (!expiry || !implemented || expiry <= implemented) continue;
+          if (!expiry || !implemented || expiry < implemented || PROCEDURAL_DEADLINE_RE.test(segment)) continue;
           // 表格行的对象描述常在日期行之前：把邻近对象标识并入引句与去重键，
           // 确保同日同类不同账户/不动产各自成为独立候选。
           pushCandidate(expiry, hasTableRow && nearby ? `${nearby} ${segment}` : segment);
@@ -126,7 +133,7 @@ export function extractPreservationExpiries(pages: DocumentPage[]): Preservation
         PROSE_RE.lastIndex = 0;
         while ((match = PROSE_RE.exec(segment)) !== null) {
           // “补交保全申请材料”中的动作在“保全”前，核对本条至日期为止的文字。
-          if (PROCEDURAL_DEADLINE_RE.test(segment.slice(0, PROSE_RE.lastIndex))) continue;
+          if (PROCEDURAL_DEADLINE_RE.test(segment.slice(0, PROSE_RE.lastIndex).replace(/\s+/g, ''))) continue;
           const expiry = toIsoDate(match[1], match[2], match[3]);
           if (!expiry) continue;
           const start = match[0].match(RANGE_START);
@@ -155,14 +162,16 @@ export function extractPreservationExpiries(pages: DocumentPage[]): Preservation
  */
 function splitPreservationClauses(text: string): string[] {
   const result: string[] = [];
-  for (const sentence of text.split('\n')) {
+  for (const sentence of text.split(/\n|(?=(?:并|同时|另)(?:查封|冻结|扣押|保全)(?!期限|期间))/)) {
     const tokens = sentence.split(/([，,])/);
     let current = tokens[0] || '';
     for (let index = 1; index < tokens.length; index += 2) {
       const separator = tokens[index];
       const next = tokens[index + 1] || '';
       // 只在后段出现新的保全动作时拆逗号；排除「查封期限/期间/到期/止」这类同一动作的补充说明。
-      if (/^\s*(?:本院|依法|现)?\s*(?:并|同时|另|继续)?\s*(?:续封|轮候查封|查封|冻结|扣押|保全)(?!期限|期间|到期|止)/.test(next)) {
+      const newObject = PRINTED_DATE.test(current) && /至/.test(current) &&
+        /(?:查封|冻结|扣押|保全)/.test(next) && Boolean(classifyProperty(next));
+      if (newObject || /^\s*(?:本院|依法|现)?\s*(?:并|同时|另|继续)?\s*(?:续封|轮候查封|查封|冻结|扣押|保全)(?!期限|期间|到期|止)/.test(next)) {
         if (current.trim()) result.push(current.trim());
         current = next;
       } else {
