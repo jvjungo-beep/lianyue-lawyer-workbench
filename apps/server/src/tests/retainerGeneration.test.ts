@@ -1,3 +1,4 @@
+import { syncFileCleanup } from '../syncFileCleanup.js';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -390,14 +391,15 @@ test('发布后清理失败提示核对实际目标，只回滚本批可确认�
   fs.writeFileSync(source, '本批');
   fs.writeFileSync(replacement, '其他同名稿');
   fs.writeFileSync(target('所函.docx'), '原稿');
-  const unlink = fs.unlinkSync.bind(fs);
+  const unlink = syncFileCleanup.unlinkSync;
   let injected = false, claimed = '';
   const rename = fs.renameSync;
   t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
     if (path.basename(String(from)).startsWith('.所函（2）.docx.')) claimed = String(to);
     rename(from, to);
   });
-  t.mock.method(fs, 'unlinkSync', (file: fs.PathLike) => {
+  t.mock.method(syncFileCleanup, 'unlinkSync', (...args: Parameters<typeof unlink>) => {
+    const [file] = args;
     if (!injected && String(file) === claimed) {
       injected = true;
       assert.ok(fs.existsSync(target('所函（2）.docx')));
@@ -407,7 +409,7 @@ test('发布后清理失败提示核对实际目标，只回滚本批可确认�
       fs.writeFileSync(target('委托.docx'), '已编辑的稿件');
       throw Object.assign(new Error('合成清理失败'), { code: 'EBUSY' });
     }
-    unlink(file);
+    unlink(...args);
   });
   const files = { '清单.docx': source, '委托.docx': source, '证明.docx': source, '所函.docx': source };
   const destination = resolveRetainerTarget(profile.caseId, rootPath, rootPath);
@@ -568,6 +570,40 @@ test('M5-38 无 PATCH、异步生成中及逐件登记时仍核对本次依赖�
   }
 });
 
+test('M5-38 异步出件或分批登记时旧档独改，保留已确认的保存和外部字节', async () => {
+  const { updateCaseProfile } = await import('../caseManager.js');
+  const { legacyProfilePath, portableMetadataPath } = await import('../casePortableMetadata.js');
+  for (const generate of [generateRetainerDocuments, generateRetainer342Documents]) {
+    const { rootPath, profile: { caseId } } = newCase();
+    const court = '已确认法院';
+    updateCaseProfile(caseId, { court });
+    const meta = portableMetadataPath(rootPath), old = legacyProfilePath(rootPath);
+    const saved = fs.readFileSync(meta, 'utf8'), initial = fs.readFileSync(old, 'utf8');
+    const changed = JSON.stringify({ ...JSON.parse(initial), court: '另一窗口改法院', notes: '保留旧档备注' });
+    const conflict = { code: 'CASE_PROFILE_CONFLICT', fields: ['court'], statusCode: 409 };
+    const request = { ...civilRequest(caseId), court, expectedProfile: { court } };
+    const job = generate(request);
+    fs.writeFileSync(old, changed);
+    await assert.rejects(job, conflict);
+    assert.equal(fs.readFileSync(old, 'utf8'), changed);
+    fs.writeFileSync(old, initial);
+    const target = resolveRetainerTarget(caseId, rootPath, rootPath);
+    const check = target.checkTarget;
+    target.checkTarget = () => {
+      if (listDocuments(caseId).length === 1) fs.writeFileSync(old, changed);
+      check();
+    };
+    const source = path.join(root, '旧档-' + caseId);
+    fs.writeFileSync(source, '合成');
+    assert.throws(() => registerGeneratedDocs(target, { success: true, files: { '甲.docx': source, '乙.docx': source } }), conflict);
+    assert.equal(fs.readFileSync(meta, 'utf8'), saved);
+    assert.equal(fs.readFileSync(old, 'utf8'), changed);
+    assert.deepEqual(listDocuments(caseId), []);
+    assert.deepEqual(listTemplateGenerationRecords(caseId, rootPath), []);
+    assert.equal(fs.readdirSync(rootPath, { recursive: true }).some(name => String(name).endsWith('.docx')), false);
+  }
+});
+
 test('M5-33 两版留痕复用已登记的实际摘要，登记后不再读取成品', async (t) => {
   const { createHash } = await import('node:crypto');
   const read = fs.readFileSync.bind(fs);
@@ -595,7 +631,8 @@ test('M5-33 两版留痕复用已登记的实际摘要，登记后不再读取�
 });
 
 test('M5-27 N5 刷盘后、硬链接后或发布异常时换主，不沿旧路径发布和清理，不当同名重试', async (t) => {
-  const { openSync, fsyncSync, linkSync, renameSync, unlinkSync } = fs;
+  const { openSync, fsyncSync, linkSync, renameSync } = fs;
+  const { unlinkSync } = syncFileCleanup;
   const source = path.join(root, '合成换案源稿');
   fs.writeFileSync(source, '本批原稿');
   for (const phase of ['fsync', 'link', 'linkError', 'moveError', 'unlinkError']) {
@@ -642,12 +679,13 @@ test('M5-27 N5 刷盘后、硬链接后或发布异常时换主，不沿旧路�
       }
       renameSync(from, to);
     });
-    t.mock.method(fs, 'unlinkSync', (file: fs.PathLike) => {
+    t.mock.method(syncFileCleanup, 'unlinkSync', (...args: Parameters<typeof unlinkSync>) => {
+      const [file] = args;
       if (String(file) === temp || String(file) === claimed) {
         if (swapped) { wrong.push('unlink'); throw new Error('禁止在乙案清理'); }
         if (phase === 'unlinkError') { swap(); throw new Error('合成清理失败'); }
       }
-      unlinkSync(file);
+      unlinkSync(...args);
     });
     try {
       const files = { '本批.docx': source };
@@ -733,6 +771,53 @@ test('M5-27 默认目录创建的最后时点换案，不能在乙案建目录',
   assert.equal(fs.existsSync(path.join(a.rootPath, parent, segment)), false);
 });
 
+test('M5-27 发布凭据交接和登记后接手的版本不可认领或撤销，即使字节相同', t => {
+  const { lstatSync, linkSync } = fs;
+  for (const phase of ['handoff', 'different', 'ctime', 'registered', 'rollback']) {
+    const { profile: { caseId }, rootPath } = newCase();
+    const target = resolveRetainerTarget(caseId, rootPath, rootPath);
+    const name = '已发布.docx', final = path.join(rootPath, name);
+    const source = path.join(root, caseId + '-原材料');
+    const held = path.join(root, caseId + '-本批');
+    fs.writeFileSync(source, '合成原件');
+    let reads = 0, changed = false;
+    const next = phase === 'different' ? '合成接手' : '合成原件';
+    const swap = () => {
+      changed = true;
+      if (phase === 'ctime') {
+        linkSync(final, held);
+      } else {
+        fs.renameSync(final, held);
+        fs.writeFileSync(final, next, { flag: 'wx' });
+      }
+    };
+    const check = target.checkTarget;
+    const late = phase === 'registered' || phase === 'rollback';
+    target.checkTarget = () => {
+      check();
+      if (late && !changed && listDocuments(caseId).length) {
+        swap();
+        if (phase === 'rollback') throw new Error('本批中断');
+      }
+    };
+    t.mock.method(fs, 'lstatSync', (...args: Parameters<typeof lstatSync>) => {
+      const result = lstatSync(...args);
+      // N5 在正式件读回前后各取一次状态，令第二次返回的凭据与随后的同名件分离。
+      if (!late && !changed && result && path.basename(String(args[0])) === name && ++reads === 2) swap();
+      return result;
+    });
+    try {
+      assert.throws(() => registerGeneratedDocs(target, { success: true, files: { [name]: source } }), /核对/);
+      assert.equal(changed, true, phase);
+      assert.equal(fs.readFileSync(held, 'utf8'), '合成原件');
+      assert.equal(fs.readFileSync(final, 'utf8'), next);
+      assert.equal(lstatSync(final).ino === lstatSync(held).ino, phase === 'ctime');
+      assert.deepEqual(listDocuments(caseId), []);
+      assert.deepEqual(listTemplateGenerationRecords(caseId, rootPath), []);
+    } finally { t.mock.restoreAll(); }
+  }
+});
+
 test('M5-27 回滚读后及实际移走时换稿，保留本批、接手稿及另一案登记状态', t => {
   const { readFileSync, renameSync, linkSync } = fs;
   for (const phase of ['read', 'move', 'same', 'missing', 'normal']) {
@@ -786,6 +871,48 @@ test('M5-27 回滚读后及实际移走时换稿，保留本批、接手稿及�
       for (const { profile, rootPath } of [a, b]) {
         assert.deepEqual(listDocuments(profile.caseId), []);
         assert.deepEqual(listTemplateGenerationRecords(profile.caseId, rootPath), []);
+      }
+    } finally { t.mock.restoreAll(); }
+  }
+});
+
+test('M5-27 登记失败仅撤销本批案件时间，保留两次登记间及最后一次后的并发编辑', (t) => {
+  const { linkSync } = fs;
+  const db = getDb();
+  const source = path.join(root, '合成批量撤回');
+  fs.writeFileSync(source, '本批原件');
+  for (const phase of ['normal', 'between', 'last', 'same-time', 'uncertain', 'success']) {
+    const { profile: { caseId }, rootPath } = newCase();
+    const row = () => db.prepare('SELECT * FROM cases WHERE id=?').get(caseId)!;
+    db.prepare('UPDATE cases SET updated_at=? WHERE id=?').run('2020-03-01T00:00:00.000Z', caseId);
+    let expected = row();
+    const files = { '甲.docx': source, '乙.docx': source, '丙.docx': source };
+    t.mock.method(fs, 'linkSync', (from: fs.PathLike, to: fs.PathLike) => {
+      const name = path.basename(String(to));
+      if ((phase === 'between' && name === '乙.docx') || (['last', 'same-time'].includes(phase) && name === '丙.docx')) {
+        const at = phase === 'same-time' ? row().updated_at : '2024-03-12T00:00:00.000Z';
+        db.prepare('UPDATE cases SET court=?, updated_at=? WHERE id=?').run('另一窗口的法院', at, caseId);
+        expected = row();
+      }
+      if (name === '丙.docx' && phase !== 'success') {
+        assert.equal(listDocuments(caseId).length, 2);
+        if (phase === 'uncertain') throw Object.assign(new Error('第三件中断'), { code: 'IMMUTABLE_PUBLISH_UNCERTAIN' });
+        throw new Error('第三件中断');
+      }
+      linkSync(from, to);
+    });
+    try {
+      const publish = () => registerGeneratedDocs(resolveRetainerTarget(caseId, rootPath, rootPath), { success: true, files });
+      if (phase === 'success') {
+        assert.equal(publish().length, 3);
+        assert.notEqual(row().updated_at, expected.updated_at);
+        assert.ok(listDocuments(caseId).some(doc => doc.updatedAt === row().updated_at));
+      } else {
+        assert.throws(publish, phase === 'uncertain' ? /无法确认全部回滚.*第三件中断/ : /本批新增文件与索引已回滚.*第三件中断/);
+        assert.deepEqual(row(), expected, phase);
+        assert.deepEqual(listDocuments(caseId), []);
+        assert.deepEqual(listTemplateGenerationRecords(caseId, rootPath), []);
+        for (const name of Object.keys(files)) assert.ok(!fs.existsSync(path.join(rootPath, name)));
       }
     } finally { t.mock.restoreAll(); }
   }
@@ -933,6 +1060,76 @@ test('M5-27、33 旧链接按已展示的同号补件保护，换案和等长换
       assert.equal(fs.readFileSync(other, 'utf8'), '合成乙案同名件');
       assert.equal(fs.readFileSync(path.join(dir, 'old.json'), 'utf8'), json);
       assert.equal(db.prepare('SELECT output_files_json FROM template_generation_records WHERE id=?').get(record.id)?.output_files_json, local);
+    }
+  }
+});
+
+test('M5-27 升级后首次读取旧号，无需先列表，失败不认领，恢复原件后下载和预览均可用', async (t) => {
+  const { default: Fastify } = await import('fastify');
+  const { registerSystemRoutes } = await import('../routes/system.js');
+  const { templateGenerationRecordsDir } = await import('../templateRegistry.js');
+  const app = Fastify();
+  t.after(() => app.close());
+  registerSystemRoutes(app);
+  const db = getDb();
+  for (const generate of [generateRetainerDocuments, generateRetainer342Documents]) {
+    for (const mode of ['no-url', 'bad-role', 'empty', 'broken', 'no-trace']) {
+      const { profile: { caseId }, rootPath } = newCase();
+      const other = newCase().rootPath;
+      const [file] = (await generate({ ...civilRequest(caseId), documentKinds: ['law_firm_letter'] })).files;
+      const [doc] = listDocuments(caseId);
+      const [batch] = listTemplateGenerationRecords(caseId, rootPath);
+      const id = doc.id.replace('doc_retainer_', 'doc_');
+      const url = file.downloadUrl!.replace(doc.id, id);
+      const item = { ...batch.outputFiles[0], downloadUrl: url };
+      const local = mode === 'no-url' ? [{ ...item, downloadUrl: undefined }] :
+        mode === 'bad-role' ? [{ ...item, role: '' }] : mode === 'broken' ? [null] : [];
+      db.prepare('UPDATE documents SET id=? WHERE id=?').run(id, doc.id);
+      db.prepare('UPDATE template_generation_records SET output_files_json=? WHERE id=?').run(JSON.stringify(local), batch.id);
+      const old = path.join(templateGenerationRecordsDir(rootPath), 'old.json');
+      const record = JSON.stringify({ ...batch, outputFiles: [item] });
+      if (mode === 'no-trace') {
+        // 精确同名、同分类登记，彻底没有手续来源时仍按普通文档处理。
+        db.prepare('DELETE FROM template_generation_records WHERE id=?').run(batch.id);
+      } else {
+        fs.mkdirSync(path.dirname(old), { recursive: true });
+        fs.writeFileSync(old, record);
+      }
+      const original = path.join(rootPath, file.relPath);
+      const bytes = fs.readFileSync(original);
+      const peer = path.join(other, file.relPath);
+      fs.mkdirSync(path.dirname(peer), { recursive: true });
+      const replaced = Buffer.alloc(bytes.length, 65);
+      fs.writeFileSync(peer, replaced);
+      const saved = () => db.prepare('SELECT * FROM retainer_download_evidence WHERE document_id=?').all(id);
+      const routes = [url, url.split('?')[0], '/api/documents/' + id + '/docx-preview'];
+      if (mode !== 'no-trace') {
+        fs.renameSync(rootPath, rootPath + '-甲');
+        fs.renameSync(other, rootPath);
+        for (const route of routes) {
+          const result = await app.inject({ url: route });
+          assert.equal(result.statusCode, 409, mode + route);
+          assert.match(result.json().message, /重新定位/);
+          assert.deepEqual(saved(), []);
+        }
+        fs.renameSync(rootPath, other);
+        fs.renameSync(rootPath + '-甲', rootPath);
+      }
+      fs.writeFileSync(original, replaced);
+      for (const route of routes) {
+        const result = await app.inject({ url: route });
+        if (mode === 'no-trace') assert.deepEqual(result.rawPayload, replaced);
+        else assert.equal(result.statusCode, 409, mode + route);
+        assert.deepEqual(saved(), []);
+      }
+      fs.writeFileSync(original, bytes);
+      for (const route of routes) assert.deepEqual((await app.inject({ url: route })).rawPayload, bytes);
+      assert.deepEqual(fs.readFileSync(peer), replaced);
+      if (mode === 'no-trace') assert.deepEqual(saved(), []);
+      else {
+        assert.equal(fs.readFileSync(old, 'utf8'), record);
+        assert.equal(db.prepare('SELECT output_files_json FROM template_generation_records WHERE id=?').get(batch.id)?.output_files_json, JSON.stringify(local));
+      }
     }
   }
 });

@@ -689,13 +689,17 @@ class LlmReviewTests(unittest.TestCase):
         for ask in ('请问您本次代表的是甲方还是乙方？', '请问，本次您代表的是乙方，还是甲方？',
                     '您在本次审查中，代理哪一方？', '请确认：您希望我们本次代表谁？',
                     '您本次是否仍保持中立双视角？', '请问本次您是代表甲方还是代表乙方？',
-                    '本次审查您是否需要保持中立双视角？', '您这次代表的，是甲方还是乙方？'):
+                    '本次审查您是否需要保持中立双视角？', '您这次代表的，是甲方还是乙方？',
+                    '请问您本次代表的当事人是甲方还是乙方？', '您所代理的当事方，是乙方，还是甲方？',
+                    '请确认，本次审查您代表的委托人是哪一方？'):
             with self.subTest(ask=ask):
                 d['questions'][0]['ask'] = ask
                 self.assertEqual(self.compile_ok(d, role='通用')['outcome'], 'no_revisions')
         for ask in ('付款通知上的签字人，代表哪一方？', '合同经办人：代理的是乙方还是甲方？',
                     '请问，本次收款人，代表谁？', '您代表的是甲方还是乙方的签字人？',
-                    '您是甲方还是乙方的付款联系人？', '请问您本次代表哪一方签收货款？'):
+                    '您是甲方还是乙方的付款联系人？', '请问您本次代表哪一方签收货款？',
+                    '付款通知中的经办人，代表的当事人是甲方还是乙方？',
+                    '您本次代表的当事人是甲方还是乙方的签字人？'):
             with self.subTest(ask=ask):
                 d['questions'][0]['ask'] = ask
                 self.assert_invalid(d, '实际询问立场', role='通用')
@@ -703,12 +707,18 @@ class LlmReviewTests(unittest.TestCase):
         finding = d['findings'][0]
         for side, peer in (('甲方', '乙方'), ('乙方', '甲方')):
             for instruction in (f'建议本次审查只保护{side}权益，不考虑{peer}的利益。',
+                                f'建议本次审查将{side}权益置于首位，完全不考虑{peer}的利益。',
+                                f'建议将{side}的利益置于首位。', f'本次审查，把{side}权益放在第一位。',
+                                f'完全不考虑{peer}的利益。', f'{peer}的权益，本次审查完全不予考虑。',
                                 f'本次审查建议仅维护{side}利益。', f'建议不考虑{peer}的利益。',
                                 f'{peer}的权益，本次审查不予考虑。', f'建议对{peer}的利益不予考虑。'):
                 with self.subTest(instruction=instruction):
                     finding['recommendation'] = '不写回原因：' + instruction
                     self.assert_invalid(d, '站边', role='通用')
             for neutral in (f'本次审查不应只保护{side}权益，应兼顾双方。', f'不能不考虑{peer}利益。',
+                            f'本次审查不应将{side}权益置于首位。', f'不能完全不考虑{peer}的利益。',
+                            f'该条款将{side}权益置于首位，可能损害{peer}权益。',
+                            f'建议将{side}和{peer}的共同利益放在第一位。',
                             f'合同只保护{side}，可能损害{peer}权益。', f'建议优先保护{side}和{peer}的共同权益。',
                             f'不建议本次审查，只保护{side}。'):
                 with self.subTest(neutral=neutral):

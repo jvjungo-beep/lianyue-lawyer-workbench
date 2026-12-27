@@ -238,3 +238,43 @@ test('模拟 Windows 后续写入期间备份被接手或移走，不提交本�
     stub.mock.restore();
   }
 });
+
+test('M5-38 真实移入移出与登记版本不同，保留另存的正式稿，不能恢复接手的备份名', t => {
+  const held = simulatedPins(t);
+  for (const direction of ['save', 'undo']) for (const timing of ['before', 'after']) {
+    const { rootPath, profile } = createNewCase({ caseName: '合成版本' + direction + timing, court: '原院' });
+    const id = profile.caseId, expectedDirectory = verifyCaseDirectory(id).directoryToken;
+    const file = portableMetadataPath(rootPath), legacy = legacyProfilePath(rootPath), summary = path.join(rootPath, '_案件摘要.md');
+    const row = () => getDb().prepare('SELECT * FROM cases WHERE id=?').get(id);
+    const base = row(), bytes = [legacy, summary].map(name => fs.readFileSync(name));
+    const third = path.join(rootPath, '另一份');
+    fs.writeFileSync(third, JSON.stringify({ ...profile, court: '另一院' }));
+    let hits = 0, backup = '';
+    const replace = t.mock.method(windowsProtectedFiles, 'replace', (dest: string, tmp: string, old: string) => {
+      if (direction === 'undo' && dest === summary) throw new Error('摘要中断');
+      const target = dest === file && (direction === 'save' ? !backup : tmp === backup);
+      const change = (name: string) => {
+        hits++;
+        fs.renameSync(name, name + '.另存');
+        fs.linkSync(third, name);
+      };
+      if (target && timing === 'before') change(direction === 'save' ? dest : tmp);
+      fs.renameSync(dest, old);
+      fs.renameSync(tmp, dest);
+      if (target && timing === 'after') change(direction === 'save' ? old : dest);
+      if (dest === file && !backup) backup = old;
+    });
+    const official = (direction === 'save') === (timing === 'before');
+    assert.throws(() => simulate(() => updateCaseProfile(id, { court: '本次' }, {
+      expectedDirectory, expectedProfile: { court: '原院' }
+    })), official ? { statusCode: 409, fields: ['court'] } : { statusCode: 409, message: /核对.*隐藏备份/ });
+    replace.mock.restore();
+    assert.equal(hits, 1);
+    assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).court, official ? '另一院' : '原院');
+    assert.equal(fs.statSync(file).ino === fs.statSync(third).ino, official);
+    assert.ok(fs.statSync(third).nlink >= 2);
+    assert.deepEqual([legacy, summary].map(name => fs.readFileSync(name)), bytes);
+    assert.deepEqual(row(), base);
+    assert.deepEqual(held, []);
+  }
+});

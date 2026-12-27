@@ -1,3 +1,4 @@
+import { syncFileCleanup } from '../syncFileCleanup.js';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -156,7 +157,8 @@ test('团队办案日志 YAML Frontmatter + Markdown 往返序列化无损', () 
 });
 
 test('N5 最后一次检查之后才换主，创建、发布和临时清理仍只能作用于原目录实体', (t) => {
-  const { openSync, linkSync, unlinkSync } = fs;
+  const { openSync, linkSync } = fs;
+  const { unlinkSync } = syncFileCleanup;
   for (const phase of ['open', 'link', 'unlink', 'exception']) {
     const a = fs.mkdtempSync(path.join(tmpDir, '原-'));
     const b = fs.mkdtempSync(path.join(tmpDir, '另-'));
@@ -181,9 +183,9 @@ test('N5 最后一次检查之后才换主，创建、发布和临时清理仍�
       if (phase === 'exception') throw new Error('合成硬链接失败');
       linkSync(from, to);
     });
-    t.mock.method(fs, 'unlinkSync', (file: fs.PathLike) => {
+    t.mock.method(syncFileCleanup, 'unlinkSync', (...args: Parameters<typeof unlinkSync>) => {
       if (!swapped && (phase === 'unlink' || phase === 'exception')) swap();
-      unlinkSync(file);
+      unlinkSync(...args);
     });
     try {
       const check = () => { if (fs.statSync(a).ino !== id) throw new Error('已换主'); };
@@ -283,4 +285,73 @@ test('N5 发布凭据来自本批原件，普通调用仍无返回，建链即�
   assert.equal(fs.statSync(dest).ino, fs.statSync(ordinary).ino);
   assert.notEqual(fs.statSync(dest + '.batch').ino, fs.statSync(dest).ino);
   assert.equal(fs.readFileSync(dest + '.batch', 'utf8'), '同文');
+});
+
+test('N5 单名撤回、明确保留备份和临时别名，拒绝错误链接且不积累正常副本', () => {
+  const dir = fs.mkdtempSync(path.join(tmpDir, '备份-'));
+  const bytes = Buffer.from('待核对');
+  const name = '正式';
+  const file = path.join(dir, name);
+  for (let i = 0; i < 3; i++) {
+    const receipt = atomicPublishImmutableFile(file, bytes, () => {});
+    const version = syncFileIdentity(receipt);
+    withVerifiedSyncDirectory(dir, () => {}, stable => {
+      const target = path.join(stable, name);
+      const backup = path.join(stable, '备份');
+      fs.linkSync(target, backup);
+      assert.throws(() => discardVerifiedSyncFile(target, version, bytes, target), { statusCode: 409 });
+      assert.throws(() => discardVerifiedSyncFile(target, version, bytes, backup + '-缺'), { statusCode: 409 });
+      discardVerifiedSyncFile(target, version, bytes, backup);
+      assert.deepEqual(fs.readdirSync(dir), ['备份']);
+      assert.equal(fs.lstatSync(backup, { bigint: true }).ino, receipt.ino);
+      assert.deepEqual(fs.readFileSync(backup), bytes);
+      discardVerifiedSyncFile(backup, version, bytes);
+    });
+    assert.deepEqual(fs.readdirSync(dir), []);
+  }
+});
+
+test('N5 实际清理前旧句柄另存、保存关闭和同名接手均须保留，并提示核对', t => {
+  const original = syncFileCleanup.unlinkSync;
+  const data = Buffer.from('甲案原文');
+  for (const when of ['open', 'closed', 'replace']) {
+    const dir = fs.mkdtempSync(path.join(tmpDir, '保稿-'));
+    const file = path.join(dir, '原件');
+    fs.writeFileSync(file, data);
+    const version = syncFileIdentity(fs.lstatSync(file, { bigint: true }));
+    const external = path.join(dir, '外部稿');
+    const later = Buffer.from('并发编辑');
+    fs.writeFileSync(external, later);
+    let fd = when === 'replace' ? undefined : fs.openSync(file, 'r+');
+    let hits = 0;
+    const hook = t.mock.method(syncFileCleanup, 'unlinkSync', (...args: Parameters<typeof original>) => {
+      hits++;
+      if (fd === undefined) {
+        fs.renameSync(args[0], file + '.原件');
+        fs.linkSync(external, args[0]);
+      } else {
+        fs.writeSync(fd, later, 0, later.length, 0);
+        fs.fsyncSync(fd);
+        if (when === 'closed') { fs.closeSync(fd); fd = undefined; }
+      }
+      original(...args);
+    });
+    try {
+      assert.throws(() => withVerifiedSyncDirectory(dir, () => {}, stable =>
+        discardVerifiedSyncFile(path.join(stable, '原件'), version, data)), {
+        statusCode: 409, code: 'IMMUTABLE_PUBLISH_UNCERTAIN', message: /核对.*隔离件/
+      });
+      assert.equal(hits, 1);
+      assert.deepEqual(fs.readFileSync(file), later);
+      assert.deepEqual(fs.readFileSync(external), later);
+      if (fd !== undefined && process.platform === 'darwin') assert.ok(fs.fstatSync(fd).nlink > 0);
+      if (when === 'replace') {
+        assert.deepEqual(fs.readFileSync(file + '.原件'), data);
+        assert.equal(fs.statSync(external).ino, fs.statSync(file).ino);
+      }
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd);
+      hook.mock.restore();
+    }
+  }
 });

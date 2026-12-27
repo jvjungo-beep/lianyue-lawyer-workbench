@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { RetainerFieldIssue, RetainerGenerateRequest, RetainerGenerateResult, RetainerTemplateGenerationRecord, RetainerTemplateSnapshot } from '@litigation/shared';
 import { verifyCaseDirectory } from './caseDirectoryGuard.js';
-import { assertCaseProfileExpected } from './caseManager.js';
+import { assertCheckedProfileExpected } from './caseManager.js';
 import { retainerProfileSnapshot } from '@litigation/shared';
 import {
   collectRetainerFactIssues, collectRetainerSelectionIssues, hasRetainerFeeInput, resolveRetainerFixedFees,
@@ -181,7 +181,7 @@ function runGenerate342(inputFile: string, outDir: string, cwd: string, timeoutM
  */
 export async function generateRetainer342Documents(request: RetainerGenerationRequest): Promise<RetainerGenerateResult> {
   const row = verifyCaseDirectory(request.caseId, { expectedDirectory: request.expectedDirectory });
-  if (request.expectedProfile !== undefined) assertCaseProfileExpected(row.profile, request.expectedProfile);
+  assertCheckedProfileExpected(row, request.expectedProfile === undefined ? retainerProfileSnapshot(row.profile) : request.expectedProfile);
   if (!fs.existsSync(SCRIPT)) throw new Error('3.4.2 委托文书生成器缺失（vendor/litigation-retainer-generator/generate_342.py）');
   const caseType = request.caseType;
   const input = request.contentVersion === undefined ? { ...request, contentVersion: '342' as const } : request;

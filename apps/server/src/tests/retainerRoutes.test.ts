@@ -69,6 +69,38 @@ test('向导预检按需回读案件出件字段，不采信表单覆盖值，�
   ctx.untouched();
 });
 
+test('M5-38 两版预检及生成核对旧档独改，返回冲突字段，同值待保存和独立备注可重试', async () => {
+  const { legacyProfilePath } = await import('../casePortableMetadata.js');
+  for (const contentVersion of ['342', 'legacy']) {
+    const ctx = fixture();
+    const input = { ...letter, contentVersion, includeIntakeProfile: true };
+    const before = (await ctx.validate(input)).json();
+    const file = legacyProfilePath(ctx.rootPath);
+    const current = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const pending = { ...current, court: '旧档独改法院', notes: '另窗备注' };
+    fs.writeFileSync(file, JSON.stringify(pending));
+    const checked = { ...input, ...before.target, expectedProfile: before.intakeProfile };
+    for (const result of [await ctx.validate(input), await ctx.validate(checked), await ctx.generate(checked), await ctx.generate(input)]) {
+      assert.equal(result.statusCode, 409, result.body);
+      assert.equal(result.json().code, 'CASE_PROFILE_CONFLICT');
+      assert.deepEqual(result.json().fields, ['court']);
+      assert.match(result.json().message, /旧档案/);
+    }
+    const retry = { ...input, court: pending.court, proposedPatch: { court: pending.court } };
+    assert.equal((await ctx.validate(retry)).json().ok, true);
+    assert.equal((await ctx.generate(retry)).statusCode, 409);
+    ctx.untouched();
+    assert.equal(fs.readFileSync(file, 'utf8'), JSON.stringify(pending));
+    const note = JSON.stringify({ ...current, notes: pending.notes });
+    fs.writeFileSync(file, note);
+    assert.equal((await ctx.validate(checked)).json().ok, true);
+    const result = await ctx.generate(checked);
+    assert.equal(result.statusCode, 200, result.body);
+    assert.equal(fs.readFileSync(file, 'utf8'), note);
+    assert.equal(ctx.records().length, 1);
+  }
+});
+
 test('默认主办仅接受布尔值，错误创建和更新都保留原名册，合法切换仍唯一', async () => {
   const before = listLawyers();
   for (const isDefault of ['false', 1, null]) {
@@ -956,6 +988,9 @@ test('M5-40 全风险不得截取区间上界或忽略另列的比例，保留�
     for (const feeDesc of ['回款3至5%', '回款3～5％', '按回款额的3—5%', '回款的四到五%', '（叁）至（伍）％',
       '3至百分之五', '百分之伍至（柒）', '按回款金额的3——5%计算', '按回款额的百分之五——七收取',
       '按回款额的3至最高5%收取', '3至最高可达5%', '回款额的3至最高不得超过5%',
+      '按回款3（含本数）至5%收取', '按回款的百分之五（不含本数）至七收取', '按回款的3（最低）—5%计',
+      '按（叁）【含税，依附件（一）】（下限）至（伍）％收取', '按百分之五〔双方另议〕至最高七收取',
+      '按5%（含税，另付17%）收取', '按回款3（含第2笔）至5%', '按百分之（伍）（不含首笔）至柒收取',
       '按3至双方约定的5%收取', '按百分之伍——最高可达柒收取', '3（不含）至最高5%', '最低（叁）至上限为（伍）％', '百分之伍到最高不超过百分之七',
       '回款 5％ —— 封顶七', '按回款额的（３）～至多百分之伍', '回款5%另计千分之二', '回款5％加2‰', '另按万分之三，回款5%', '按回款-5%收取']) {
       const input = { ...req, feeDesc };
@@ -976,7 +1011,8 @@ test('M5-40 全风险不得截取区间上界或忽略另列的比例，保留�
     }
     ctx.untouched();
     for (const feeDesc of ['回款第1至3期按5%收费', '按回款额的5％收取（共3至5期）', '回款按5%到账后3日内收取',
-      '按5%到款后3日内支付', '5%（按3至5期回款计）',
+      '首笔5%（含税），后续回款5%（含税）', '回款1至3万元部分计5%，余款亦为5%', '第一至第三期按5%收取，第四至第六期按百分之五收取',
+      '第1至（3）期按5%计', '按5%到款后3日内支付', '5%（按3至5期回款计）',
       '按回款的（５）％，即百分之伍。', '回款5%，次笔（5）%']) {
       const input = { ...req, feeDesc };
       assert.equal((await ctx.validate(input)).json().ok, true);

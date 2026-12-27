@@ -1,3 +1,4 @@
+import { syncFileCleanup } from '../syncFileCleanup.js';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -536,10 +537,11 @@ test('M4-37 建目录和失败撤销时交换案卷，系统调用仍指向原�
       db.exec(`CREATE TEMP TRIGGER fail_convert BEFORE UPDATE OF case_id ON contract_reviews
         BEGIN SELECT reverting_${operation}(); SELECT RAISE(ABORT, '模拟登记失败'); END`);
     }
-    const original = fs[operation];
+    const surface = operation === 'unlinkSync' ? syncFileCleanup : fs;
+    const original = operation === 'unlinkSync' ? syncFileCleanup.unlinkSync : fs[operation];
     let hits = 0, wrong = false;
     const directoryOp = operation === 'mkdirSync' || operation === 'rmdirSync';
-    Object.assign(fs, { [operation](file: unknown, ...args: unknown[]) {
+    Object.assign(surface, { [operation](file: unknown, ...args: unknown[]) {
       if (!hits && typeof file === 'string' && (directoryOp ? path.basename(file) === tempProjectId :
           operation === 'unlinkSync' ? reverting && file.endsWith('.tmp') :
           (operation === 'openSync' ? args[0] === 'wx' && file.endsWith('.tmp') : !file.endsWith('.tmp')) &&
@@ -551,7 +553,7 @@ test('M4-37 建目录和失败撤销时交换案卷，系统调用仍指向原�
         wrong = fs.statSync(path.dirname(file)).ino !== before;
         if (wrong) throw new Error('阻断对异案的操作');
       }
-      return Reflect.apply(original, fs, [file, ...args]);
+      return Reflect.apply(original, surface, [file, ...args]);
     } });
     try {
       const res = await convert();
@@ -561,7 +563,7 @@ test('M4-37 建目录和失败撤销时交换案卷，系统调用仍指向原�
       assert.equal(db.prepare('SELECT case_id FROM contract_reviews WHERE id=?').get(id)?.case_id, retry ? a.profile.caseId : null);
       assert.deepEqual(fs.readdirSync(a.rootPath, { recursive: true }), peer);
     } finally {
-      Object.assign(fs, { [operation]: original });
+      Object.assign(surface, { [operation]: original });
       if (rollback) db.exec('DROP TRIGGER fail_convert');
     }
   }

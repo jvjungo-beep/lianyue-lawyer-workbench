@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import { assertCaseProfileExpected, assertCheckedProfileExpected } from '../caseManager.js';
 import type { FastifyInstance } from 'fastify';
 import { retainerProfileSnapshot, type RetainerChecks, type RetainerGenerateRequest } from '@litigation/shared';
 import { checkRetainerTarget } from '../retainerService.js';
@@ -55,7 +57,7 @@ export function registerTemplateRoutes(app: FastifyInstance) {
     }
   );
 
-  app.post<{ Params: { caseId: string }; Body: Partial<RetainerGenerateRequest> & RetainerChecks & { includeIntakeProfile?: boolean } }>(
+  app.post<{ Params: { caseId: string }; Body: Partial<RetainerGenerateRequest> & RetainerChecks & { includeIntakeProfile?: boolean; proposedPatch?: RetainerChecks['expectedProfile'] } }>(
     '/api/cases/:caseId/retainer/validate',
     async (req, reply) => {
       const input = req.body || {};
@@ -79,22 +81,38 @@ export function registerTemplateRoutes(app: FastifyInstance) {
       }
       if (!issues.length) {
         try {
-          const first = checkRetainerTarget(req.params.caseId, input.targetDir?.trim(), {
+          const preflight = (checks: RetainerChecks) => {
+            const current = checkRetainerTarget(req.params.caseId, input.targetDir?.trim(), checks);
+            const expected: RetainerChecks['expectedProfile'] = retainerProfileSnapshot(row.profile);
+            // 向导重试允许用户把草稿核成与旧档完全相同的待保存值。根档仍须匹配，
+            // 实际 PATCH 按完整条件独立核对，生成和发布从不接受这项预检提示。
+            const { secondary, profile } = current.checked;
+            if (input.includeIntakeProfile && input.proposedPatch && secondary) {
+              assertCaseProfileExpected(profile, expected);
+              for (const key of ['court', 'attorney', 'ourParties', 'opponentParties'] as const) {
+                if (Object.hasOwn(input.proposedPatch, key) && isDeepStrictEqual(input.proposedPatch[key], secondary[key])) {
+                  delete expected[key];
+                }
+              }
+            }
+            assertCheckedProfileExpected(current.checked, expected);
+            return current;
+          };
+          let current = preflight({
             expectedDirectory: row.directoryToken, expectedTarget: input.expectedTarget, expectedProfile: input.expectedProfile
           });
-          let current = first;
           const check = checkRetainerGeneratorFields(input);
           if (check) {
             const problem = await check;
             if (problem) issues.push(problem);
-            current = checkRetainerTarget(req.params.caseId, input.targetDir?.trim(), {
-              ...first.target, expectedProfile: retainerProfileSnapshot(first.checked.profile)
-            });
+            current = preflight({ ...current.target, expectedProfile: input.expectedProfile });
           }
           if (input.includeIntakeProfile === true && !issues.length) {
             return { ok: true, issues, target: current.target, intakeProfile: retainerProfileSnapshot(current.checked.profile) };
           }
         } catch (error) {
+          const { code, fields } = error as { code?: string; fields?: string[] };
+          if (code === 'CASE_PROFILE_CONFLICT') return reply.code(409).send({ message: (error as Error).message, code, fields });
           return replyRetainerError(reply, error);
         }
       }

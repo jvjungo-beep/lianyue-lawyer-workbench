@@ -27,15 +27,20 @@ function owned(file: string, id: string) {
 // 子进程只收到同一目录的描述符和两个文件名，不重新解析案卷路径。
 const swapScript = `
 import ctypes, os, stat, sys
-def matches(name, version):
+def version(name):
     entry = os.stat(name, dir_fd=3, follow_symlinks=False)
-    return stat.S_ISREG(entry.st_mode) and version == '%d:%d:%d:%d' % (entry.st_dev, entry.st_ino, entry.st_size, entry.st_mtime_ns)
+    if not stat.S_ISREG(entry.st_mode) or not entry.st_ino:
+        raise OSError('invalid exchange entry')
+    return '%d:%d:%d:%d' % (entry.st_dev, entry.st_ino, entry.st_size, entry.st_mtime_ns)
+def matches(name, expected):
+    return version(name) == expected
 lib = ctypes.CDLL(None, use_errno=True)
 swap = lib.renameatx_np if sys.platform == 'darwin' else lib.renameat2
 if not matches(sys.argv[3], sys.argv[1]) or not matches(sys.argv[4], sys.argv[2]):
     sys.exit(73)
 if swap(3, os.fsencode(sys.argv[3]), 3, os.fsencode(sys.argv[4]), 2):
     raise OSError(ctypes.get_errno(), 'atomic exchange failed')
+print(version(sys.argv[3]), version(sys.argv[4]))
 `;
 function exchangePosix(tmp: string, file: string, fresh: string, previous: string) {
   let python;
@@ -47,9 +52,12 @@ function exchangePosix(tmp: string, file: string, fresh: string, previous: strin
   }
   const fd = fs.openSync(path.dirname(file), fs.constants.O_DIRECTORY | fs.constants.O_RDONLY);
   try {
-    childProcess.execFileSync(python.file, [
+    const result = childProcess.execFileSync(python.file, [
       ...python.prefixArgs, '-IS', '-c', swapScript, fresh, previous, path.basename(tmp), path.basename(file)
     ], { stdio: ['ignore', 'pipe', 'pipe', fd], timeout: 5000 });
+    const [outgoing, incoming] = result.toString().trim().split(' ');
+    if (!outgoing || !incoming) throw new Error('缺少交换回执');
+    return { outgoing, incoming };
   } catch (cause) {
     if ((cause as { status?: number }).status === 73) changed();
     throw Object.assign(new Error('无法原子交换案件资料，请核对磁盘权限、文件系统和本机 Python 环境后重试', { cause }), {
@@ -63,13 +71,53 @@ function exchangePosix(tmp: string, file: string, fresh: string, previous: strin
 // POSIX 原位交换，Windows 将实际被替换的文件保留在另一个隐藏名下。
 // 两者都可能在系统调用完成后才报错，交由同一撤回逻辑处理。
 function exchange(tmp: string, file: string, fresh: string, previous: string) {
+  // 全程持有原来的两个实体。若只核对交换后的名字，回执前另存的正式稿会被误作换入稿，
+  // 隐藏名的接手件也可能被误作换出稿。无法证明变更在交换之前发生时，禁止据此覆盖。
+  const open = (name: string) => fs.openSync(name, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+  const staged = open(tmp);
+  try {
+    const official = open(file);
+    try {
+      const stat = (fd: number) => fs.fstatSync(fd, { bigint: true });
+      if (identity(stat(staged)) !== fresh || identity(stat(official)) !== previous) changed();
+      const result = replacePair(tmp, file, fresh, previous);
+      const { old, receipt } = result;
+      if (!receipt) return result;
+      const left = fs.lstatSync(old, { bigint: true, throwIfNoEntry: false });
+      const right = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+      if (!left?.isFile() || !right?.isFile() || identity(left) !== receipt.outgoing || identity(right) !== receipt.incoming) {
+        return { ...result, receipt: undefined };
+      }
+      // 两个名字和对应的回执都需吻合。额外以旧句柄的变更顺序排除交换后换主，
+      // 时间相同、粗粒度卷或两边同时换主都不能据此认领。
+      const earlier = (fd: number) => {
+        const held = stat(fd);
+        return held.ctimeNs < left.ctimeNs && held.ctimeNs < right.ctimeNs;
+      };
+      if ((receipt.outgoing !== previous && (receipt.incoming !== fresh || !earlier(official))) ||
+          (receipt.incoming !== fresh && (receipt.outgoing !== previous || !earlier(staged)))) {
+        return { ...result, receipt: undefined };
+      }
+      return result;
+    } finally {
+      fs.closeSync(official);
+    }
+  } finally {
+    fs.closeSync(staged);
+  }
+}
+
+function replacePair(tmp: string, file: string, fresh: string, previous: string) {
   const windows = process.platform === 'win32';
   const old = windows ? path.join(path.dirname(file), `.profile-${randomUUID()}.tmp`) : tmp;
   if (windows && fs.lstatSync(old, { throwIfNoEntry: false })) changed();
   try {
-    if (windows) windowsProtectedFiles.replace(file, tmp, old);
-    else exchangePosix(tmp, file, fresh, previous);
-    return { old };
+    if (!windows) return { old, receipt: exchangePosix(tmp, file, fresh, previous) };
+    windowsProtectedFiles.replace(file, tmp, old);
+    const outgoing = fs.lstatSync(old, { bigint: true });
+    const incoming = fs.lstatSync(file, { bigint: true });
+    if (!incoming.isFile() || !outgoing.isFile() || !outgoing.ino || !incoming.ino) throw new Error('替换文件身份不明');
+    return { old, receipt: { outgoing: identity(outgoing), incoming: identity(incoming) } };
   } catch (cause) {
     if (!windows) {
       if (owned(tmp, fresh)) throw cause;
@@ -78,11 +126,12 @@ function exchange(tmp: string, file: string, fresh: string, previous: string) {
     const failure = Object.assign(new Error('无法替换案件资料，请核对本机 NTFS 目录和文件占用情况', { cause }), {
       statusCode: 503, code: 'CASE_PROFILE_EXCHANGE_FAILED'
     });
+    // 正式名已落成本次版本，即使备份在读取回执前被移走，也必须登记补偿动作。
+    if (owned(file, fresh)) return { old, failure };
     if (!fs.lstatSync(old, { throwIfNoEntry: false })) {
       if (!owned(tmp, fresh)) changed('替换结果不明，请核对原案资料及隐藏备份');
       throw failure;
     }
-    if (owned(file, fresh)) return { old, failure };
     // ReplaceFileW 可能仅移出了旧件。只用排他链接补回确定的旧版，保留备份供核对。
     if (owned(old, previous) && !fs.lstatSync(file, { throwIfNoEntry: false })) {
       try { fs.linkSync(old, file); } catch { /* 可能已有并发新稿，禁止覆盖 */ }
@@ -145,29 +194,45 @@ export function persistCheckedProfile(
         const previous = before && identity(fs.lstatSync(file, { bigint: true }));
         const { tmp, fresh } = stage(file, output, validate);
         if (previous) {
-          const { old, failure } = exchange(tmp, file, fresh, previous);
+          const { old, failure, receipt } = exchange(tmp, file, fresh, previous);
           const stat = fs.lstatSync(old, { bigint: true, throwIfNoEntry: false });
-          // 备份名首次出现时也可能已经换主。只能认领交换前已核实的文件实体。
-          const displaced = stat?.isFile() && previous.startsWith(`${stat.dev}:${stat.ino}:`) ? identity(stat) : undefined;
+          // 只在原语返回时与实际移出件一致才认领并发正式稿。回执后换主不能据路径选主。
+          const displaced = stat?.isFile() && (previous.startsWith(`${stat.dev}:${stat.ino}:`) ||
+            (receipt?.incoming === fresh && receipt.outgoing === identity(stat))) ? identity(stat) : undefined;
           undo.push(() => {
             const ours = () => {
               if (!owned(file, fresh) || !fs.readFileSync(file).equals(output)) changed();
             };
             ours();
             const trusted = displaced && owned(old, displaced);
-            // 名下文件来历不明或已被接手，只用写前核过的原文补偿，不移动、不清理接手件。
-            const source = trusted ? { tmp: old, fresh: displaced } : stage(file, before, ours);
+            // 正式稿在前向交换的最后时刻变化，应恢复真正移出的版本，不用更早的内存快照覆盖。
+            const original = trusted && displaced !== previous ? fs.readFileSync(old) : before;
+            if (trusted && !owned(old, displaced)) changed();
+            const source = trusted ? { tmp: old, fresh: displaced } : stage(file, original, ours);
             const restored = exchange(source.tmp, file, source.fresh, fresh);
+            const outgoing = restored.receipt?.outgoing;
             if (!owned(restored.old, fresh)) {
-              // 撤回瞬间原文件又被编辑，只能换回同一实体，不能把不明备份写入正式档。
+              // 补偿时也会遇到原子另存或原地编辑。只在本次实际移出的版本仍在时反向补偿。
               const incoming = fs.lstatSync(restored.old, { bigint: true, throwIfNoEntry: false });
-              if (incoming?.isFile() && fresh.startsWith(`${incoming.dev}:${incoming.ino}:`) && owned(file, source.fresh)) {
+              if (incoming?.isFile() && (fresh.startsWith(`${incoming.dev}:${incoming.ino}:`) ||
+                  (restored.receipt?.incoming === source.fresh && identity(incoming) === outgoing)) && owned(file, source.fresh)) {
                 exchange(restored.old, file, identity(incoming), source.fresh);
               }
               changed();
             }
             if (restored.old !== tmp) cleanup.push(() => discardVerifiedSyncFile(restored.old, fresh, output));
-            if (!trusted || restored.failure || !owned(file, source.fresh)) changed();
+            if (!owned(file, source.fresh) || !fs.readFileSync(file).equals(original)) {
+              // 核验备份与系统交换之间换主。回执后新来的正式稿不能被更早版本倒盖。
+              const wrong = restored.receipt?.incoming;
+              if (outgoing === fresh && wrong && wrong !== source.fresh && owned(file, wrong)) {
+                const retry = stage(file, original, () => { if (!owned(file, wrong)) changed(); });
+                const result = exchange(retry.tmp, file, retry.fresh, wrong);
+                // 接手稿留在备份名。既不认领它也不安排清理。
+                if (!owned(result.old, wrong) || !owned(file, retry.fresh) || !fs.readFileSync(file).equals(original)) changed();
+              }
+              changed();
+            }
+            if (!trusted || restored.failure) changed();
           });
           if (failure) throw failure;
           const intact = () => owned(old, previous) && fs.readFileSync(old).equals(before);
@@ -183,7 +248,7 @@ export function persistCheckedProfile(
           undo.push(() => discardVerifiedSyncFile(file, fresh, output));
         }
         versions[kind] = profileFileVersion(file);
-        if (!owned(file, fresh)) changed();
+        if (!owned(file, fresh) || !fs.readFileSync(file).equals(output)) changed();
         check();
       }
       try {
