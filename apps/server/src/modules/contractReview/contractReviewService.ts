@@ -471,6 +471,9 @@ export async function submitContractReview(input: SubmitContractReviewInput): Pr
     throw new ContractReviewError("审查方式只能是 llm（模型主审，默认）或 rules（旧规则筛查，仅辅助/兼容）", 400, 'CONTRACT_REVIEW_ENGINE_INVALID');
   }
   const engine: ContractReviewEngine = requestedEngine;
+  if (role === '通用' && engine === 'rules') {
+    throw new ContractReviewError('旧规则筛查会写回修订，无法提供中立双视角报告。请使用通用模型主审或先明确代表甲方、乙方。', 400, 'CONTRACT_ROLE_INVALID');
+  }
   const requestedReviewScale = input.reviewScale === undefined ? 'auto' : input.reviewScale;
   if (!REVIEW_SCALES.includes(requestedReviewScale)) {
     throw new ContractReviewError('审查尺度必须是 auto、concise、standard 或 deep', 400, 'CONTRACT_REVIEW_SCALE_INVALID');
@@ -957,6 +960,7 @@ export async function previewSupplementReview(reviewId: string, answers: unknown
   });
   const meta = {
     preview_id: previewId, review_id: reviewId, created_at: nowIso(), answers: normalized,
+    validated_role: row.role,
     outcome: validation.outcome, applied: validation.applied, appended: validation.appended,
     report_path: previewReportPath, report_sha256: validation.workbench.reportSha256
   };
@@ -1004,6 +1008,9 @@ export function confirmSupplementPreview(reviewId: string, previewId: string): C
   const meta = parseJson<Record<string, unknown>>(fs.readFileSync(metaPath, 'utf-8'), {});
   if (meta.review_id !== reviewId || meta.preview_id !== previewId) {
     throw new ContractReviewError('补参数预览不属于该审查记录', 400, 'CONTRACT_SUPPLEMENT_INVALID');
+  }
+  if (row.role === '通用' && meta.validated_role !== row.role) {
+    throw new ContractReviewError('旧预览未核对通用立场，请重新生成中立双视角预览', 409, 'CONTRACT_SUPPLEMENT_UNAVAILABLE');
   }
   if (!meta.report_sha256) {
     throw new ContractReviewError('补参数预览缺少底稿摘要，请重新生成预览', 409, 'CONTRACT_ARTIFACT_CHANGED');

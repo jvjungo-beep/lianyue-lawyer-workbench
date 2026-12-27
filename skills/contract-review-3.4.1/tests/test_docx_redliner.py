@@ -134,6 +134,39 @@ class Redline(unittest.TestCase):
                 self.assertFalse(list(insertion.iter(qn('w:rPrChange'))))
                 self.assertTrue(list(insertion.iter(qn('w:b'))))
 
+    def test_original_paragraph_mark_history_stays_only_with_signature(self):
+        for split in (False, True):
+            with self.subTest(split=split):
+                src = self.source('本合同为服务合同。', f'props-{split}.docx')
+                doc = Document(src)
+                p = doc.paragraphs[0] if split else doc.add_paragraph()
+                p.add_run('甲方（盖章）')
+                props = p._p.get_or_add_pPr()
+                props.append(OxmlElement('w:keepNext'))
+                mark = OxmlElement('w:rPr')
+                mark.append(OxmlElement('w:b'))
+                props.append(mark)
+                for parent, tag, ident in [(mark, 'rPr', '301'), (props, 'pPr', '302')]:
+                    change = OxmlElement('w:' + tag + 'Change')
+                    change.set(qn('w:id'), ident)
+                    change.set(qn('w:author'), '旧作者')
+                    change.append(OxmlElement('w:' + tag))
+                    parent.append(change)
+                doc.save(src)
+                for kind, info in dr.emit_versions(src, self.result(src, 'notice_delivery'), self.root).items():
+                    with zipfile.ZipFile(info['path']) as archive:
+                        xml = ElementTree.fromstring(archive.read('word/document.xml'))
+                    rows = list(xml.iter(qn('w:p')))
+                    self.assertEqual(len(rows), 3)
+                    self.assertEqual(''.join(t.text for t in rows[-1].iter(qn('w:t'))), '甲方（盖章）')
+                    for tag, ident in [('rPrChange', '301'), ('pPrChange', '302')]:
+                        history = [(i, n.get(qn('w:id')), n.get(qn('w:author')))
+                                   for i, row in enumerate(rows) for n in row.iter(qn('w:' + tag))]
+                        self.assertEqual(history, [(2, ident, '旧作者')] if kind == 'redline' else [])
+                    for i in ([0, 2] if split else [2]):
+                        self.assertIsNotNone(rows[i].find('./' + qn('w:pPr') + '/' + qn('w:keepNext')))
+                        self.assertIsNotNone(rows[i].find('./' + qn('w:pPr') + '/' + qn('w:rPr') + '/' + qn('w:b')))
+
     def test_hidden_runs_do_not_enter_visible_offsets_or_supply_replacement_style(self):
         old = '乙方对任何损失概不负责。'
         for value in (None, 'true', 'on', '1', '0', 'false', 'off'):
@@ -351,6 +384,31 @@ class Redline(unittest.TestCase):
         doc.save(src)
         with self.assertRaisesRegex(ValueError, '不能安全拆分'):
             dr.emit_versions(src, self.result(src, 'notice_delivery'), self.root)
+
+    def test_full_signing_rows_precede_no_new_clause_in_either_word(self):
+        body = '本合同为服务合同。双方按约履行。'
+        left, right = '甲方（盖章）', '乙方（盖章）'
+        date = '签署日期：____年__月__日'
+        tails = [[left + '　' + right + '　' + date], [left + '；' + right],
+                 [left + '、' + right + '。'], [left + '\n' + right + '\n' + date],
+                 [left, right, '2026年12月27日。'], [left + '　' + right + '　法定代表人：____'],
+                 [left + '　' + right + '　签署地点：合成市'], ['签署地点：合成市', left, date, right],
+                 [date + '；' + left + '；签署地点：合成市；' + right]]
+        for i, tail in enumerate(tails):
+            with self.subTest(tail=tail):
+                src = self.root / f'fields-{i}.docx'
+                doc = Document()
+                for line in [body] + tail:
+                    doc.add_paragraph(line)
+                doc.save(src)
+                result = self.result(src, 'notice_delivery')
+                notice = next(r['revised'] for r in result['risks'] if r['id'] == 'notice_delivery')
+                for info in dr.emit_versions(src, result, self.root).values():
+                    with zipfile.ZipFile(info['path']) as archive:
+                        xml = ElementTree.fromstring(archive.read('word/document.xml'))
+                    rows = [''.join(n.text if n.tag == qn('w:t') else '\n' if n.tag == qn('w:br') else ''
+                                    for n in p.iter()) for p in xml.iter(qn('w:p'))]
+                    self.assertEqual(rows, [body, notice] + tail)
 
     def test_complex_signature_can_be_preceded_but_not_split(self):
         for index, separator in enumerate(('\t', '\n')):
