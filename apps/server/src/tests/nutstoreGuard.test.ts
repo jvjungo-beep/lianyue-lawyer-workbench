@@ -258,3 +258,29 @@ test('N5 只撤回本批正式件，移动瞬间换主或补回时再次接手�
     hook.mock.restore();
   }
 });
+
+test('N5 发布凭据来自本批原件，普通调用仍无返回，建链即同字节换主不能取得凭据', t => {
+  const dir = fs.mkdtempSync(path.join(tmpDir, '发布凭据-'));
+  const ordinary = path.join(dir, '普通');
+  assert.equal(atomicPublishImmutableFile(ordinary, '同文'), undefined);
+  const file = path.join(dir, '本批');
+  const receipt = atomicPublishImmutableFile(file, '同文', () => {});
+  const original = fs.statSync(file, { bigint: true });
+  assert.equal(syncFileIdentity(receipt), syncFileIdentity(original));
+  assert.equal(receipt.ctimeNs, original.ctimeNs);
+  const link = fs.linkSync;
+  const dest = path.join(dir, '换主');
+  let hit = 0;
+  t.mock.method(fs, 'linkSync', (from: fs.PathLike, to: fs.PathLike) => {
+    link(from, to);
+    if (path.basename(String(to)) !== '换主') return;
+    hit++;
+    fs.renameSync(dest, dest + '.batch');
+    link(ordinary, dest);
+  });
+  assert.throws(() => atomicPublishImmutableFile(dest, '同文', () => {}), { code: 'IMMUTABLE_PUBLISH_UNCERTAIN' });
+  assert.equal(hit, 1);
+  assert.equal(fs.statSync(dest).ino, fs.statSync(ordinary).ino);
+  assert.notEqual(fs.statSync(dest + '.batch').ino, fs.statSync(dest).ino);
+  assert.equal(fs.readFileSync(dest + '.batch', 'utf8'), '同文');
+});
