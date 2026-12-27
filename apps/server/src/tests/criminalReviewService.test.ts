@@ -686,13 +686,15 @@ test('M6-48 汇总等待、异常和取消均核对冻结件，旧稿不发布�
 
 test('M6-48 登记末次读后及提交边界换件只能撤回当批，登记中断快照可恢复', async () => {
   const sql = getDb(), exec = sql.exec, open = fs.openSync;
-  for (const mode of ['last', 'release', 'commit', 'committed', 'stable']) {
+  for (const mode of ['last', 'release', 'commit', 'committed', 'edited-after-commit', 'stable']) {
     const { rootPath, profile: { caseId } } = virtualCase('合成登记边界' + mode);
     const sources = ['卷/甲.pdf', '卷/乙.pdf'];
     const [first, last] = sources.map(p => writePdf(rootPath, p));
     const service = new CriminalReviewService({ parseNativePdf: nativeParser(), model: immediateModel() });
     let depth = 0, hits = 0;
     let pending: CriminalReviewRunRecord | undefined;
+    const edit = '人工稿，保留独立记录。';
+    let edited: string | undefined;
     const change = () => { if (!hits++) fs.appendFileSync(first, '新件'); };
     fs.openSync = (file, ...args) => {
       if (file === last && sql.isTransaction && !pending) {
@@ -708,6 +710,14 @@ test('M6-48 登记末次读后及提交边界换件只能撤回当批，登记�
       if (query === 'COMMIT' && mode === 'commit') change();
       const result = exec.call(this, query);
       if (query === 'COMMIT' && mode === 'committed') change();
+      if (query === 'COMMIT' && mode === 'edited-after-commit') {
+        const doc = listDocuments(caseId).find(doc => doc.fileName === '阅卷摘要.md')!;
+        edited = doc.relPath;
+        fs.writeFileSync(path.join(rootPath, edited), edit);
+        sql.prepare('UPDATE documents SET sha256 = ?, size_bytes = ? WHERE id = ?').run(sha256(edit), Buffer.byteLength(edit), doc.id);
+        sql.prepare('UPDATE document_pages SET text = ? WHERE doc_id = ?').run(edit, doc.id);
+        change();
+      }
       return result;
     };
     try {
@@ -724,8 +734,15 @@ test('M6-48 登记末次读后及提交边界换件只能撤回当批，登记�
     assert.equal(run.status, stable ? 'completed' : 'failed');
     assert.equal(run.artifacts.length, stable ? 4 : 0);
     assert.deepEqual(run.checkpoints.map(c => c.path), stable ? sources : sources.slice(1));
-    assert.equal(listDocuments(caseId).length, stable ? 6 : 0);
-    assert.equal(allFiles(path.join(rootPath, run.outputDir)).filter(file => file.endsWith('.md')).length, stable ? 6 : 2);
+    assert.equal(listDocuments(caseId).length, stable ? 6 : edited ? 1 : 0, mode);
+    assert.equal(allFiles(path.join(rootPath, run.outputDir)).filter(file => file.endsWith('.md')).length, stable ? 6 : edited ? 3 : 2);
+    if (edited) {
+      const [doc] = listDocuments(caseId);
+      assert.equal(doc.relPath, edited);
+      assert.equal(fs.readFileSync(path.join(rootPath, edited), 'utf8'), edit);
+      assert.equal(doc.sha256, sha256(edit));
+      assert.equal(getDocumentPages(doc.id)[0].text, edit);
+    }
     if (!stable) assert.match(run.error || '', /重新预检/);
   }
 });

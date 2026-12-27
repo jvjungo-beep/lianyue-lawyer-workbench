@@ -349,6 +349,7 @@ function commitReviewRegistration(
   const paths = new Set([...staged.artifacts.map(a => a.relPath), staged.generatedFilePaths.inventory, staged.generatedFilePaths.progress]);
   const current = () => listDocuments(staged.caseId).filter(doc => paths.has(doc.relPath));
   const undo: Array<() => void> = [];
+  const retained: string[] = [];
   db.exec('BEGIN IMMEDIATE');
   try {
     const prior = new Map(current().map(doc => [doc.relPath, { doc, pages: getDocumentPages(doc.id) }]));
@@ -362,7 +363,9 @@ function commitReviewRegistration(
       undo.push(() => {
         const latest = getDocument(doc.id);
         if (JSON.stringify(latest) !== JSON.stringify(doc) || JSON.stringify(getDocumentPages(doc.id)) !== JSON.stringify(pages)) {
-          throw new ReviewSourcesUnavailable('登记已由其他操作更新，请核对：' + doc.relPath);
+          // 已接手的单件不能被旧快照覆盖，也不能让同一批次其余可核实的登记一起失去补偿。
+          retained.push(doc.relPath);
+          return;
         }
         if (old) {
           upsertDocument(old.doc);
@@ -377,7 +380,12 @@ function commitReviewRegistration(
     check();
   } catch (error) {
     if (db.isTransaction) db.exec('ROLLBACK');
-    else if (undo.length) withDocumentTransaction(() => { for (const rollback of undo) rollback(); });
+    else if (undo.length) {
+      withDocumentTransaction(() => { for (const rollback of undo) rollback(); });
+      if (retained.length) {
+        throw new ReviewSourcesUnavailable(errorMessage(error) + '；登记已由其他操作更新，请核对：' + retained.join('、'));
+      }
+    }
     throw error;
   }
 }
