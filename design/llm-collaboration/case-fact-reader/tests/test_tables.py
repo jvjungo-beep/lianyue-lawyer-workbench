@@ -70,12 +70,14 @@ class Tables(unittest.TestCase):
 
     def test_numeric_event_year_uses_the_same_cited_year_rule(self):
         event = self.data["events"][0]
-        for time in ("2025-06-01", "2025/6/1", "2025.6.1", "2025-06-01 09:00"):
+        for time in ("2025-06-01", "2025/6/1", "2025.6.1", "2025-06-01 09:00",
+                     "于2025-06-01", "2025-06-01上午", "2025/6/1至2026/6/1", "自2026.6.1到2025.6.1下午"):
             event["time"] = time
             with self.subTest(time=time), self.assertRaisesRegex(ValueError, "2025 年依据"):
                 render_records(self.data, self.text)
         for time in ("2026-06-01", "2026/6/1", "2026.6.1", "编号A2025-06-01", "2025-001-01",
-                     "2025-06-01-001", "6月1日", "2025.13.40"):
+                     "2025-06-01-001", "6月1日", "2025.13.40", "于2026-06-01上午",
+                     "2026/6/1至2026/6/2", "编号2025-06-01"):
             event["time"] = time
             self.assertIn(time, render_records(self.data, self.text))
         self.data["sources"]["A"] = [

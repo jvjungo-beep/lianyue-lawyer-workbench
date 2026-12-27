@@ -231,8 +231,9 @@ def _citation_page(key, record, pages, material_names):
 def _missing_event_year(time_text, records):
     years = re.findall(r"(?<![0-9])([0-9]{4})\s*年", time_text)
     for match in re.finditer(
-        r"(?<![\w./-])([0-9]{4})\s*([-./])\s*([0-9]{1,2})\s*\2\s*([0-9]{1,2})"
-        r"(?![-./]\d)(?=$|\W|T\d{1,2}:)", time_text,
+        r"(?:(?<![\w./-])|(?<=[于自从在至到]))"
+        r"([0-9]{4})\s*([-./])\s*([0-9]{1,2})\s*\2\s*([0-9]{1,2})"
+        r"(?![-./]\d)(?=$|\W|T\d{1,2}:|[起至到前后]|凌晨|清晨|早上|上午|中午|下午|晚上|夜间)", time_text,
     ):
         year, _, month, day = match.groups()
         try:

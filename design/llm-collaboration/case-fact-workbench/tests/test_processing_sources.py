@@ -117,7 +117,9 @@ class ProcessingSources(unittest.TestCase):
             return draft
 
         for index, value in enumerate(("2024 年4月3日", "2024年4月3日", "2024-04-03",
-                                       "2024/4/3", "2024.4.3", "2024-04-03 09:00")):
+                                       "2024/4/3", "2024.4.3", "2024-04-03 09:00",
+                                       "于2024-04-03", "2024-04-03上午", "2024/04/03至2025/04/03",
+                                       "自2025.4.3至2024.4.3下午")):
             with self.subTest(time=value):
                 self.provider.add("A", ["2025年4月3日 签收", "2024年4月3日 另事"], f"v{index}")
                 with patch.object(self.gateway, "generate", wrong_year):
