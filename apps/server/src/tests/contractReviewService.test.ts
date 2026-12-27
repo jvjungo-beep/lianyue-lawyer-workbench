@@ -441,6 +441,60 @@ test('M4 缺少可选成果仍可转正，实际清单不声称复制了缺件',
   assert.deepEqual(linked.json().artifacts.map((a: { kind: string }) => a.kind), ['original']);
 });
 
+test('转正目标首办与重试均使用完整名称或去首尾空白的必填案件 ID', async () => {
+  const contract = await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为北京。']);
+  const upload = (tempProjectName: string) => uploadReview(contract, { role: '甲方', mode: 'full-fix', tempProjectName });
+  const convert = (id: string, target: { mode: string; caseName?: string; caseId?: string }) => app.inject({
+    method: 'POST', url: `/api/temp-projects/${id}/convert`, headers: UI_HEADERS, payload: { ...target, confirm: true }
+  });
+  const before = listCases().length;
+  const tempCount = () => getDb().prepare('SELECT COUNT(*) AS cnt FROM temp_projects').get();
+  const projectsBefore = tempCount();
+  const tooLong = await upload('T'.repeat(159) + '📄');
+  assert.equal(tooLong.statusCode, 400);
+  assert.match(tooLong.json().error, /缩短.*160/);
+  assert.deepEqual(tempCount(), projectsBefore);
+
+  const fullName = 'T'.repeat(158) + '📄';
+  const record = (await upload(fullName)).json().review;
+  assert.equal(record.tempProjectName, fullName);
+  const create = (caseName?: string) => convert(record.tempProjectId, { mode: 'new_retainer', caseName });
+  const invalidNames = async () => {
+    for (const name of [undefined, 'N'.repeat(120) + '甲', 'N'.repeat(120) + '乙', 'S'.repeat(119) + '📄']) {
+      const rejected = await create(name);
+      assert.equal(rejected.statusCode, 400, rejected.body);
+      assert.match(rejected.json().error, /缩短.*120/);
+    }
+    for (const name of ['', '  ', '合\uD83D']) assert.equal((await create(name)).statusCode, 400);
+  };
+  await invalidNames();
+  assert.equal(listCases().length, before);
+  const boundary = 'B'.repeat(118) + '📄';
+  const created = await create(' ' + boundary + ' ');
+  assert.equal(created.statusCode, 200, created.body);
+  const { caseId } = created.json();
+  assert.equal(getCaseRow(caseId)?.profile.caseName, boundary);
+  assert.equal((await create(boundary)).json().alreadyConverted, true);
+  assert.equal((await create('B'.repeat(118) + '📁')).statusCode, 409);
+  await invalidNames();
+  const linked = (await upload('合成关联')).json().review;
+  const link = (id?: string) => convert(linked.tempProjectId, { mode: 'link_case', caseId: id });
+  for (const retry of [false, true]) {
+    for (const id of ['', '  ', undefined]) {
+      const missing = await link(id);
+      assert.equal(missing.statusCode, 400);
+      assert.equal(missing.json().code, 'TEMP_PROJECT_CASE_REQUIRED');
+    }
+    const result = await link(' ' + caseId + ' ');
+    assert.equal(result.statusCode, 200, result.body);
+    assert.equal(result.json().caseId, caseId);
+    assert.equal(result.json().alreadyConverted, retry);
+  }
+  assert.equal((await link(caseId)).json().alreadyConverted, true);
+  assert.equal((await link('other')).statusCode, 409);
+  assert.equal(listCases().length, before + 1);
+});
+
 test('D-D4 转正：明确确认后可新建/归入常年顾问容器，审查记录与原件随案', async () => {
   const contract = await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为北京。']);
   const record = await submitContractReview({

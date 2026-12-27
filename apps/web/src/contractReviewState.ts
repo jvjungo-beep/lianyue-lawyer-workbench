@@ -4,6 +4,16 @@ export function currentTransferCaseId(selected: string, cases: Pick<CaseSummary,
   return cases.some(item => !item.excluded && item.id === selected) ? selected : '';
 }
 
+export function projectNameError(value: string, kind: 'temporary' | 'retainer'): string {
+  const name = value.trim();
+  const label = kind === 'temporary' ? '临时项目名称' : '常年顾问容器名称';
+  const limit = kind === 'temporary' ? 160 : 120;
+  if (!name && kind === 'retainer') return `请填写${label}`;
+  if (name.length > limit) return `${label}过长，请缩短至 ${limit} 个字符以内（部分特殊字符计为两个）`;
+  if (/[\uD800-\uDFFF]/u.test(name)) return `${label}包含不完整的字符，请重新填写`;
+  return '';
+}
+
 export function supplementAnswers(ids: string[], answers: ReadonlyMap<string, string>) {
   return ids.map(question_id => ({ question_id, answer: answers.get(question_id)?.trim() || '' }))
     .filter(item => item.answer.length > 0);

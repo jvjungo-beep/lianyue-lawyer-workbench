@@ -24,7 +24,7 @@ import type {
 import { api } from '../api';
 import { ApiError } from '../api/client';
 import { contractReviewFileError } from '../contractReviewEntry';
-import { createReviewRequests, currentTransferCaseId, expectedTransfer, hasRevisionHistory, missingReviewFiles, prependReview, reviewAfterConversion, transferSummary } from '../contractReviewState';
+import { createReviewRequests, currentTransferCaseId, expectedTransfer, hasRevisionHistory, missingReviewFiles, prependReview, projectNameError, reviewAfterConversion, transferSummary } from '../contractReviewState';
 import type { ContractReviewReportPartMeta, ContractReviewReportPartView } from '../api/contractReview';
 import { InternalReportView } from './InternalReportView';
 import { reviewActionLabel } from './ContractReviewEdit';
@@ -79,6 +79,7 @@ const TempProjectConvertModal: React.FC<TransferModalProps> = ({ review, reviews
   const [caseName, setCaseName] = useState(review.tempProjectName.replace(/（临时）$/, ''));
   const [error, setError] = useState('');
   const selectedId = currentTransferCaseId(caseId, linkableCases);
+  const caseNameError = mode === 'new_retainer' ? projectNameError(caseName, 'retainer') : '';
 
   useEffect(() => {
     if (caseId && !selectedId) setCaseId('');
@@ -90,10 +91,7 @@ const TempProjectConvertModal: React.FC<TransferModalProps> = ({ review, reviews
       setError('请重新选择要关联的已有案件');
       return;
     }
-    if (mode === 'new_retainer' && !caseName.trim()) {
-      setError('请填写要新建/归入的常年顾问容器名称');
-      return;
-    }
+    if (caseNameError) return;
     setPendingCases(linkableCases);
     setError('');
     try {
@@ -177,6 +175,7 @@ const TempProjectConvertModal: React.FC<TransferModalProps> = ({ review, reviews
               {mode === 'new_retainer' && (
                 <input
                   value={caseName}
+                  aria-invalid={Boolean(caseNameError)}
                   disabled={busy}
                   onChange={(event) => setCaseName(event.target.value)}
                   onClick={(event) => event.stopPropagation()}
@@ -184,6 +183,7 @@ const TempProjectConvertModal: React.FC<TransferModalProps> = ({ review, reviews
                   className="mt-2 w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-slate-400 focus:outline-none"
                 />
               )}
+              {caseNameError && <span role="alert" className="mt-1 block text-rose-800">{caseNameError}</span>}
             </span>
           </label>
 
@@ -200,7 +200,7 @@ const TempProjectConvertModal: React.FC<TransferModalProps> = ({ review, reviews
           <button
             type="button"
             onClick={() => void submit()}
-            disabled={busy || (mode === 'link_case' ? !selectedId : !caseName.trim())}
+            disabled={busy || (mode === 'link_case' ? !selectedId : Boolean(caseNameError))}
             className="flex items-center gap-1.5 rounded-md bg-[#a61e3c] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#8e1833] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
           >
             {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
@@ -229,6 +229,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
   const [reviewScale, setReviewScale] = useState<ContractReviewScale>('auto');
   const [deepThinking, setDeepThinking] = useState(false);
   const [tempProjectName, setTempProjectName] = useState('');
+  const tempNameError = projectNameError(tempProjectName, 'temporary');
   const [clientName, setClientName] = useState('');
   const [reviews, setReviews] = useState<ContractReviewRecord[]>([]);
   const [selected, setSelected] = useState<ContractReviewRecord | null>(null);
@@ -334,6 +335,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (tempNameError) return;
     if (!file) {
       setError('请先选择一份 .docx 合同');
       return;
@@ -590,7 +592,8 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="mb-1 block font-medium text-slate-700">临时项目名（可选）</label>
-                  <input value={tempProjectName} onChange={(event) => setTempProjectName(event.target.value)} disabled={submitting} placeholder="例：某某采购合同审查" className="w-full rounded-md border border-slate-200 px-2.5 py-2 text-xs focus:border-slate-400 focus:outline-none" />
+                  <input value={tempProjectName} aria-invalid={Boolean(tempNameError)} onChange={(event) => setTempProjectName(event.target.value)} disabled={submitting} placeholder="例：某某采购合同审查" className="w-full rounded-md border border-slate-200 px-2.5 py-2 text-xs focus:border-slate-400 focus:outline-none" />
+                  {tempNameError && <span role="alert" className="mt-1 block text-rose-800">{tempNameError}</span>}
                 </div>
                 <div>
                   <label className="mb-1 block font-medium text-slate-700">客户/对方名称（可选）</label>
@@ -614,7 +617,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
               )}
               <button
                 type="submit"
-                disabled={submitting || !file}
+                disabled={submitting || !file || Boolean(tempNameError)}
                 className="flex w-full items-center justify-center gap-2 rounded-md bg-[#a61e3c] px-3 py-2.5 text-xs font-medium text-white hover:bg-[#8e1833] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
               >
                 {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileCheck2 className="h-4 w-4" />}

@@ -150,6 +150,21 @@ function safeStem(name: string): string {
   return base.replace(/\.[^.]+$/, '').slice(0, 80).replace(/[\uD800-\uDBFF]$/, '') || '合同';
 }
 
+function checkedProjectName(value: string, kind: 'temporary' | 'retainer'): string {
+  const name = value.trim();
+  const label = kind === 'temporary' ? '临时项目名称' : '常年顾问容器名称';
+  const limit = kind === 'temporary' ? 160 : 120;
+  if (!name) throw new ContractReviewError(`请填写${label}`, 400, 'TEMP_PROJECT_NAME_REQUIRED');
+  // Keep the existing UTF-16 limits, but never create or compare a truncated target.
+  if (name.length > limit) {
+    throw new ContractReviewError(`${label}过长，请缩短至 ${limit} 个字符以内（部分特殊字符计为两个）`, 400, 'TEMP_PROJECT_NAME_TOO_LONG');
+  }
+  if (/[\uD800-\uDFFF]/u.test(name)) {
+    throw new ContractReviewError(`${label}包含不完整的字符，请重新填写`, 400, 'TEMP_PROJECT_NAME_INVALID');
+  }
+  return name;
+}
+
 function parseJson<T>(raw: unknown, fallback: T): T {
   if (typeof raw !== 'string' || !raw) return fallback;
   try { return JSON.parse(raw) as T; } catch { return fallback; }
@@ -466,6 +481,7 @@ export async function submitContractReview(input: SubmitContractReviewInput): Pr
   }
   if (!input.buffer?.length) throw new ContractReviewError('合同文件为空', 400, 'CONTRACT_FILE_EMPTY');
   if (input.buffer.length > 30 * 1024 * 1024) throw new ContractReviewError('合同文件超过 30MiB 限制', 400, 'CONTRACT_FILE_TOO_LARGE');
+  const projectName = checkedProjectName(input.tempProjectName?.trim() || `${safeStem(originalName)} 合同审查（临时）`, 'temporary');
   const requiredScript = engine === 'llm' ? 'llm_review.py' : 'risk_engine.py';
   if (!fs.existsSync(path.join(CONTRACT_SKILL_ROOT, 'scripts', requiredScript))) {
     throw new ContractReviewError('未找到合同审查技能脚本，无法执行本次审查', 500, 'CONTRACT_SKILL_MISSING');
@@ -491,7 +507,6 @@ export async function submitContractReview(input: SubmitContractReviewInput): Pr
   const tempProjectId = `tproj_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
   const reviewId = `crev_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
   const now = nowIso();
-  const projectName = (input.tempProjectName || '').trim().slice(0, 160) || `${safeStem(originalName)} 合同审查（临时）`;
   const clientName = (input.clientName || '').trim().slice(0, 160);
   const projectRoot = path.join(tempProjectsRoot(), tempProjectId);
   const originalDir = path.join(projectRoot, 'original');
@@ -1194,6 +1209,10 @@ export async function convertTempProject(
        FROM temp_projects tp WHERE tp.id = ?`
   ).get(tempProjectId) as TempProjectRow | undefined;
   if (!row) throw new ContractReviewError('临时项目不存在', 404, 'TEMP_PROJECT_NOT_FOUND');
+  const requestedTarget = mode === 'link_case'
+    ? request.caseId?.trim()
+    : checkedProjectName(request.caseName ?? row.name, 'retainer');
+  if (!requestedTarget) throw new ContractReviewError('关联已有案件时必须选择案件', 400, 'TEMP_PROJECT_CASE_REQUIRED');
   const storedArtifacts = mapConversionArtifacts(parseJson<unknown[]>(row.converted_artifacts_json, []));
   const db = getDb();
 
@@ -1202,14 +1221,11 @@ export async function convertTempProject(
     if (storedMode && storedMode !== mode) {
       throw new ContractReviewError('该临时项目已按另一种方式转正，不能再次转正', 409, 'TEMP_PROJECT_ALREADY_CONVERTED');
     }
-    if (mode === 'link_case' && request.caseId && request.caseId !== row.converted_case_id) {
+    if (mode === 'link_case' && requestedTarget !== row.converted_case_id) {
       throw new ContractReviewError('该临时项目已关联其他案件，不能重复转正', 409, 'TEMP_PROJECT_ALREADY_CONVERTED');
     }
-    if (storedMode === 'new_retainer') {
-      const requestedName = (request.caseName || '').trim().slice(0, 120);
-      if (requestedName && requestedName !== row.converted_case_name) {
-        throw new ContractReviewError('该临时项目已归入其他常法容器，不能按另一个名称重复转正', 409, 'TEMP_PROJECT_ALREADY_CONVERTED');
-      }
+    if (mode === 'new_retainer' && requestedTarget !== row.converted_case_name) {
+      throw new ContractReviewError('该临时项目已归入其他常法容器，不能按另一个名称重复转正', 409, 'TEMP_PROJECT_ALREADY_CONVERTED');
     }
     if (!row.converted_case_id) throw new ContractReviewError('临时项目已标记转正但缺少关联案件', 500);
     return {
@@ -1230,16 +1246,12 @@ export async function convertTempProject(
   const files = prepareTransferFiles(row, reviews);
   let target: ReturnType<typeof getCaseRow>;
   if (mode === 'link_case') {
-    const caseId = (request.caseId || '').trim();
-    if (!caseId) throw new ContractReviewError('关联已有案件时必须选择案件', 400, 'TEMP_PROJECT_CASE_REQUIRED');
-    target = getCaseRow(caseId);
+    target = getCaseRow(requestedTarget);
     if (!target) throw new ContractReviewError('所选正式案件不存在', 404, 'TEMP_PROJECT_CASE_NOT_FOUND');
   } else {
-    const caseName = (request.caseName || row.name || '').trim().slice(0, 120);
-    if (!caseName) throw new ContractReviewError('新建常年顾问容器需要案件/容器名称', 400, 'TEMP_PROJECT_NAME_REQUIRED');
     try {
       target = createNewCase({
-        caseName,
+        caseName: requestedTarget,
         businessCategory: 'retainer',
         causeOfAction: '常年法律顾问',
         stage: '常年法律顾问',
@@ -1296,7 +1308,8 @@ export async function convertTempProject(
     if (isTempProjectStateChangedError(error)) {
       const latest = getTempProject(tempProjectId);
       if (latest?.status === 'converted' && latest.convertedCaseId) {
-        if (latest.conversionMode !== mode || (mode === 'link_case' && latest.convertedCaseId !== targetCaseId)) {
+        const latestTarget = mode === 'link_case' ? latest.convertedCaseId : latest.convertedCaseName;
+        if (latest.conversionMode !== mode || latestTarget !== requestedTarget) {
           throw new ContractReviewError('该临时项目已按另一种方式或目标转正，不能重复转正', 409, 'TEMP_PROJECT_ALREADY_CONVERTED');
         }
         return {

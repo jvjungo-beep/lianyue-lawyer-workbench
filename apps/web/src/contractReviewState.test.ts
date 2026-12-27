@@ -1,7 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { ContractReviewConversionResponse, ContractReviewRecord } from '@litigation/shared';
-import { createReviewRequests, currentTransferCaseId, expectedTransfer, hasRevisionHistory, missingReviewFiles, prependReview, reviewAfterConversion, supplementAnswers, transferSummary } from './contractReviewState';
+import { createReviewRequests, currentTransferCaseId, expectedTransfer, hasRevisionHistory, missingReviewFiles, prependReview, projectNameError, reviewAfterConversion, supplementAnswers, transferSummary } from './contractReviewState';
+
+test('转正和临时项目按完整名称校验，超限提示缩短，只有临时名可留空', () => {
+  for (const [kind, limit] of [['temporary', 160], ['retainer', 120]] as const) {
+    assert.equal(projectNameError(' ' + '合'.repeat(limit - 2) + '📄 ', kind), '');
+    assert.match(projectNameError('合'.repeat(limit - 1) + '📄', kind), /请缩短/);
+    assert.match(projectNameError('合\uD83D', kind), /不完整/);
+  }
+  assert.equal(projectNameError(' ', 'temporary'), '');
+  assert.match(projectNameError(' ', 'retainer'), /请填写/);
+});
 
 test('转正选案按编号保留，移除或排除后清空，恢复列表也不代选首案', () => {
   const cases = [{ id: 'A', excluded: false }, { id: 'B', excluded: false }, { id: 'C', excluded: false }];
