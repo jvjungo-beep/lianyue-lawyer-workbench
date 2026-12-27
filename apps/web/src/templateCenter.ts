@@ -24,11 +24,14 @@ export function docTypeOf(item: Pick<Item, 'docType'>): DraftingTemplateDocType 
 export async function readDraftInputs(
   items: Item[],
   current: CaseProfile | null,
-  readTemplate: (id: string) => Promise<{ lines: string[] }>,
+  readTemplate: (id: string) => Promise<{ lines: string[]; fieldOnlyRows?: number[] }>,
   getCase: (id: string) => Promise<{ profile: CaseProfile }>,
 ) {
   const templates = await Promise.all(
-    items.map(async (item) => ({ item, lines: (await readTemplate(item.id)).lines })),
+    items.map(async (item) => {
+      const { lines, fieldOnlyRows } = await readTemplate(item.id);
+      return { item: fieldOnlyRows ? { ...item, fieldOnlyRows } : item, lines };
+    }),
   ).catch((e) => {
     throw Error('模板读取失败，请检查本机模板库后重试。' + (e instanceof Error ? e.message : ''));
   });

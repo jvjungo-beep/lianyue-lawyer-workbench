@@ -25,6 +25,7 @@ type Props = {
   name: string;
   scope: string;
   lines: string[];
+  fieldOnlyRows?: number[];
   fields: ReturnType<typeof fieldsFor>;
   values: string[];
   parties: Record<string, string[]>;
@@ -39,6 +40,7 @@ export function EvidencePanel({
   name,
   scope,
   lines,
+  fieldOnlyRows,
   fields,
   values,
   parties,
@@ -76,7 +78,8 @@ export function EvidencePanel({
   const labels = [...fields.map((f) => f.label), '事实摘录（仅作起草依据）'];
   const role = (i: number) => fields[i]?.role || '';
   const identity = (i: number) =>
-    role(i) && canUseWholePartyLine(lines[fields[i]?.row] || '') && /姓名|名称/.test(labels[i]);
+    role(i) && !fieldOnlyRows?.includes(fields[i].row) &&
+    canUseWholePartyLine(lines[fields[i].row] || '') && /姓名|名称/.test(labels[i]);
   const sorted = [...inputs].sort((a, b) => rank(name, b.name) - rank(name, a.name));
   const selected = sorted.filter((x) => x.selected);
   const checked = picks.map((i) => hits[i]);

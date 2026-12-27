@@ -133,6 +133,30 @@ test('制表符隔开“被”字的完整身份只与同一角色分享姓名',
   }
 });
 
+test('M7-24 同一段的软换行不切断角色，真分段各自识别，逐栏复用双向核对', () => {
+  for (const role of ['申请人', '上诉人']) {
+    for (const split of ['\n', '\r', '\t', '\n　\t', ' ']) {
+      const head = '被' + split + role + split + '：';
+      for (const detail of ['，金额：【金额】元。', '，住所地：【住所地】。']) {
+        const mixed = doc('来源', [head + '【姓名】' + detail]);
+        const opposite = doc('另一方', ['被', role + '：【姓名】']);
+        const same = doc('同方', ['被' + role + '：【姓名】']);
+        mixed.values = ['乙', detail.includes('金额') ? '120' : '乙街'];
+        const result = share([mixed, opposite, same], 0);
+        assert.deepEqual(result[1].values, ['']);
+        assert.deepEqual(result[2].values, ['乙']);
+        assert.deepEqual(compareDocs(result).find(r => r.title === '被' + role + ' · 主体')?.items.map(e => e.value), ['乙', '乙']);
+        opposite.values = ['甲'];
+        same.values = ['乙'];
+        const target = doc('目标', mixed.lines);
+        target.values[1] = '手填';
+        assert.deepEqual(share([opposite, target], 0)[1].values, ['', '手填']);
+        assert.deepEqual(share([same, target], 0)[1].values, ['乙', '手填']);
+      }
+    }
+  }
+});
+
 test('姓名与金额同段时，制表符分隔的完整角色只双向分享给同一方', () => {
   for (const role of ['申请人', '上诉人']) {
     const mixed = doc('混合段', ['被\t' + role + '：【姓名】，金额：【金额】元。', '案号：【案号】']);

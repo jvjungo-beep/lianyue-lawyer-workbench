@@ -113,13 +113,23 @@ function displayLine(p: string) {
   }
   return text + pending;
 }
-export function parseTemplate(data: Buffer) {
+// w:t 中的字面换行和 w:br、w:cr 在显示行里都是 \n。只有后两者是明确的软分隔。
+function literalBreakInHead(p: string) {
+  return /[\r\n]/.test(textLine(p).split(/[：:]/, 1)[0]);
+}
+function templateLayout(data: Buffer) {
   const { xml } = unpack(data);
-  const lines = (xml.match(paragraphs) || []).map(displayLine);
+  const rows = xml.match(paragraphs) || [];
+  const lines = rows.map(displayLine);
   const count = lines.reduce((n, p) => n + (p.match(slot)?.length || 0), 0);
   if (!count || count > 500 || lines.length > 2000 || lines.some((p) => /[【】]/.test(p.replace(slot, ''))))
     fail('请使用成对的【字段名】或【　】，不要跨段落');
-  return lines;
+  const fieldOnlyRows = lines.flatMap((line, row) =>
+    draftingWholePartyRole(line) && literalBreakInHead(rows[row]) ? [row] : []);
+  return { lines, fieldOnlyRows };
+}
+export function parseTemplate(data: Buffer) {
+  return templateLayout(data).lines;
 }
 export function renderTemplate(data: Buffer, values: string[], parties: Record<string, string[]> = {}) {
   for (const value of values) assertValidXml10Text(value, '填写内容含 XML 1.0 不允许的字符');
@@ -138,7 +148,7 @@ export function renderTemplate(data: Buffer, values: string[], parties: Record<s
     const names = parties[String(++row)];
     if (names) {
       const role = draftingWholePartyRole(displayLine(p));
-      if (!role || !names.length || names.some((x) => !x.trim()))
+      if (!role || literalBreakInHead(p) || !names.length || names.some((x) => !x.trim()))
         fail('身份段不适合整段替换');
       used++;
       const style = p.match(/<w:pPr>[\s\S]*?<\/w:pPr>/)?.[0] || '';
@@ -201,10 +211,10 @@ function storedTemplate(root: string, id: string) {
   if (entry.docType !== undefined && !isDraftingTemplateDocType(entry.docType)) fail('模板类型无效');
   return { data, entry: { ...entry, docType: entry.docType ?? inferDraftingTemplateDocType(entry.name) } };
 }
-export function loadTemplate(root: string, id: string): Template {
+export function loadTemplate(root: string, id: string): Template & { fieldOnlyRows: number[] } {
   // 旧缓存行缺少制表与换行。只在打开时从已核对的原件还原，不改写旧记录。
   const { entry, data } = storedTemplate(root, id);
-  return { ...entry, lines: parseTemplate(data) };
+  return { ...entry, ...templateLayout(data) };
 }
 export function templateBytes(root: string, id: string) {
   return storedTemplate(root, id).data;

@@ -17,6 +17,8 @@ export type Item = {
   category: string;
   count: number;
   docType: DraftingTemplateDocType;
+  /** 读取原件时识别的不可整段替换行，不写回模板库。 */
+  fieldOnlyRows?: number[];
 };
 const trialUrl = '/api/drafting/lending-trial';
 const rehearsalUrl = '/api/drafting/lending-rehearsal/';
@@ -66,7 +68,7 @@ export const templateCenter = {
   replayLendingRehearsal: (operationId: string, id: string, signal?: AbortSignal) =>
     req<RehearsalRecord>(rehearsalUrl + 'replay', jsonPost({ operationId, id }, signal)),
   list: () => req<Item[]>(base),
-  read: (id: string) => req<{ lines: string[] }>(base + '/' + id),
+  read: (id: string) => req<{ lines: string[]; fieldOnlyRows?: number[] }>(base + '/' + id),
   add(file: File, category: string, docType?: DraftingTemplateDocType) {
     const body = new FormData();
     body.append('file', file);
