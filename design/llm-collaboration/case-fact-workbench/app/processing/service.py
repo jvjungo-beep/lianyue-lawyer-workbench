@@ -225,6 +225,25 @@ def _citation_page(key, record, pages, material_names):
     return page, locator
 
 
+def _missing_event_year(time_text, records):
+    years = re.findall(r"(?<![0-9])([0-9]{4})\s*年", time_text)
+    for match in re.finditer(
+        r"(?<![\w./-])([0-9]{4})\s*([-./])\s*([0-9]{1,2})\s*\2\s*([0-9]{1,2})"
+        r"(?![-./]\d)(?=$|\W|T\d{1,2}:)", time_text,
+    ):
+        year, _, month, day = match.groups()
+        try:
+            date(int(year), int(month), int(day))
+        except ValueError:
+            continue
+        years.append(year)
+    for year in years:
+        if not any(re.search(r"(?<![0-9])" + year + r"\s*(?:年|[-/.])",
+                             r["quote"] + " " + r["locator"]) for r in records):
+            return year
+    return None
+
+
 def _validate_fragment(fragment, pages, material_names):
     if not isinstance(fragment, dict):
         raise FragmentValidationError("MODEL_SCHEMA_ERROR", "模型输出应为 JSON 对象")
@@ -238,14 +257,17 @@ def _validate_fragment(fragment, pages, material_names):
     if not isinstance(events, list) or not events:
         raise FragmentValidationError("MODEL_SCHEMA_ERROR", "缺少 events")
 
+    cited = {}
     for key, value in sources.items():
         if not _valid_text(key):
             raise FragmentValidationError("MODEL_SCHEMA_ERROR", "来源键无效")
         records = _source_records(value)
         if not records:
             raise FragmentValidationError("MODEL_SCHEMA_ERROR", "来源 %s 缺少定位" % key)
+        cited[key] = []
         for record in records:
-            _citation_page(key, record, pages, material_names)
+            _, locator = _citation_page(key, record, pages, material_names)
+            cited[key].append({"quote": record["quote"], "locator": locator})
 
     for key, person in people.items():
         if not _valid_text(key) or not isinstance(person, dict):
@@ -271,6 +293,11 @@ def _validate_fragment(fragment, pages, material_names):
         for ref in refs:
             if ref not in sources:
                 raise FragmentValidationError("CITATION_ERROR", "事件引用未知来源 %s" % ref)
+        year = _missing_event_year(event["time"], [r for ref in refs for r in cited[ref]])
+        if year:
+            raise FragmentValidationError(
+                "CITATION_ERROR", f"{event['title']} 所引材料缺少 {year} 年依据，请核原文或保留月日"
+            )
         actions = event.get("actions")
         if not isinstance(actions, dict) or not actions:
             raise FragmentValidationError("MODEL_SCHEMA_ERROR", "事件缺少参与者行动")

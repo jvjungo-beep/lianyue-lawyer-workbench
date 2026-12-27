@@ -823,7 +823,10 @@ class ProcessingFlowTests(BaseProcessingTest):
         def handler(request, call_number):
             draft = FixtureModelGateway().generate(request)
             if mode["bad"]:
-                draft["events"][0]["time"] = "2024年1月1日"
+                # 错年已在单件校验拦截。未关联事件的人物仍由汇总校验拒绝。
+                draft["people"]["unused"] = {
+                    "name": "未关联人物", "role": "记录人", "refs": list(draft["sources"]),
+                }
             return draft
 
         service = self.make_service(
@@ -849,6 +852,7 @@ class ProcessingFlowTests(BaseProcessingTest):
         )
         self.assertEqual(build_unit["state"], "failed")
         self.assertEqual(build_unit["error_code"], "SKILL_BUILD_FAILED")
+        self.assertIn("缺少关联事件", build_unit["error_message"])
         # Previous effective tables stay readable and are still the latest revision.
         self.assertEqual(service.get_tables("WB-K17")["revision_id"], first_revision)
         # Check result artifact was still saved for the failed build attempt.

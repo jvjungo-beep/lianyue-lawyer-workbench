@@ -68,6 +68,22 @@ class Tables(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "年份|年依据"):
             render_records(self.data)
 
+    def test_numeric_event_year_uses_the_same_cited_year_rule(self):
+        event = self.data["events"][0]
+        for time in ("2025-06-01", "2025/6/1", "2025.6.1", "2025-06-01 09:00"):
+            event["time"] = time
+            with self.subTest(time=time), self.assertRaisesRegex(ValueError, "2025 年依据"):
+                render_records(self.data, self.text)
+        for time in ("2026-06-01", "2026/6/1", "2026.6.1", "编号A2025-06-01", "2025-001-01",
+                     "2025-06-01-001", "6月1日", "2025.13.40"):
+            event["time"] = time
+            self.assertIn(time, render_records(self.data, self.text))
+        self.data["sources"]["A"] = [
+            self.data["sources"]["A"], {"locator": "2025/6/1 收据", "quote": "另一出处"},
+        ]
+        event["time"] = "2025-06-01"
+        self.assertIn(event["time"], render_records(self.data))
+
     def test_spaced_year_still_requires_matching_source_and_exact_quote(self):
         event = self.data["events"][0]
         event["time"] = "2025 年6月1日"

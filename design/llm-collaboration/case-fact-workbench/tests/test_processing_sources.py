@@ -106,6 +106,43 @@ class ProcessingSources(unittest.TestCase):
         self.assertIn("B.txt 第1页", rows[2])
         self.assertTrue(tables["people"][2]["actions"][0].startswith("2025年2月1日"))
 
+    def test_wrong_year_is_retried_only_for_the_event_material(self):
+        self.provider.add("B", ["2024年4月3日 独立记录"])
+        generate = self.gateway.generate
+
+        def wrong_year(request):
+            draft = generate(request)
+            if request["materials"][0]["material_id"] == "A":
+                draft["events"][0]["time"] = value
+            return draft
+
+        for index, value in enumerate(("2024 年4月3日", "2024年4月3日", "2024-04-03",
+                                       "2024/4/3", "2024.4.3", "2024-04-03 09:00")):
+            with self.subTest(time=value):
+                self.provider.add("A", ["2025年4月3日 签收", "2024年4月3日 另事"], f"v{index}")
+                with patch.object(self.gateway, "generate", wrong_year):
+                    result = self.sync()
+                self.assertEqual(result["job"]["state"], "partial_failed")
+                failed = [unit for unit in result["units"] if unit["state"] == "failed"]
+                self.assertEqual([(u["kind"], u["material_id"], u["error_code"]) for u in failed],
+                                 [("model", "A", "CITATION_ERROR")])
+                self.assertIn("2024 年依据", failed[0]["error_message"])
+                partial, markdown = self.tables_and_markdown()
+                self.assertIn("B.txt 第1页", markdown)
+                self.assertNotIn("A.txt", markdown)
+                self.assertEqual(len(partial["events"]), 1)
+                self.assertEqual(partial["events"][0]["sources"][0]["quote"], "2024年4月3日 独立记录")
+                self.gateway.calls.clear()
+                job = result["job"]
+                self.service.retry_job(job["job_id"])
+                self.assertEqual(self.run_job(job)["job"]["state"], "completed")
+                self.assertEqual([r["materials"][0]["material_id"] for r in self.gateway.calls], ["A"])
+                complete, markdown = self.tables_and_markdown()
+                self.assertEqual(len(complete["events"]), 3)
+                self.service.review_revision(complete["revision_id"], "合成复核", True)
+                self.assertEqual(self.service.get_export(CASE)["markdown"], markdown)
+                self.assertIn("2025年4月3日", markdown)
+
     def test_sort_leaves_relative_partial_invalid_and_deadline_text_in_place(self):
         times = ["2026-10-02", "次日", "2026年3月", "2026年2月30日", "2026年1月1日前", "2025 年 8 月 3 日"]
         self.provider.add("A", [t + " 记载" for t in times])

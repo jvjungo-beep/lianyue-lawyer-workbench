@@ -3,6 +3,7 @@ import argparse
 import json
 import re
 import sys
+from datetime import date
 from pathlib import Path
 
 TEMPLATE = Path(__file__).resolve().parents[1] / "assets" / "tables.md"
@@ -59,6 +60,25 @@ def validate_report_text(text):
     return sizes
 
 
+def _missing_event_year(time_text, records):
+    years = re.findall(r"(?<![0-9])([0-9]{4})\s*年", time_text)
+    for match in re.finditer(
+        r"(?<![\w./-])([0-9]{4})\s*([-./])\s*([0-9]{1,2})\s*\2\s*([0-9]{1,2})"
+        r"(?![-./]\d)(?=$|\W|T\d{1,2}:)", time_text,
+    ):
+        year, _, month, day = match.groups()
+        try:
+            date(int(year), int(month), int(day))
+        except ValueError:
+            continue
+        years.append(year)
+    for year in years:
+        if not any(re.search(r"(?<![0-9])" + year + r"\s*(?:年|[-/.])",
+                             r["quote"] + " " + r["locator"]) for r in records):
+            return year
+    return None
+
+
 def render_records(data, text=None):
     sources, people, events = (data[k] for k in ("sources", "people", "events"))
     require(isinstance(sources, dict) and isinstance(people, dict) and isinstance(events, list)
@@ -92,10 +112,9 @@ def render_records(data, text=None):
     erows, prows = [], []
     for e in events:
         keys = refs(e)
-        for year in re.findall(r"(?<![0-9])([0-9]{4})\s*年", field(e["time"])):
-            records = [r for k in keys for r in (sources[k] if isinstance(sources[k], list) else [sources[k]])]
-            require(any(re.search(r"(?<![0-9])"+year+r"\s*(?:年|[-/.])", r["quote"]+" "+r["locator"])
-                        for r in records), f"{e['title']} 所引材料缺少 {year} 年依据，请核原文或保留月日")
+        records = [r for k in keys for r in (sources[k] if isinstance(sources[k], list) else [sources[k]])]
+        year = _missing_event_year(field(e["time"]), records)
+        require(not year, f"{e['title']} 所引材料缺少 {year} 年依据，请核原文或保留月日")
         require(isinstance(e["actions"], dict) and e["actions"], "事件缺少参与者")
         for k, action in e["actions"].items():
             require(k in people, f"未知参与者 {k}")
