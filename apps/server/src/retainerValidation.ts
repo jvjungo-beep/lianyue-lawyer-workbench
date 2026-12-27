@@ -313,12 +313,15 @@ const riskNumerals: Record<string, string> = {
 const riskNumber = /(?:\d+(?:\.\d{1,2})?|[零一二三四五六七八九十百]+(?:点[零一二三四五六七八九]{1,2})?)/;
 const riskValue = '(?:' + riskNumber.source + '|\\(' + riskNumber.source + '\\))';
 const explicitPercent = new RegExp(
-  '百分之:?(' + riskValue + ')(?![\\d零一二三四五六七八九十百千万亿点]|[.,][\\d零一二三四五六七八九]|[eE][+-]?\\d)' +
-  '|(?<![+\\-\\d.零一二三四五六七八九十百千万亿点]|\\d,|\\d[eE])(' + riskValue + ')%', 'g');
+  '百分之:?(' + riskValue + ')(?![\\d零一二三四五六七八九十百千万萬亿億点]|[.,/~～至到—–-][\\d零一二三四五六七八九十百]|[eE][+-]?\\d)' +
+  '|(?<![+\\-负\\d./零一二三四五六七八九十百千万萬亿億点]|\\d,|\\d[eE])(' + riskValue + ')%', 'g');
 
 /** 不从描述反推结构化比例；文字可不同，所有明确比例都须与已核实的比例相等。 */
 function pureRiskDescriptionMatches(description: string, percent: number): boolean {
-  const compact = description.replace(/(?<=[零一二三四五六七八九十百壹贰叁肆伍陆柒捌玖拾佰])，/g, '、').normalize('NFKC').replace(/\s+/g, '');
+  const compact = description.replace(/\s+/g, '')
+    .replace(/(?<=[零一二三四五六七八九十百壹贰叁肆伍陆柒捌玖拾佰])，/g, '、')
+    .replace(/(百分之[0-9０-９]+(?:[.．][0-9０-９]+)?)，(?=[0-9０-９]+(?:[.．][0-9０-９]+)?[%％])/g, '$1、')
+    .normalize('NFKC');
   const normalized = Array.from(compact, (c) => riskNumerals[c] ?? c).join('');
   let matches = true;
   const remaining = normalized.replace(explicitPercent, (_, after, before) => {

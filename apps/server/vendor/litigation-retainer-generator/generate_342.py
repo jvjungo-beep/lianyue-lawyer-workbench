@@ -81,8 +81,10 @@ class FeeDescriptionError(ValueError):
 _AMOUNT = (r'(?:前期(?:律师费|费用|费)?\s*)?(?P<amount>(?:人民币\s*)?[￥¥]?\s*'
            r'(?:[0-9]{1,3}(?:[,，][0-9]{3})+|[0-9]+)(?:\.[0-9]{1,2})?\s*万?\s*元?)'
            r'\s*(?:人民币)?\s*整?')
-_JOIN = r'(?:[，,](?![0-9])|[、；;＋+]|(?:另|再)?加上?|并|另计|另收|及|与|和|(?=按|执行回款|回款|实际回款))'
-_RATE = (r'(?:按(?:照)?\s*)?(?:(?:执行|实际)?回款(?:总金额|金额|总额|额)?的?\s*)?'
+_JOIN = (r'(?:(?<=[元万整币])[，,]|[，,](?!\s*[0-9])|[、；;＋+]|(?:另|再)?加上?|并|另计|另收|及|与|和|'
+         r'(?=按|执行回款|回款|实际回款|另按|后期|风险|律师费))')
+_RATE = (r'(?:后期|另)?(?:风险)?(?:代理)?(?:律师费|收费|费率|比例)?[：:为]?\s*'
+         r'(?:按(?:照)?|收取)?\s*(?:(?:执行|实际)?回款(?:总金额|金额|总额|额)?的?\s*)?'
          r'(?:(?P<number>[0-9]+(?:\.[0-9]{1,2})?)\s*%|百分之(?P<written>[零〇一二两三四五六七八九十百点]+))'
          r'\s*(?:收费|计取|收取|风险)?[。.]?')
 
@@ -92,7 +94,8 @@ def parse_fee_342(desc, fee_type, *, contract=True):
     if fee_type == 'fixed':
         return {**_money(s), 'risk_rate': '百分之___（___%）'}
     pure = fee_type == 'pure_risk'
-    match = re.fullmatch(_RATE if pure else _AMOUNT + r'\s*' + _JOIN + r'\s*' + _RATE, s)
+    prefix = r'(?:[纯全](?=风险))?' if pure else _AMOUNT + r'\s*' + _JOIN + r'\s*'
+    match = re.fullmatch(prefix + _RATE, s)
     if not match:
         raise FeeDescriptionError('费用描述无法完整识别，请核对金额、单位和风险比例，仅支持一笔前期金额和一个比例' if not pure
                                   else '全风险费用描述无法完整识别，请只填写一个明确的回款比例')

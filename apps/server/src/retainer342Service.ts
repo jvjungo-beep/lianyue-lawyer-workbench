@@ -111,7 +111,8 @@ function normalizeFeeType(value: unknown, caseType: string): 'fixed' | 'semi_ris
 function feeDescForRequest(request: RetainerGenerateRequest, feeType: 'fixed' | 'semi_risk' | 'pure_risk'): string {
   const amount = text(request.feeAmount);
   const upfront = text(request.upfrontFee);
-  const risk = text(request.riskRate);
+  // 非合同选件也会由生成器读取费用，补单位前只剥掉一个已有百分号。
+  const risk = text(request.riskRate).replace(/[%％]$/, '').trim();
   const description = text(request.feeDesc);
   if (feeType === 'fixed') return amount || description;
   if (feeType === 'semi_risk') {
