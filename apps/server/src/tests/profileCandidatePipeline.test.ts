@@ -510,6 +510,53 @@ test('M6-43 旧清单及缺清单核对来源头、正文位置和源件，换�
   }
 });
 
+test('M6-43 自动稿格式变动、待核附注与恢复旧版不能证明人工改正文', async () => {
+  const pdf = await PDFDocument.create();
+  pdf.addPage();
+  const old = await pdf.save();
+  pdf.addPage();
+  const next = await pdf.save();
+  const a = '合成甲区人民法院';
+  const b = '合成乙区人民法院';
+  for (const registered of [false, true]) for (const mode of [
+    'restore', 'restoreLegacy', 'format', 'legacyFormat', 'missing', 'note', 'edit', 'editLegacy', 'blankCurrent'
+  ]) {
+    const { profile: { caseId }, rootPath } = createNewCase({ caseName: '合成来源' + mode });
+    const source = '卷/受理通知书.pdf';
+    const original = path.join(rootPath, source);
+    fs.mkdirSync(path.dirname(original), { recursive: true });
+    fs.writeFileSync(original, old);
+    const run = (court: string) => runCaseIncrementalOcr(caseId, { folderRelPath: '卷', selectedPaths: [source] }, {
+      parsePdf: async () => ({ markdown: '通知书。' + court, pageCount: 1 })
+    });
+    const md = (await run(a)).summary.entries[0].outputRelPath;
+    const file = path.join(rootPath, md);
+    const auto = fs.readFileSync(file, 'utf8');
+    const manifest = path.join(rootPath, OCR_MANIFEST_REL);
+    if (mode !== 'blankCurrent') fs.writeFileSync(original, next);
+    if (mode.startsWith('restore')) await run(b);
+    if (mode === 'missing' || mode === 'blankCurrent') fs.renameSync(manifest, manifest + '.old');
+    if (/legacy/i.test(mode)) {
+      const parsed = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+      delete parsed.entries[0].outputBasis;
+      fs.writeFileSync(manifest, JSON.stringify(parsed));
+    }
+    const text = mode.startsWith('edit') ? auto.replace(a, b)
+      : mode.startsWith('restore') ? auto
+      : mode === 'note' ? auto + '\n人工校对，待核。'
+      : '\ufeff \n' + auto.replaceAll('\n', '\r\n');
+    fs.writeFileSync(file, text);
+    if (registered) await registerCaseFile(caseId, md, { previewOnly: true });
+    const result = await extractCaseProfileFromMaterials(caseId, async ({ materials }) => {
+      const court = [a,b].find(c => materials.includes(c));
+      return court ? extraction({ court, evidence: [{ field: 'court', quote: court }] }) : extraction({});
+    });
+    assert.equal(result.profile.court, mode.startsWith('edit') ? b : mode === 'blankCurrent' ? a : '', mode);
+    assert.deepEqual(result.candidates, [], mode);
+    assert.equal(fs.readFileSync(file, 'utf8'), text);
+  }
+});
+
 test('机器头和识别日志的案号不作依据，OCR 正文保留实际行号和登记核验', async () => {
   for (const registered of [true, false]) {
     const { profile: { caseId }, rootPath } = createNewCase({ caseName: '合成来源头' + registered });

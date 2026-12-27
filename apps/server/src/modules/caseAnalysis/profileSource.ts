@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Stats } from 'node:fs';
 import type { CaseDocument, DocumentPage, PartyPosition, ProfileExtractionField } from '@litigation/shared';
 import { inspectSafeCasePath, readSafeCaseFile } from '../../caseFiles.js';
-import { readOcrOutputOrigin, type ProtectedCaseOcrFileEntry, OCR_MANIFEST_REL, OCR_OUTPUT_DIR } from '../../caseOcrService.js';
+import { isEditedOcrOutput, readOcrOutputOrigin, type ProtectedCaseOcrFileEntry, OCR_MANIFEST_REL, OCR_OUTPUT_DIR } from '../../caseOcrService.js';
 import { isIgnoredSyncNoiseFile } from '../../nutstoreGuard.js';
 import { listTemplateGenerationRecords } from '../../templateRegistry.js';
 import { splitPlainTextByLines } from '../../docParser.js';
@@ -44,11 +44,14 @@ function profileOcrOrigin(
   } catch { /* 缺失或不可读的清单不能证明手改，继续核对原始来源头。 */ }
   const entry = entries.find(item => typeof item?.outputRelPath === 'string' &&
     item.outputRelPath.normalize('NFC') === source.normalize('NFC'));
-  const original = entry ? entry.outputSha256 : entries.find(item => item?.priorOutputDigests?.[source])?.priorOutputDigests?.[source];
-  if (typeof original === 'string' && /^[a-f0-9]{64}$/i.test(original) && original.toLowerCase() !== sha) return;
+  const prior = !entry ? entries.find(item => item?.priorOutputDigests?.[source]) : undefined;
+  const original = entry?.outputSha256 ?? prior?.priorOutputDigests?.[source];
   const origin = readOcrOutputOrigin(output, source);
+  if (typeof original === 'string' && /^[a-f0-9]{64}$/i.test(original) && original.toLowerCase() !== sha &&
+      isEditedOcrOutput(output, original.toLowerCase(), entry?.outputBasis ?? prior?.priorOutputBases?.[source],
+        entry?.sha256, origin?.sha)) return;
   if (!origin) {
-    if (entry?.lastOcrAt || entry?.outputSha256 || entry?.status === 'done') throw new Error('OCR 来源头缺失');
+    if (prior || entry?.lastOcrAt || entry?.outputSha256 || entry?.status === 'done') throw new Error('OCR 来源头缺失');
     return;
   }
   const { path, sha: expected } = origin;
