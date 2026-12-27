@@ -36,6 +36,30 @@ test('跨行通知、传票时间及具体到庭事项保留各自名称', () =>
   }
 });
 
+test('M6-54 提出申请后独立裁定约束各项财产，请求法院裁定仍是未决请求', () => {
+  const court = '合成市云湖区人民法院';
+  const header = court + '\n申请人甲于2028年1月12日向本院';
+  const bank = '冻结被申请人乙银行存款，期限至2028年3月10日';
+  const house = '查封被申请人乙房产，期限至2028年4月19日';
+  for (const sep of ['，', '\n', '，\n', '\r\n  ']) {
+    for (const actor of ['本院', '人民法院', '合成省雪松市中级人民法院']) {
+      const issued = actor + '现裁定如下：\n' + bank + '\n' + house;
+      const title = actor.endsWith('中级人民法院') ? actor : court;
+      for (const filing of ['提出申请', '递交书面申请', '提\n出申\n请', '提出\n申请', '提\n交书面\n申请', '递交\n申请后']) {
+        const text = header + filing + sep + issued;
+        const rows = expiries(text);
+        assert.deepEqual(rows.map(r => [r.eventDate, r.propertySummary, r.preservationCourt]),
+          [['2028-03-10', '银行存款', title], ['2028-04-19', '不动产', title]], text);
+        assert.ok(rows.every(r => text.includes(r.quote) && !r.quote.includes('申请人甲')));
+      }
+      for (const request of ['请求', '提出申请，请求', '提交材料后请求', '申请', '请求：', '提出申请：']) {
+        const text = header + request + sep + actor + '裁定' + bank;
+        assert.deepEqual(expiries(text), [], text);
+      }
+    }
+  }
+});
+
 test('M6-54 主体和申请动作分开，未实施的请求不生成到期日', () => {
   const end = '，期限至2028年4月19日';
   for (const prefix of ['申请人甲申请\n', '申请人民法院', '申请人甲请求', '申请人甲依法申请', '拟', '请']) {

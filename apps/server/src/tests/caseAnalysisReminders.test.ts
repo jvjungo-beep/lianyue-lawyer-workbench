@@ -117,7 +117,10 @@ test('M6-54 法院具名实施的冻结在暂存、确认和未选时保留各�
   for (const [prefix, action, selected] of [
     [request + '，', court + '已', true], [request + '\n', '同时' + court + '已', true],
     ['申请人甲向本院申请保全\n', court + '已', true], [request + '，', '人民法院已', true],
-    [request + '，', court + '已', false]
+    [request + '，', court + '已', false],
+    ['申请人甲于2028年1月12日向本院提出申请，', '本院裁定', true],
+    ['申请人甲向本院提出申请\n', court + '现裁定如下：\n', true],
+    ['申请人甲向本院提出申请\n', court + '现裁定如下：\n', false]
   ] as const) {
     const { profile: { caseId } } = createNewCase({ caseName: '合成法院措施' });
     const text = court + '\n' + prefix + action + bank + '。';
