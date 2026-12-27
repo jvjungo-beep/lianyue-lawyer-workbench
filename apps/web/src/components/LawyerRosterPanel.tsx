@@ -6,6 +6,16 @@ interface LawyerRosterPanelProps {
   onNotify?: (message: string) => void;
 }
 
+type LawyerEdit = Pick<LawyerProfile, 'name' | 'phone' | 'title'>;
+
+export function changedLawyerFields(original: LawyerEdit, edited: LawyerEdit): Partial<LawyerEdit> {
+  const patch: Partial<LawyerEdit> = {};
+  if (edited.name.trim() !== original.name) patch.name = edited.name.trim();
+  if (edited.phone.trim() !== original.phone) patch.phone = edited.phone.trim();
+  if (edited.title !== original.title) patch.title = edited.title;
+  return patch;
+}
+
 /** 委托手续档案：律师名册（姓名/手机号/职务），供一键生成委托手续复用 */
 export const LawyerRosterPanel: React.FC<LawyerRosterPanelProps> = ({ onNotify }) => {
   const [lawyers, setLawyers] = useState<LawyerProfile[]>([]);
@@ -14,7 +24,8 @@ export const LawyerRosterPanel: React.FC<LawyerRosterPanelProps> = ({ onNotify }
   const [newPhone, setNewPhone] = useState('');
   const [newTitle, setNewTitle] = useState<LawyerTitle>('律师');
   const [newIsDefault, setNewIsDefault] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editing, setEditing] = useState<LawyerProfile | null>(null);
+  const editingId = editing?.id;
   const [editName, setEditName] = useState('');
   const [editPhone, setEditPhone] = useState('');
   const [editTitle, setEditTitle] = useState<LawyerTitle>('律师');
@@ -47,13 +58,16 @@ export const LawyerRosterPanel: React.FC<LawyerRosterPanelProps> = ({ onNotify }
     } finally { setBusy(false); }
   };
 
-  const saveEdit = async (id: string) => {
+  const saveEdit = async () => {
+    if (!editing) return;
+    const patch = changedLawyerFields(editing, { name: editName, phone: editPhone, title: editTitle });
+    const changed = Object.keys(patch).length > 0;
     setBusy(true);
     try {
-      await api.updateLawyer(id, { name: editName.trim(), phone: editPhone.trim(), title: editTitle });
-      setEditingId(null);
+      if (changed) await api.updateLawyer(editing.id, patch);
+      setEditing(null);
       await refresh();
-      onNotify?.('已保存');
+      onNotify?.(changed ? '已保存' : '未修改律师资料');
     } catch (err) {
       onNotify?.(`保存失败：${err instanceof Error ? err.message : String(err)}`);
     } finally { setBusy(false); }
@@ -162,12 +176,12 @@ export const LawyerRosterPanel: React.FC<LawyerRosterPanelProps> = ({ onNotify }
                   <td className="px-3 py-2 text-right">
                     {editingId === lawyer.id ? (
                       <span className="space-x-2">
-                        <button type="button" disabled={busy} onClick={() => void saveEdit(lawyer.id)} className="text-[11px] text-[#a61e3c] hover:underline cursor-pointer">保存</button>
-                        <button type="button" onClick={() => setEditingId(null)} className="text-[11px] text-slate-400 hover:underline cursor-pointer">取消</button>
+                        <button type="button" disabled={busy} onClick={() => void saveEdit()} className="text-[11px] text-[#a61e3c] hover:underline cursor-pointer">保存</button>
+                        <button type="button" onClick={() => setEditing(null)} className="text-[11px] text-slate-400 hover:underline cursor-pointer">取消</button>
                       </span>
                     ) : (
                       <span className="space-x-2">
-                        <button type="button" onClick={() => { setConfirmDeleteId(null); setEditingId(lawyer.id); setEditName(lawyer.name); setEditPhone(lawyer.phone); setEditTitle(lawyer.title); }} className="text-[11px] text-slate-500 hover:text-[#a61e3c] cursor-pointer">编辑</button>
+                        <button type="button" onClick={() => { setConfirmDeleteId(null); setEditing(lawyer); setEditName(lawyer.name); setEditPhone(lawyer.phone); setEditTitle(lawyer.title); }} className="text-[11px] text-slate-500 hover:text-[#a61e3c] cursor-pointer">编辑</button>
                         {confirmDeleteId === lawyer.id ? (
                           <>
                             <button type="button" disabled={busy} onClick={() => void removeLawyer(lawyer)} className="text-[11px] font-medium text-rose-700 hover:underline cursor-pointer">确认删除</button>

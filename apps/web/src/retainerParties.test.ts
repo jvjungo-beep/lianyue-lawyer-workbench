@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { changedLawyerFields } from './components/LawyerRosterPanel';
 import { intakeDocumentError, planIntakeProfileSync, retainerSelectionMatches, selectedRetainerLawyers, type IntakeProfile } from './intake';
 import {
   RETAINER_PARTY_LIMIT, buildRetainerParties, composeRetainerPartyFields, createPartyDraft,
@@ -305,6 +306,14 @@ test('向导在更新资料前拦截倒序常法日期，允许同日与正序',
   for (const counselEnd of ['2026-05-01', '2026-05-02']) {
     assert.equal(intakeDocumentError({ ...base, counselEnd }), '');
   }
+});
+
+test('名册保存按进入编辑时的值只提交实际改动，允许明确清空电话', () => {
+  const original = { name: '合成甲', phone: '13000000000', title: '律师' as const };
+  assert.deepEqual(changedLawyerFields(original, { ...original, name: ' 合成甲 ' }), {});
+  assert.deepEqual(changedLawyerFields(original, { ...original, phone: ' 13000000002 ' }), { phone: '13000000002' });
+  assert.deepEqual(changedLawyerFields(original, { ...original, phone: '' }), { phone: '' });
+  assert.deepEqual(changedLawyerFields(original, { ...original, name: '合成乙', title: '实习律师' }), { name: '合成乙', title: '实习律师' });
 });
 
 test('名册复核按选中顺序和出件字段进行，姓名、职务、电话变化或缺人时要求重新选择', () => {
