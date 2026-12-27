@@ -75,6 +75,10 @@ function simulate<T>(run: () => T) {
 
 function simulatedPins(t: TestContext) {
   const held: string[] = [];
+  t.mock.method(windowsProtectedFiles, 'disposeFile', (file: string, verify: () => void) => {
+    verify();
+    fs.unlinkSync(file);
+  });
   t.mock.method(windowsProtectedFiles, 'pin', (dir: string) => {
     held.push(dir);
     return { stableDir: dir, close: () => assert.equal(held.pop(), dir) };
@@ -117,13 +121,18 @@ test('模拟 Windows 仅在关闭写句柄时更新临时件时间，仍须核�
   simulatedPins(t);
   const dir = fs.mkdtempSync(path.join(root, '关闭-'));
   const { fstatSync } = fs;
+  let changed = 0;
   t.mock.method(fs, 'fstatSync', (...args: Parameters<typeof fstatSync>) => {
     const stat = fstatSync(...args);
-    if (typeof stat.ino === 'bigint') Object.assign(stat, { mtimeNs: 0n });
+    if (typeof stat.ino === 'bigint' && stat.isFile() && !changed) {
+      changed++;
+      Object.assign(stat, { mtimeNs: 0n });
+    }
     return stat;
   });
   const file = path.join(dir, '合成.docx');
   simulate(() => atomicPublishImmutableFile(file, '应当保存', () => {}));
+  assert.equal(changed, 1);
   assert.equal(fs.readFileSync(file, 'utf8'), '应当保存');
   assert.deepEqual(fs.readdirSync(dir), ['合成.docx']);
 });
@@ -276,5 +285,38 @@ test('M5-38 真实移入移出与登记版本不同，保留另存的正式稿�
     assert.deepEqual([legacy, summary].map(name => fs.readFileSync(name)), bytes);
     assert.deepEqual(row(), base);
     assert.deepEqual(held, []);
+  }
+});
+
+test('模拟 Windows 清理只标记已锁定和复核的句柄，忙碌、换主及失败保留原件', () => {
+  for (const mode of ['ok', 'busy', 'reparse', 'changed', 'error']) {
+    const calls: string[] = [];
+    const name = '合成隔离件';
+    const api: NonNullable<Parameters<typeof windowsProtectedFiles.disposeFile>[2]> = {
+      open: (...args) => {
+        assert.deepEqual(args, [name, 0x10080, 1, null, 3, 0x00200000, 0]);
+        calls.push('open');
+        return mode === 'busy' ? -1n : 7;
+      },
+      info: (handle, data) => {
+        assert.equal(handle, 7);
+        (data as Buffer).writeUInt32LE(mode === 'reparse' ? 0x400 : 0);
+        return 1;
+      },
+      dispose: (...args) => {
+        assert.deepEqual(args, [7, 4, Buffer.from([1]), 1]);
+        calls.push('dispose');
+        return mode === 'error' ? 0 : 1;
+      },
+      close: handle => { assert.equal(handle, 7); calls.push('close'); return 1; }
+    };
+    const run = () => windowsProtectedFiles.disposeFile(name, () => {
+      calls.push('verify');
+      if (mode === 'changed') throw new Error('已变更');
+    }, api);
+    if (mode === 'ok') run();
+    else assert.throws(run);
+    assert.deepEqual(calls, mode === 'busy' ? ['open'] : mode === 'reparse' ? ['open', 'close'] :
+      mode === 'changed' ? ['open', 'verify', 'close'] : ['open', 'verify', 'dispose', 'close']);
   }
 });

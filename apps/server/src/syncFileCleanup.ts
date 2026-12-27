@@ -1,10 +1,9 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { platform } from 'node:process';
+import { windowsProtectedFiles } from './windowsProtectedFiles.js';
 
-// 对应本机 libc 和内核，不能在运行中切换。与 Windows 目录保护沿用同一生产依赖。
-const host = platform;
+// 与 Windows 目录保护沿用同一生产依赖。
 function loadLibc() {
   const dsh = createRequire(createRequire(import.meta.url).resolve('@deepseek-ai/dsh/package.json'));
   const local = createRequire(dsh.resolve('@deepseek-ai/dsh-fs-local/package.json'));
@@ -19,13 +18,18 @@ let libc: ReturnType<typeof loadLibc> | undefined;
 
 export const syncFileCleanup = {
   /** 只用于固定隔离目录内的直接子项。Mac 上拒绝删除仍有读写者的文件。 */
-  unlinkSync(claimed: string, single: boolean) {
-    if (host !== 'darwin') return fs.unlinkSync(claimed);
+  unlinkSync(claimed: string, single: boolean, sameEntity: () => void, verify: () => void) {
+    if (process.platform === 'win32') return windowsProtectedFiles.disposeFile(claimed, verify);
+    if (process.platform !== 'darwin') {
+      verify();
+      return fs.unlinkSync(claimed);
+    }
     const api = libc ??= loadLibc();
     const parent = fs.openSync(path.dirname(claimed), fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
     try {
       // AT_SYMLINK_NOFOLLOW_ANY | AT_RESOLVE_BENEATH | AT_NODELETEBUSY，另对独占原件要求 AT_UNIQUE。
       const flags = 0x0800 | 0x2000 | 0x4000 | (single ? 0x8000 : 0);
+      sameEntity();
       if (api.unlinkat(parent, path.basename(claimed), flags) !== 0) {
         const errno = api.errno();
         throw new Error(errno === 16 ? '文件仍被打开，请关闭编辑器后核对' : '受保护的文件清理未完成，系统错误 ' + errno);
@@ -43,7 +47,7 @@ export function retireSyncFile(
   matchesBytes: (bytes: Buffer) => boolean, alias?: string
 ) {
   // O_EVTONLY 在 Darwin 上不计入 AT_NODELETEBUSY 的读写者，但可读回移除后的实体。
-  const fd = fs.openSync(claimed, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | (host === 'darwin' ? 0x8000 : 0));
+  const fd = fs.openSync(claimed, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | (process.platform === 'darwin' ? 0x8000 : 0));
   try {
     const read = () => {
       const before = fs.fstatSync(fd, { bigint: true });
@@ -69,7 +73,13 @@ export function retireSyncFile(
       } else if (after.nlink !== 1n) throw new Error('隔离件尚有其他链接');
     };
     check();
-    syncFileCleanup.unlinkSync(claimed, !alias);
+    const sameEntity = () => {
+      const held = fs.fstatSync(fd, { bigint: true });
+      const name = fs.lstatSync(claimed, { bigint: true });
+      if (!name.isFile() || held.dev !== name.dev || held.ino !== name.ino) throw new Error('隔离件已被接手');
+    };
+    syncFileCleanup.unlinkSync(claimed, !alias, sameEntity, check);
+    if (process.platform === 'win32') return; // 已在拒绝共享写入和删除的同一文件句柄上核实并标记。
     const result = read();
     if (!result.stable || identify(result.after) !== version || !matchesBytes(result.bytes)) {
       const copy = fs.openSync(claimed, 'wx', 0o600);
