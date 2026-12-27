@@ -18,6 +18,7 @@ import type {
 import { INBOX_FOLDER_PATH } from '@litigation/shared';
 import { ensureStorageRoot, runtimeConfig } from './config.js';
 import { attorneyFromProfileJson, readConfirmedAttorney } from './caseAttorney.js';
+import { directoryIdentity, readPortableCaseMetadata } from './casePortableMetadata.js';
 import { normalizeWorkStatus, resolveStoredCaseProfile } from './caseSummary.js';
 import { createConsistentSqliteBackup, runDbMigrations } from './dbMigrations.js';
 import { ensureCollabLocalSchema } from './modules/teamCollab/localStore.js';
@@ -586,30 +587,52 @@ function profileFromRow(r: Record<string, unknown>): CaseProfile {
 
 const PARTY_POSITIONS: readonly PartyPosition[] = ['plaintiff', 'defendant', 'third_party', 'appellant', 'appellee'];
 
+// 换主后仍沿登记路径读取会把乙案磁盘内容展示为甲案，甚至成为后续写入的基线。
+// 保留 SQLite 镜像供只读展示，不刷新登记，也不把本机 ID 当成跨机可移植 ID。
+function profileAtRegisteredRoot(row: Record<string, unknown>, listing = false): CaseProfile {
+  const base = profileFromRow(row);
+  const root = String(row.root_path);
+  const matches = () => {
+    if (!row.directory_id) return true;
+    try { return directoryIdentity(root) === row.directory_id; } catch { return false; }
+  };
+  if (!matches()) return base;
+  const disk = readPortableCaseMetadata(root);
+  if (row.portable_id && disk?.profile.caseId && row.portable_id !== disk.profile.caseId) return base;
+  const profile = resolveStoredCaseProfile(base, root, disk);
+  if (!profile.attorney?.trim()) {
+    profile.attorney = listing ? attorneyFromProfileJson(row.profile_json, root) : readConfirmedAttorney(root);
+  }
+  return matches() ? profile : base;
+}
+
+const caseSources = `FROM cases c
+  LEFT JOIN case_directory_registration dreg ON dreg.case_id = c.id
+  LEFT JOIN case_identity_bindings ids ON ids.local_case_id = c.id`;
+
 export function listCases(): CaseSummary[] {
   const db = getDb();
   const rows = db
     .prepare(
-      `SELECT c.*,
+      `SELECT c.*, dreg.directory_id, ids.portable_id,
         (SELECT COUNT(*) FROM documents d WHERE d.case_id = c.id) AS file_count,
         (SELECT COUNT(*) FROM documents d WHERE d.case_id = c.id AND (d.folder_path = ? OR d.needs_review = 1)) AS inbox_count
-       FROM cases c
+       ${caseSources}
        ORDER BY c.updated_at DESC`
     )
     .all(INBOX_FOLDER_PATH) as Array<Record<string, unknown>>;
 
   return rows.map((r) => {
-    const base = profileFromRow(r);
-    const profile = resolveStoredCaseProfile(base, String(r.root_path));
+    const profile = profileAtRegisteredRoot(r, true);
     return {
-      id: base.caseId,
+      id: profile.caseId,
       name: profile.caseName || String(r.name || ''),
       caseNumber: profile.caseNumber || '',
       court: profile.court || '',
       stage: profile.stage || '一审',
       ourPosition: profile.ourPosition,
       businessCategory: profile.businessCategory || parseBusinessCategory(r.business_category, r.profile_json),
-      attorney: profile.attorney?.trim() || attorneyFromProfileJson(r.profile_json, String(r.root_path)),
+      attorney: profile.attorney?.trim() || '',
       workStatus: profile.workStatus || normalizeWorkStatus(profile),
       excluded: Boolean(profile.excluded),
       templateKey: profile.templateKey,
@@ -624,16 +647,10 @@ export function listCases(): CaseSummary[] {
 
 export function getCaseRow(caseId: string): { rootPath: string; profile: CaseProfile } | null {
   const db = getDb();
-  const row = db.prepare('SELECT * FROM cases WHERE id = ?').get(caseId) as Record<string, unknown> | undefined;
+  const row = db.prepare(`SELECT c.*, dreg.directory_id, ids.portable_id ${caseSources} WHERE c.id = ?`)
+    .get(caseId) as Record<string, unknown> | undefined;
   if (!row) return null;
-  const rootPath = String(row.root_path);
-  const base = profileFromRow(row);
-  const profile = resolveStoredCaseProfile(base, rootPath);
-  if (!profile.attorney?.trim()) profile.attorney = readConfirmedAttorney(rootPath);
-  return {
-    rootPath,
-    profile
-  };
+  return { rootPath: String(row.root_path), profile: profileAtRegisteredRoot(row) };
 }
 
 function serializeProfileJson(db: DatabaseSync, profile: CaseProfile, isNew: boolean): string {

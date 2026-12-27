@@ -5,7 +5,7 @@ import type { CaseProfile } from '@litigation/shared';
 import { getPortableId } from './caseIdentity.js';
 import { caseIdentityMarkerPath, readCaseIdentityMarker } from './caseIdentityMarker.js';
 import {
-  isPortableCaseId, legacyProfilePath, mergePortableProfile, notACaseMarkerPath,
+  directoryIdentity, isPortableCaseId, legacyProfilePath, mergePortableProfile, notACaseMarkerPath,
   portableMetadataPath, readCaseMetadataFile
 } from './casePortableMetadata.js';
 import { getCaseRow, getDb } from './db.js';
@@ -30,12 +30,7 @@ function digest(...values: unknown[]): string {
   return createHash('sha256').update(JSON.stringify(values)).digest('hex');
 }
 
-// 目录改名或增加文件不改变身份。绝对路径不作为归属依据，也不写入同步文件。
-export function directoryIdentity(dir: string): string {
-  const stat = fs.statSync(dir, { bigint: true });
-  if (!stat.isDirectory()) conflict('保存位置不是目录');
-  return digest(String(stat.dev), String(stat.ino), String(stat.birthtimeNs));
-}
+export { directoryIdentity };
 
 function entry(file: string) {
   return fs.lstatSync(file, { throwIfNoEntry: false });

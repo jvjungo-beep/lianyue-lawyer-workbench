@@ -54,8 +54,9 @@ export function hasExplicitClosedCaseMarker(casePath: string): boolean {
   });
 }
 
-export function resolveStoredCaseProfile(profile: CaseProfile, rootPath: string): CaseProfile {
-  const disk = readPortableCaseMetadata(rootPath);
+export function resolveStoredCaseProfile(
+  profile: CaseProfile, rootPath: string, disk = readPortableCaseMetadata(rootPath)
+): CaseProfile {
   const merged = mergePortableProfile(profile, disk?.profile);
   // 旧案卷可能只有 _并非案件项目.md，没有元数据 JSON。
   if (!disk && hasNotACaseMarker(rootPath)) merged.excluded = true;

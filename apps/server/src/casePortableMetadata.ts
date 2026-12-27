@@ -35,6 +35,14 @@ export interface ReadPortableMetadataResult {
 
 export type PortableMetadataFileState = 'missing' | 'ok' | 'invalid';
 
+// 目录改名或增加文件不改变身份。绝对路径不作为归属依据，也不写入同步文件。
+export function directoryIdentity(dir: string): string {
+  const stat = fs.statSync(dir, { bigint: true });
+  if (!stat.isDirectory()) throw new Error('保存位置不是目录');
+  const key = [String(stat.dev), String(stat.ino), String(stat.birthtimeNs)];
+  return crypto.createHash('sha256').update(JSON.stringify(key)).digest('hex');
+}
+
 export function portableMetadataPath(rootPath: string): string {
   return path.join(rootPath, PORTABLE_METADATA_FILE);
 }

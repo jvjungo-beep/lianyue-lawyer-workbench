@@ -14,7 +14,7 @@ const { verifyCaseDirectory } = await import('../caseDirectoryGuard.js');
 const { legacyProfilePath, portableMetadataPath } = await import('../casePortableMetadata.js');
 const { registerCasesAndDashboardRoutes } = await import('../routes/casesAndDashboard.js');
 const { readProfileFieldManualEdits } = await import('../profileManualEdits.js');
-const { getDb, closeDb, listDocuments } = await import('../db.js');
+const { getDb, closeDb, getCaseRow, listCases, listDocuments } = await import('../db.js');
 const app = Fastify();
 registerCasesAndDashboardRoutes(app);
 
@@ -124,6 +124,7 @@ test('预检后自选目录被替换、案件被换主或条件残缺，档案�
   const targetDir = fs.mkdtempSync(path.join(temp, '自选-'));
   const expectedTarget = verifyCaseDirectory(a.id, { targetDir }).targetToken;
   const body = { court: '过期写入', expectedDirectory, expectedProfile: { court: a.profile.court }, targetDir, expectedTarget };
+  assert.equal((await b.patch({ court: '合成乙院', attorney: '乙律师' })).statusCode, 200);
   const before = a.state(), other = b.state();
   for (const invalid of [{ expectedProfile: null }, { expectedProfile: { stage: '一审' } },
     { expectedDirectory: '' }, { expectedTarget: undefined }, { targetDir: undefined }]) {
@@ -141,6 +142,10 @@ test('预检后自选目录被替换、案件被换主或条件残缺，档案�
   const after = a.state();
   assert.deepEqual(after.files, other.files);
   assert.deepEqual(after.db, before.db);
+  for (const view of [getCaseRow(a.id)?.profile, listCases().find(row => row.id === a.id)]) {
+    assert.equal(view?.court, a.profile.court);
+    assert.equal(view?.attorney, a.profile.attorney);
+  }
   assert.deepEqual(after.manual, before.manual);
   assert.deepEqual(after.docs, before.docs);
 });
