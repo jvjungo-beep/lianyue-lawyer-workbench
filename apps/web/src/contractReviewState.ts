@@ -32,6 +32,11 @@ export function prependReview(reviews: ContractReviewRecord[], review: ContractR
   return [review, ...reviews.filter(item => item.id !== review.id)];
 }
 
+export function reviewAfterConversion(review: ContractReviewRecord, result: ContractReviewConversionResponse): ContractReviewRecord {
+  if (review.tempProjectId !== result.tempProject.id) return review;
+  return { ...review, tempProjectStatus: result.tempProject.status, caseId: result.caseId };
+}
+
 export function expectedTransfer(projectId: string, reviews: ContractReviewRecord[]) {
   const kinds: ArtifactKind[] = ['original'];
   for (const review of reviews) {

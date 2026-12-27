@@ -24,7 +24,7 @@ import type {
 import { api } from '../api';
 import { ApiError } from '../api/client';
 import { contractReviewFileError } from '../contractReviewEntry';
-import { createReviewRequests, expectedTransfer, hasRevisionHistory, missingReviewFiles, prependReview, transferSummary } from '../contractReviewState';
+import { createReviewRequests, expectedTransfer, hasRevisionHistory, missingReviewFiles, prependReview, reviewAfterConversion, transferSummary } from '../contractReviewState';
 import type { ContractReviewReportPartMeta, ContractReviewReportPartView } from '../api/contractReview';
 import { InternalReportView } from './InternalReportView';
 import { reviewActionLabel } from './ContractReviewEdit';
@@ -895,7 +895,9 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
           reviews={reviews}
           cases={cases}
           onClose={() => setConvertTarget(null)}
-          onConverted={async () => {
+          onConverted={async (result) => {
+            setReviews(current => current.map(review => reviewAfterConversion(review, result)));
+            setSelected(current => current && reviewAfterConversion(current, result));
             await loadReviews();
             await Promise.resolve(onCasesChanged?.()).catch(() => {});
           }}

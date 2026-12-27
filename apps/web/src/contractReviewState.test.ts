@@ -1,7 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { ContractReviewRecord } from '@litigation/shared';
-import { createReviewRequests, expectedTransfer, hasRevisionHistory, missingReviewFiles, prependReview, transferSummary } from './contractReviewState';
+import type { ContractReviewConversionResponse, ContractReviewRecord } from '@litigation/shared';
+import { createReviewRequests, expectedTransfer, hasRevisionHistory, missingReviewFiles, prependReview, reviewAfterConversion, transferSummary } from './contractReviewState';
+
+test('按转正响应同步已载的同项目记录，保留其他项目的选择', () => {
+  const original = { id: 'first', tempProjectId: 'P', tempProjectStatus: 'active', caseId: null } as ContractReviewRecord;
+  const supplement = { ...original, id: 'second' };
+  const other = { ...original, id: 'other', tempProjectId: 'Q' };
+  const result = { tempProject: { id: 'P', status: 'converted' }, caseId: 'case-P' } as ContractReviewConversionResponse;
+  const updated = [original, other, supplement].map(review => reviewAfterConversion(review, result));
+  assert.deepEqual(updated, [
+    { ...original, tempProjectStatus: 'converted', caseId: 'case-P' },
+    other,
+    { ...supplement, tempProjectStatus: 'converted', caseId: 'case-P' }
+  ]);
+  assert.equal(reviewAfterConversion(other, result), other);
+  assert.equal(original.caseId, null);
+});
 
 test('补审确认后立即计入预计交付，重试同一记录不重复计数', () => {
   const original = {
