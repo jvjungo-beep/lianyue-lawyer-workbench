@@ -471,6 +471,47 @@ test('所函只在案号缺省时回退档案，错误类型不替换，显式�
   }
 });
 
+test('两版按整栏核对案号，显式混入说明须更正，模糊档案留空提示且不污染留痕', async () => {
+  const valid = '（2026）粤0305民初1234号';
+  const invalid = [
+    '本案无案号，另案案号为' + valid, '原审案号' + valid + '，本案待填', valid + '______',
+    '（2026）粤0305待填1234号', '（2026）粤0305待 核 实1234号', valid + '附注', valid + valid
+  ];
+  for (const contentVersion of ['legacy', '342']) {
+    const ctx = fixture(valid);
+    for (const caseNo of invalid) {
+      const payload = { ...letter, contentVersion, caseNo };
+      assert.equal((await ctx.validate(payload)).json().issues[0]?.field, 'caseNo');
+      const result = await ctx.generate(payload);
+      assert.equal(result.statusCode, 400, result.body);
+      assert.equal(result.json().fieldPaths[0].field, 'caseNo');
+      assert.equal(resolveCaseNo(undefined, caseNo), '');
+    }
+    ctx.untouched();
+    for (const stored of [invalid[0], invalid[3], '']) {
+      const view = fixture(stored);
+      const result = await view.generate({ ...letter, contentVersion });
+      assert.equal(result.statusCode, 200, result.body);
+      const { files, pendingItems } = result.json();
+      assert.equal(pendingItems.some((item: string) => item.includes('案号')), !!stored);
+      assert.equal(view.records()[0].inputsSnapshot.caseNo, null);
+      const doc = await mammoth.extractRawText({ path: path.join(view.rootPath, files[0].relPath) });
+      assert.doesNotMatch(doc.value, /粤0305|待填|另案/);
+      assert.match(doc.value, /______/);
+    }
+    for (const caseNo of ['【２０２６】最高法民申００７号', '2026粤0305执恢23', '〔2026〕 粤 03 刑初 012 号']) {
+      const payload = { ...letter, contentVersion, caseNo };
+      assert.equal((await ctx.validate(payload)).json().ok, true, caseNo);
+      const result = await ctx.generate(payload);
+      assert.equal(result.statusCode, 200, result.body);
+      const { files, recordId } = result.json();
+      const doc = await mammoth.extractRawText({ path: path.join(ctx.rootPath, files[0].relPath) });
+      assert.ok(doc.value.includes(caseNo), caseNo);
+      assert.equal(ctx.records().find((row) => row.id === recordId)?.inputsSnapshot.caseNo, caseNo);
+    }
+  }
+});
+
 test('案号和刑事事实在预检、两版直接出件使用同一门槛，正确本人或非本人均放行', async () => {
   const ctx = fixture();
   const validNo = '（2026）粤0305民初1234号';

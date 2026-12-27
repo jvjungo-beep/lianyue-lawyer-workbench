@@ -251,7 +251,15 @@ test('案号占位或明显不是案号时不显式提交，保持服务端旧�
   assert.equal(usableCaseNo('（2026）粤0305民初1234号'), '（2026）粤0305民初1234号');
   assert.equal(usableCaseNo('  （2026）粤03刑初1号 '), '（2026）粤03刑初1号');
   assert.equal(usableCaseNo('（２０２６）粤０３０５民初００１７号'), '（２０２６）粤０３０５民初００１７号');
-  for (const value of ['', '   ', '待核实', '无', '______', '一审', '临时编号123', '民初'.repeat(50)]) {
+  for (const value of ['【２０２６】最高法民申００７号', '2026粤0305执恢23', '〔2026〕 粤 03 刑初 012 号']) {
+    assert.equal(usableCaseNo(value), value);
+  }
+  const valid = '（2026）粤0305民初1234号';
+  for (const value of [
+    '', '   ', '待核实', '无', '______', '一审', '临时编号123', '民初'.repeat(50),
+    '本案无案号，另案案号为' + valid, '原审案号' + valid + '，本案待填', valid + '______',
+    '（2026）粤0305待填1234号', '（2026）粤0305待 核 实1234号', valid + '附注', valid + valid
+  ]) {
     assert.equal(usableCaseNo(value), '', value);
   }
   assert.equal(composeRetainerPartyFields({

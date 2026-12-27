@@ -229,8 +229,18 @@ export function resolveCaseNo(explicit: unknown, profileCaseNumber: unknown): st
   const provided = optionalText(explicit);
   if (provided) return provided;
   const fallback = optionalText(profileCaseNumber);
-  if (fallback.includes('______') || retainerCaseNoIssue(fallback)) return '';
+  if (retainerCaseNoIssue(fallback)) return '';
   return fallback;
+}
+
+/** 立案前允许没有案号。已有值无法判断时，只在本批确实有案号栏时提示核对。 */
+export function retainerPendingItems(items: string[] = [], files: RetainerGeneratedFile[], caseNo: string, stored: unknown): string[] {
+  if (caseNo || !optionalText(stored) || !files.some(({ kind }) => [
+    'civil_contract', 'civil_contract_org', 'civil_authorization', 'civil_authorization_org',
+    'criminal_contract', 'criminal_authorization', 'law_firm_letter'
+  ].includes(kind))) return items;
+  const warning = '档案案号无法确认为本案完整案号，文书案号已留空，请核对案件资料';
+  return [...items.filter((item) => !item.includes('补充案件真实案号')), warning];
 }
 
 function assertRiskFeeDescMatches(feeDesc: string, fee: ResolvedRetainerFee): void {
@@ -682,7 +692,7 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
       success: true,
       batchDirRelPath: targetInsideCase ? targetRelDir : targetDirAbs,
       files,
-      pendingItems: result.pending_items || [],
+      pendingItems: retainerPendingItems(result.pending_items, files, caseNo, row.profile.caseNumber),
       errors: [],
       templateRegistryVersion: getRetainerTemplateRegistryVersion(),
       templateSnapshot,

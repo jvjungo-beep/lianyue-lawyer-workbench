@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import type { RetainerFieldIssue, RetainerGenerateRequest, RetainerGenerateResult, RetainerPartyFact, RetainerTemplateGenerationRecord, RetainerTemplateSnapshot } from '@litigation/shared';
 import { getCaseRow } from './db.js';
 import { collectRetainerFactIssues, collectRetainerSelectionIssues, hasRetainerFeeInput, resolveRetainerFixedFees, resolveRetainerPartyNames, resolveRetainerRiskFee } from './retainerValidation.js';
-import { normalizeRetainerParties, registerGeneratedDocs, resolveCaseNo, resolveRetainerTarget, resolveRetainerLawyers, type RetainerGenerationRequest, RetainerInputError, sanitizedPythonEnv, type GenerateJsonResult } from './retainerService.js';
+import { normalizeRetainerParties, registerGeneratedDocs, resolveCaseNo, resolveRetainerTarget, resolveRetainerLawyers, retainerPendingItems, type RetainerGenerationRequest, RetainerInputError, sanitizedPythonEnv, type GenerateJsonResult } from './retainerService.js';
 import { writeTemplateGenerationRecord } from './templateRegistry.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -329,7 +329,7 @@ export async function generateRetainer342Documents(request: RetainerGenerationRe
       success: true,
       batchDirRelPath: target.targetInsideCase ? target.targetRelDir : target.targetDirAbs,
       files,
-      pendingItems: result.pending_items || [],
+      pendingItems: retainerPendingItems(result.pending_items, files, caseNo, row.profile.caseNumber),
       errors: [],
       templateRegistryVersion: REGISTRY_VERSION,
       templateSnapshot,

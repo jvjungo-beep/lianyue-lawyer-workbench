@@ -140,7 +140,11 @@ export function retainerCaseNoIssue(input: unknown): RetainerFieldIssue | undefi
   if (caseNo.length > 80 || /[\r\n\0]/.test(caseNo)) return issue('caseNo', '案号', '案件案号包含无效内容或超长');
   if (!/[0-9]/.test(normalizeCaseNumber(caseNo))) return issue('caseNo', '案号', '案件案号必须包含数字，如（2026）粤0305民初1234号；不得编造');
   const parsed = parseCaseNumber(caseNo);
-  if (!parsed.year || !parsed.courtCode || !parsed.caseType || !parsed.serial) {
+  // 共享解析器可在长文中取号。M5 只接收整栏，保留其年份括号、缺尾“号”和代字兼容性。
+  const whole = parsed.raw.replace(/^\(?(\d{4})\)?/, '$1').replace(/号$/, '');
+  if (!parsed.year || !parsed.courtCode || !parsed.caseType || !parsed.serial ||
+      whole !== parsed.year + parsed.courtCode + parsed.caseType + parsed.serial ||
+      /待填|待补|待核|待确认|待定|未填|另案|本案|原审|案号/.test(whole)) {
     return issue('caseNo', '案号', '案件案号格式无法识别，请按“（年份）法院代字＋案件类型＋流水号”填写，如（2026）粤0305民初1234号；不得编造');
   }
 }
