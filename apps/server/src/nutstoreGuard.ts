@@ -239,7 +239,7 @@ export function syncFileIdentity(stat: fs.BigIntStats) {
 export function discardVerifiedSyncFile(
   file: string, version: string, expected: Buffer | string, retainedLink?: string
 ): void {
-  syncFileCleanup.prepare();
+  syncFileCleanup.prepare(path.dirname(file));
   const matches = (candidate: string) => {
     const stat = fs.lstatSync(candidate, { bigint: true, throwIfNoEntry: false });
     return stat?.isFile() && stat.ino && syncFileIdentity(stat) === version;
@@ -247,24 +247,29 @@ export function discardVerifiedSyncFile(
   try {
     if (!matches(file)) throw new Error('文件已变更');
     if (retainedLink && (retainedLink === file || !matches(retainedLink))) throw new Error('保留链接已变化');
-    const dir = fs.mkdtempSync(path.join(path.dirname(file), '.cleanup-'));
-    const created = fs.lstatSync(dir, { bigint: true });
+    const id = randomUUID();
+    const { dir, created } = syncFileCleanup.isolate(path.dirname(file), id);
     const check = () => {
       const stat = fs.lstatSync(dir, { bigint: true });
       if (!stat.isDirectory() || stat.dev !== created.dev || stat.ino !== created.ino) throw new Error('隔离目录已变更');
     };
     try {
       withVerifiedSyncDirectory(dir, check, stable => {
-        const claimed = path.join(stable, randomUUID() + '.tmp');
+        const claimed = path.join(stable, id + '.tmp');
+        let preserved = claimed;
+        const recoveryPath = () => {
+          if (process.platform === 'darwin') preserved = path.join(path.dirname(file), '.cleanup-' + randomUUID() + '.tmp');
+          return preserved;
+        };
         fs.renameSync(file, claimed);
         try {
           if (!matches(claimed)) throw new Error('移入的文件已换主');
           const same = (bytes: Buffer) => Buffer.isBuffer(expected) ? bytes.equals(expected)
             : createHash('sha256').update(bytes).digest('hex') === expected;
-          retireSyncFile(claimed, version, syncFileIdentity, same, retainedLink);
+          retireSyncFile(claimed, version, syncFileIdentity, same, recoveryPath, retainedLink);
         } catch (error) {
           // 只能以排他链接补回原名。有人接手时不覆盖，保留隔离件供人工核对。
-          try { fs.linkSync(claimed, file); } catch { /* 同目录隐藏隔离件保留 */ }
+          try { fs.linkSync(preserved, file); } catch { /* 同目录隐藏隔离件保留 */ }
           throw error;
         }
       });
@@ -304,8 +309,8 @@ export function atomicPublishImmutableFile(targetPath: string, data: Buffer | st
   }
 
   if (recheckDirectory) {
-    syncFileCleanup.prepare();
     return withVerifiedSyncDirectory(dir, recheckDirectory, (stableDir) => {
+      syncFileCleanup.prepare(stableDir);
       return publishInDirectory(stableDir, path.join(stableDir, path.basename(resolved)), data, recheckDirectory);
     });
   }

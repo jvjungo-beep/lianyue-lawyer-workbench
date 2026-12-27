@@ -411,3 +411,107 @@ test('N5 隔离名单链接接手件在实际清理入口保留，显式保留�
     }
   }
 });
+
+test('N5 本机最后一次实体核对后，系统拒绝另一进程换入单链接稿，保留其原位', {
+  skip: process.platform !== 'darwin'
+}, async t => {
+  const { spawnSync } = await import('node:child_process');
+  const original = syncFileCleanup.unlinkSync;
+  for (const alias of [false, true]) {
+    const dir = fs.mkdtempSync(path.join(tmpDir, '临界清理-'));
+    const file = path.join(dir, '本批');
+    const incoming = path.join(dir, '独立稿');
+    const data = Buffer.from('本批内容');
+    fs.writeFileSync(file, data);
+    if (alias) fs.linkSync(file, file + '.备份');
+    const version = syncFileIdentity(fs.statSync(file, { bigint: true }));
+    fs.writeFileSync(incoming, '另存稿');
+    const before = fs.statSync(incoming, { bigint: true });
+    let result = '';
+    const hook = t.mock.method(syncFileCleanup, 'unlinkSync', (...args: Parameters<typeof original>) => {
+      const [claimed, single, same, verify] = args;
+      assert.equal(single, !alias);
+      original(claimed, single, () => {
+        same();
+        const child = spawnSync(process.execPath, ['-e', `
+          try { require('node:fs').renameSync(process.argv[1], process.argv[2]); console.log('replaced'); }
+          catch (error) { console.log(error.code); }
+        `, incoming, claimed], { encoding: 'utf8' });
+        assert.equal(child.status, 0);
+        result = child.stdout.trim();
+      }, verify);
+    });
+    try {
+      withVerifiedSyncDirectory(dir, () => {}, stable => {
+        const entry = path.join(stable, '本批');
+        discardVerifiedSyncFile(entry, version, data, alias ? entry + '.备份' : undefined);
+      });
+      assert.equal(hook.mock.callCount(), 1);
+      assert.equal(result, 'EACCES');
+      assert.equal(fs.statSync(incoming, { bigint: true }).ino, before.ino);
+      assert.equal(fs.readFileSync(incoming, 'utf8'), '另存稿');
+      assert.deepEqual(fs.readdirSync(dir).sort(), alias ? ['本批.备份', '独立稿'] : ['独立稿']);
+      if (alias) assert.equal(syncFileIdentity(fs.statSync(file + '.备份', { bigint: true })), version);
+    } finally {
+      hook.mock.restore();
+    }
+  }
+});
+
+test('N5 卷宣称支持但隔离规则未生效时，先拒绝受保护发布，保留普通调用与重试', {
+  skip: process.platform !== 'darwin'
+}, t => {
+  const dir = fs.mkdtempSync(path.join(tmpDir, '预检-'));
+  const target = path.join(dir, '正式件');
+  const original = fs.accessSync;
+  const probe = t.mock.method(fs, 'accessSync', (file: fs.PathLike, mode?: number) => {
+    if (mode === fs.constants.W_OK && String(file).startsWith('/.vol/')) return;
+    original(file, mode);
+  });
+  try {
+    atomicPublishImmutableFile(path.join(dir, '普通'), '普通');
+    assert.equal(probe.mock.callCount(), 0);
+    assert.throws(() => atomicPublishImmutableFile(target, '本批', () => {}), {
+      code: 'SYNC_CLEANUP_UNAVAILABLE', statusCode: 503, message: /访问控制.*重试/
+    });
+    assert.equal(probe.mock.callCount(), 1);
+    assert.deepEqual(fs.readdirSync(dir), ['普通']);
+  } finally {
+    probe.mock.restore();
+  }
+  assert.equal(atomicPublishImmutableFile(target, '本批', () => {}).nlink, 1n);
+  assert.equal(fs.readFileSync(target, 'utf8'), '本批');
+});
+
+test('N5 隔离目录在首次打开前被接手，不改变已有目录的权限或内容', {
+  skip: process.platform !== 'darwin'
+}, t => {
+  const dir = fs.mkdtempSync(path.join(tmpDir, '首开-'));
+  const other = fs.mkdtempSync(path.join(tmpDir, '原有目录-'));
+  fs.writeFileSync(path.join(other, '原件'), '原稿');
+  const prior = fs.statSync(other, { bigint: true });
+  let moved = '';
+  const open = fs.openSync;
+  const hook = t.mock.method(fs, 'openSync', (...args: Parameters<typeof open>) => {
+    const file = String(args[0]);
+    if (!moved && path.basename(file).startsWith('.cleanup-')) {
+      moved = path.join(dir, path.basename(file));
+      fs.renameSync(file, path.join(dir, '原隔离目录'));
+      fs.renameSync(other, file);
+    }
+    return open(...args);
+  });
+  try {
+    assert.throws(() => atomicPublishImmutableFile(path.join(dir, '正式'), '本批', () => {}), {
+      code: 'SYNC_CLEANUP_UNAVAILABLE', statusCode: 503
+    });
+    assert.ok(moved);
+    assert.equal(fs.statSync(moved, { bigint: true }).ino, prior.ino);
+    fs.accessSync(moved, fs.constants.W_OK);
+    assert.deepEqual(fs.readdirSync(moved), ['原件']);
+    assert.equal(fs.readFileSync(path.join(moved, '原件'), 'utf8'), '原稿');
+    assert.equal(fs.existsSync(path.join(dir, '正式')), false);
+  } finally {
+    hook.mock.restore();
+  }
+});

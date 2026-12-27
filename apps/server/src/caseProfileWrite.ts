@@ -154,9 +154,10 @@ export function persistCheckedProfile(
         current.fileVersions.summary !== versions.summary) changed();
   };
   withVerifiedSyncDirectory(initial.rootReal, check, root => {
-    syncFileCleanup.prepare();
+    syncFileCleanup.prepare(root);
     const legacy = legacyProfilePath(root);
     const publish = (legacyDir?: string) => {
+      if (legacyDir) syncFileCleanup.prepare(legacyDir);
       const undo: Array<() => void> = [];
       const cleanup: Array<() => void> = [];
       const backups: Array<() => boolean> = [];
