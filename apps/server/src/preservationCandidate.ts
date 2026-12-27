@@ -51,9 +51,7 @@ function joinPreservationLines(text: string): string {
       !PRINTED_DATE.test(previous.slice(previous.lastIndexOf(action))) && !PRESERVATION_RELEASED_RE.test(previous);
     const continuesRequest = /(?:补交|补正|补充提交|补缴|提交|递交)(?:以下|下列|上述)?(?:财产)?(?:保全(?:申请)?)?$/.test(previous)
       && /^\s*(?:(?:财产)?保全)?(?:申请书|申请材料|材料)/.test(line);
-    const requestAction = /(?:申请|请求|要求|提请|拟请)\s*$/.test(previous) &&
-      /^\s*(?:对|查封|冻结|扣押|保全)/.test(line);
-    if (continuesMeasure || continuesRequest || requestAction) {
+    if (continuesMeasure || continuesRequest) {
       lines[lines.length - 1] += ' ' + line.trimStart();
     } else {
       lines.push(line);
@@ -86,8 +84,11 @@ function originalQuote(page: string, quote: string): string {
 }
 
 function courtFromText(text: string): string {
-  const m = text.match(/^\s*([一-龥]{2,30}人民法院)/m);
-  return m ? m[1] : '';
+  // “申请人甲请求人民法院”是请求的受词，不能成为同页真实措施的法院名。
+  for (const m of text.matchAll(/^[ \t]*([一-龥]{2,30}人民法院)/gm)) {
+    if (!requestsMeasure(m[1]) && !/申请人|请人民法院/.test(m[1])) return m[1];
+  }
+  return '';
 }
 
 export function extractPreservationExpiries(pages: DocumentPage[]): PreservationExpiryDraft[] {
@@ -153,9 +154,11 @@ export function extractPreservationExpiries(pages: DocumentPage[]): Preservation
       }
     };
 
-    // 只接回明示的日期、期限内的换行，保留相邻财产行的边界。
+    // 先接回断在请求动词和受词内部的换行，避免将“申请人民法院”截读成“申请人”。
     const unwrap = (value: string) => value.replace(/\s*\n\s*/g, ' ');
-    const unwrapped = text.replace(TABLE_ROW_RE, unwrap).replace(EXPLICIT_RANGE_RE, unwrap).replace(PROSE_RE, unwrap);
+    const unwrapped = text
+      .replace(/(?:申\s*请|请\s*求|要\s*求|提\s*请|拟\s*请)(?:\s*(?:(?:人\s*民\s*)?法\s*院|本\s*院))?/g, unwrap)
+      .replace(TABLE_ROW_RE, unwrap).replace(EXPLICIT_RANGE_RE, unwrap).replace(PROSE_RE, unwrap);
     for (const sentence of unwrapped.split(/[。；;]/)) {
       extractSegments(splitPreservationClauses(joinPreservationLines(sentence)));
     }
@@ -191,28 +194,35 @@ function beginsMeasure(value: string) {
  */
 function splitPreservationClauses(text: string): string[] {
   const result: string[] = [];
-  for (const sentence of text.split(/\n/)) {
-    const tokens = sentence.split(/([，,]|(?<=[日止）)\d])(?=(?:并|同时|另)(?:对|查封|冻结|扣押|保全)(?!期限|期间)))/);
-    let current = tokens[0] || '';
-    for (let index = 1; index < tokens.length; index += 2) {
-      const separator = tokens[index];
-      const next = tokens[index + 1] || '';
-      // 只在后段出现新的保全动作时拆逗号；排除「查封期限/期间/到期/止」这类同一动作的补充说明。
-      const newObject = PRINTED_DATE.test(current) && /至/.test(current) &&
-        /(?:查封|冻结|扣押|保全)/.test(next) && Boolean(classifyProperty(next));
-      // “请求冻结并查封”共用申请动作，直至法院另行作出措施。补交材料只约束本项。
-      const awaiting = !PROCEDURAL_DEADLINE_RE.test(current) && requestsMeasure(current);
+  const tokens = text.split(/(\n+|[，,]|(?<=[日止）)\d])(?=(?:并|同时|另)(?:对|查封|冻结|扣押|保全)(?!期限|期间)))/);
+  let current = tokens[0] || '';
+  for (let index = 1; index < tokens.length; index += 2) {
+    const separator = tokens[index];
+    const next = tokens[index + 1] || '';
+    const hasDate = PRINTED_DATE.test(current);
+    const awaiting = !PROCEDURAL_DEADLINE_RE.test(current) && requestsMeasure(current);
+    let separate: boolean;
+    if (separator.includes('\n')) {
+      // 冒号后的措施、分项清单仍可共用前面的请求，明确的法院动作另起。
+      const issued = /^(?:另行|同时|并|另)?(?:本院|(?:人民)?法院)(?:已|现|依法|决定|裁定)/.test(next.trim());
+      const parallel = /^(?:并|另|同时|[一二三四五六七八九十\d]+[、.])/.test(next.trim());
+      separate = !awaiting || issued || (hasDate && !parallel);
+    } else {
+      // 只在后段出现新的动作时拆逗号，排除「查封期限/期间/到期/止」等同一动作的说明。
+      const action = /查封|冻结|扣押|保全/.test(next);
+      const newObject = hasDate && /至/.test(current) && action && Boolean(classifyProperty(next));
       const courtAction = /^(?:另行|同时|并|另)?(?:本院|法院|裁定|决定|已)/.test(next.trim());
-      const newRequest = requestsMeasure(next) && /查封|冻结|扣押|保全/.test(next);
-      const followingSubmission = PRINTED_DATE.test(current) && PROCEDURAL_DEADLINE_RE.test(next);
-      if (newRequest || followingSubmission || ((newObject || beginsMeasure(next)) && (!awaiting || courtAction))) {
-        if (current.trim()) result.push(current.trim());
-        current = next;
-      } else {
-        current += separator + next;
-      }
+      const newRequest = requestsMeasure(next) && (action || hasDate);
+      const followingSubmission = hasDate && PROCEDURAL_DEADLINE_RE.test(next);
+      separate = newRequest || followingSubmission || ((newObject || beginsMeasure(next)) && (!awaiting || courtAction));
     }
-    if (current.trim()) result.push(current.trim());
+    if (separate) {
+      if (current.trim()) result.push(current.trim());
+      current = next;
+    } else {
+      current += separator + next;
+    }
   }
-  return result.filter(Boolean);
+  if (current.trim()) result.push(current.trim());
+  return result;
 }
