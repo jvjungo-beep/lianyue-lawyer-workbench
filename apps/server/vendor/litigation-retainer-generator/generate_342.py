@@ -120,7 +120,7 @@ def _display_lawyer(name, title):
     return name + title
 
 
-def _lawyer_replacements(inp, pending):
+def _lawyer_replacements(inp):
     lawyers = inp.get('lawyers') or []
     if not isinstance(lawyers, list) or not (1 <= len(lawyers) <= 2):
         fail('请明确勾选 1 至 2 名律师；系统不会回退到名册第一人')
@@ -133,7 +133,6 @@ def _lawyer_replacements(inp, pending):
         phone = str((lawyer or {}).get('phone') or '').strip()
         if not phone:
             phone = '______'
-            pending.append(f'律师 {name} 的手机号为空，已留空待补')
         vals[f'LAWYER_{i}_NAME'] = name
         vals[f'LAWYER_{i}_TITLE'] = title
         vals[f'LAWYER_{i}_PHONE'] = phone
@@ -220,7 +219,7 @@ def normalize_342(inp):
     pending = []
     letter_only = bool(inp.get('letter_only'))
     year = str(inp.get('year') or __import__('datetime').date.today().year)
-    lawyer_vals = _lawyer_replacements(inp, pending)
+    lawyer_vals = _lawyer_replacements(inp)
     case_type = {'民事': 'civil', '民商事': 'civil', '商事': 'civil', 'civil': 'civil', '刑事': 'criminal', 'criminal': 'criminal', '常年法律顾问': 'legal_counsel', 'legal_counsel': 'legal_counsel'}.get(p['case_type'])
     if not case_type:
         fail('案件类型只能是 civil、criminal 或 legal_counsel')
@@ -463,15 +462,37 @@ def generate_342(inp, out_dir):
     if 'legal_rep_certificate' in selected_kinds:
         legacy.validate_certificate_parties(inp)
     pending = norm['pending_items']
+    # 清单仅使用第一名律师的电话；合同、告知书和代表人身份证明不使用律师电话。
+    contacts = {'civil_authorization', 'civil_authorization_org', 'criminal_authorization', 'law_firm_letter', 'meeting_letter'}
+    checklists = {'client_checklist', 'client_checklist_org', 'client_checklist_criminal'}
+    for index in (1, 2):
+        if not (selected_kinds & contacts or (index == 1 and selected_kinds & checklists)):
+            continue
+        name = norm['replacements'].get(f'LAWYER_{index}_NAME')
+        if name and legacy._is_placeholder(norm['replacements'].get(f'LAWYER_{index}_PHONE')):
+            pending.append(f'律师 {name} 的手机号为空，已留空待补')
     if norm['case_type'] == 'criminal':
         pending.extend(legacy._criminal_pending_items(norm['input'], selected_kinds))
+    if 'law_firm_letter' in selected_kinds and legacy._is_placeholder(norm['input']['court']):
+        pending.append('补充办案机关后再出具律师事务所函正式签署版')
+    # 所函可能在立案前单独出具，仅合同及授权书提示补案号。
+    numbered = {'civil_contract', 'civil_contract_org', 'civil_authorization', 'civil_authorization_org',
+                'criminal_contract', 'criminal_authorization'}
+    if selected_kinds & numbered and legacy._is_placeholder(norm['input']['case_no']):
+        pending.append('补充案件真实案号后再出具正式签署版（当前案号留空占位，不得编造）')
     if selected_kinds & {'civil_contract', 'civil_contract_org'} and norm['fee_type'] == 'fixed' and not norm['input']['second_instance_fee']:
         pending.append('二审阶段律师费未填写，已在文书中留空待补')
+    org_fields = [('credit_code', '统一社会信用代码'), ('legal_rep', '法定代表人姓名'), ('legal_rep_position', '法定代表人职务')]
+    if 'legal_rep_certificate' in selected_kinds:
+        for party in norm['organizations']:
+            for key, label in org_fields:
+                if legacy._is_placeholder(party[key]):
+                    pending.append(f"补充{party['name']}的{label}后再签署法定代表人身份证明")
     if selected_kinds & {'civil_authorization', 'civil_authorization_org'}:
         for party in norm['parties']:
             fields = [('id_no', '身份证号码')]
             if party['party_type'] == 'organization':
-                fields = [('credit_code', '统一社会信用代码'), ('legal_rep', '法定代表人姓名'), ('legal_rep_position', '法定代表人职务')]
+                fields = org_fields
             for key, label in fields:
                 if legacy._is_placeholder(party[key]):
                     pending.append(f"补充委托人{party['name']}的{label}后再签署授权委托书")

@@ -127,7 +127,7 @@ test('单组织明细与顶层代表人字段逐项补缺，证明与授权书�
     const result = await generateRetainer342Documents({
       ...baseRequest(created.profile.caseId), partyType: 'organization', plaintiff: '合成组织',
       parties: [{ name: '合成组织', partyType: 'organization', creditCode: 'TEST-ONE', ...details }],
-      legalRep: '合成代表人', legalRepPosition: '合成职务', documentKinds: [...documentKinds]
+      legalRep: '合成代表人', legalRepPosition: '合成职务', documentKinds: [...documentKinds], caseNo: '（2026）粤03民初123号'
     });
     assert.equal(result.files.length, 2);
     assert.equal(result.files.filter((file) => file.kind === 'legal_rep_certificate').length, 1);
@@ -190,7 +190,7 @@ test('刑事授权书按实际空栏提示证件、电话和关系，选其他�
   const created = newCase('criminal');
   const request: RetainerGenerateRequest = {
     ...baseRequest(created.profile.caseId), caseType: 'criminal', partyType: undefined, secondInstanceFee: '',
-    cause: '盗窃罪', stage: '侦查', documentKinds: ['criminal_authorization']
+    cause: '盗窃罪', stage: '侦查', documentKinds: ['criminal_authorization'], caseNo: '（2026）粤03刑初123号'
   };
   const blank = await generateRetainer342Documents(request);
   const auth = await textOf(absOf(created, blank.files, '2、刑事授权委托书.docx'));
@@ -211,7 +211,7 @@ test('刑事授权书按实际空栏提示证件、电话和关系，选其他�
 
 test('民事授权书逐人提示证件空栏，单选清单或授权书不提示合同二审费用', async () => {
   const created = newCase();
-  const request = { ...baseRequest(created.profile.caseId), secondInstanceFee: '' };
+  const request = { ...baseRequest(created.profile.caseId), secondInstanceFee: '', caseNo: '（2026）粤03民初123号' };
   const checklist = await generateRetainer342Documents({ ...request, documentKinds: ['client_checklist'] });
   assert.deepEqual(checklist.pendingItems, []);
   const auth = await generateRetainer342Documents({ ...request, documentKinds: ['civil_authorization'] });
@@ -228,6 +228,65 @@ test('民事授权书逐人提示证件空栏，单选清单或授权书不提�
   assert.equal(mixed.pendingItems.length, 1);
   assert.match(mixed.pendingItems[0], /合成组织的统一社会信用代码/);
   assert.match(await textOf(path.join(created.rootPath, mixed.files[0].relPath)), /统一社会信用代码：______；法定代表人：明细代表；法定代表人职务：合成职务/);
+});
+
+test('合同和授权书缺案号时提示一次，立案前所函只核对机关，混选仍可出草稿', async () => {
+  const created = newCase();
+  const req = baseRequest(created.profile.caseId);
+  const mixed = await generateRetainer342Documents({ ...req, court: '', documentKinds: ['law_firm_letter', 'civil_contract'] });
+  assert.equal(mixed.pendingItems.length, 2);
+  assert.ok(mixed.pendingItems.some((item) => item.includes('办案机关')));
+  assert.ok(mixed.pendingItems.some((item) => item.includes('案号')));
+  assert.match(await textOf(absOf(created, mixed.files, '3 所函.docx')), /______人民法院/);
+  const letter = await generateRetainer342Documents({ ...req, documentKinds: ['law_firm_letter'] });
+  assert.deepEqual(letter.pendingItems, []);
+  await assert.rejects(generateRetainer342Documents({ ...req, court: '', documentKinds: ['law_firm_letter'] }), /办案机关/);
+
+  for (const input of [
+    { ...req, documentKinds: ['civil_contract', 'civil_authorization'] },
+    { ...req, partyType: 'organization', documentKinds: ['civil_contract_org', 'civil_authorization_org'] },
+    { ...req, caseType: 'criminal', cause: '盗窃罪', secondInstanceFee: '', documentKinds: ['criminal_contract', 'criminal_authorization'] }
+  ] satisfies RetainerGenerateRequest[]) {
+    const result = await generateRetainer342Documents(input);
+    assert.equal(result.pendingItems.filter((item) => item.includes('案号')).length, 1);
+    assert.equal(result.files.length, 2);
+    for (const file of result.files) {
+      const text = await textOf(path.join(created.rootPath, file.relPath));
+      assert.match(text, /案号[：:\s]*______/);
+    }
+  }
+});
+
+test('证明按最终组织逐份提示，清单和其他文种仅提示实际用到的律师电话', async () => {
+  const created = newCase();
+  const req = { ...baseRequest(created.profile.caseId), lawyerIds: [lawyerNoPhone.id], caseNo: '（2026）粤03民初123号' };
+  const full = { name: '合成甲组织', partyType: 'organization' as const, creditCode: 'TEST-ONE', legalRep: '代表甲', legalRepPosition: '职务甲' };
+  const partial = { name: '合成乙组织', partyType: 'organization' as const };
+  const cert: RetainerGenerateRequest = { ...req, partyType: 'organization', plaintiff: full.name, parties: [full], documentKinds: ['legal_rep_certificate'] };
+  const ready = await generateRetainer342Documents(cert);
+  assert.deepEqual(ready.pendingItems, []);
+  const both = await generateRetainer342Documents({ ...cert, parties: [full, partial], plaintiff: full.name + '、' + partial.name });
+  assert.equal(both.pendingItems.length, 3);
+  for (const field of ['统一社会信用代码', '法定代表人姓名', '法定代表人职务']) {
+    assert.ok(both.pendingItems.some((item) => item.includes(partial.name) && item.includes(field) && item.includes('身份证明')));
+  }
+  assert.equal(both.files.length, 2);
+  for (const file of both.files) {
+    const doc = await textOf(path.join(created.rootPath, file.relPath));
+    assert.equal(doc.match(/_{6,}/g)?.length ?? 0, doc.includes(partial.name) ? 3 : 0);
+  }
+  const unused = await generateRetainer342Documents({ ...req, documentKinds: ['civil_contract', 'litigation_risk_notice'] });
+  assert.deepEqual(unused.pendingItems, []);
+  const check = await generateRetainer342Documents({ ...req, documentKinds: ['client_checklist'] });
+  assert.equal(check.pendingItems.length, 1);
+  assert.match(check.pendingItems[0], /名册丙.*手机号为空/);
+  const pair = { ...req, lawyerIds: [lawyerA.id, lawyerNoPhone.id] };
+  const one = await generateRetainer342Documents({ ...pair, documentKinds: ['client_checklist'] });
+  assert.deepEqual(one.pendingItems, []);
+  const two = await generateRetainer342Documents({ ...pair, documentKinds: ['client_checklist', 'law_firm_letter'] });
+  assert.equal(two.pendingItems.length, 1);
+  assert.match(two.pendingItems[0], /名册丙.*手机号为空/);
+  assert.match(await textOf(absOf(created, two.files, '3 所函.docx')), /名册丙，电话：______/);
 });
 
 test('3.4.2 小闭环：名册律师(单人选)→个人委托+风险告知书+A1→登记与留痕', async () => {
