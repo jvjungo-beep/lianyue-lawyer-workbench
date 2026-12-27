@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Document, Packer, Paragraph } from 'docx';
+import { Document, Packer, Paragraph, TextRun } from 'docx';
 import { unzipSync, strFromU8 } from 'fflate';
 import { removeTempDir } from './helpers/winCompat.js';
 
@@ -338,6 +338,28 @@ test('模型持续输出不可验证内容：有限重试后明确失败，不�
   assert.match(String(row.error), /仍未通过技能校验/);
   assert.equal(row.redline_path, '');
   assert.equal(row.clean_path, '');
+});
+
+test('写回失败优先显示技能原因，历史与接口均不携带进程命令和路径', async () => {
+  let calls = 0;
+  __setContractReviewCompletionForTests(async () => { calls++; return draftText(baseDraft()); });
+  const children = LINES.map(line => new Paragraph(line));
+  children[13] = new Paragraph({ children: [
+    new TextRun('应留存收货凭证。甲方（盖章）：'), new TextRun({ text: '乙方（盖章）：', break: 1 })
+  ] });
+  const file = await Packer.toBuffer(new Document({ sections: [{ children }] }));
+  const body = multipart({ role: '乙方', mode: 'full-fix' }, file);
+  const response = await app.inject({ method: 'POST', url: '/api/contract-reviews', ...body });
+  assert.equal(response.statusCode, 500, response.body);
+  assert.equal(calls, 1);
+  const { code, error, review } = response.json();
+  assert.equal(code, 'CONTRACT_LLM_TOOL_FAILED');
+  assert.match(error, /签名段落含复杂格式，不能安全拆分/);
+  assert.doesNotMatch(error, /Command failed|--draft|--emit-docx|llm_review\.py/);
+  assert.ok(!error.includes(root));
+  const history = await app.inject({ method: 'GET', url: '/api/contract-reviews/' + review.id });
+  assert.equal(history.json().review.status, 'failed');
+  assert.equal(history.json().review.error, error);
 });
 
 test('仅追加条款是有效真实修订：有 w:ins 与批注即可，不强迫 w:del', async () => {
