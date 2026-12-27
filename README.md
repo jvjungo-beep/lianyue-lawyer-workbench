@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.188`**（v0.187 APPROVE 复审 3 个非阻塞 P2 收尾：排期页设置事件自动刷新、创建弹窗内联错误、启动器 mktemp/open/fd 防御守卫） · 累计迭代：**188 个版本**（`v0.1` → `v0.188`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.189`**（团队任务成员文件夹排除/白名单：设置页按文件夹勾选「作为团队成员」，排除 Obsidian 库非成员目录不再误识别为成员，可恢复且历史归属保留） · 累计迭代：**189 个版本**（`v0.1` → `v0.189`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.189` | 2026-12-28 | 团队任务成员文件夹排除/白名单：本机私有 `excludedMemberFolders` + 候选 `memberFolderCandidates`，服务端校验/持久化/换根清空，成员发现跳过排除目录，历史被排除成员保留身份可恢复且历史待办给出 `excluded_member` issue 不改派，设置页「作为团队成员」复选/恢复/空态与同目录非阻塞提示，保存广播刷新面板与排期；隔离 Chrome 冒烟 46/46 + 既有 22/22；服务端 966、前端 355、协作 69、MCP 5、vendor 141、执行计算 1 全通过（1,537 项），module7 PASS。 | [HANDOVER_v0.189.md](docs/handover/HANDOVER_v0.189.md) |
 | `v0.188` | 2026-12-27 | 修复 v0.187 APPROVE 复审 3 个非阻塞 P2：排期页订阅设置变更事件自动刷新操作人并防重入、新增任务弹窗内联错误保留草稿重试、启动器 mktemp/open/后台清理 fd 防御守卫；隔离 Chrome 冒烟 22/22；服务端 960、前端 352、协作 69、MCP 5、vendor 141、执行计算 1 全通过（1,528 项），module7 PASS。 | [HANDOVER_v0.188.md](docs/handover/HANDOVER_v0.188.md) |
 | `v0.187` | 2026-12-27 | 最终复审整改：启动器改为 0700 临时目录 + 0600 `bootstrap.html` 修复 macOS 打不开浏览器，10 秒延迟清理；快速切换操作人广播设置事件；失败提示精确映射与改派弹窗内错误显示；TeamLogControls 术语统一与未分配卡片显式改派；隔离 Chrome 冒烟 20/20；服务端 957、前端 350、协作 69、MCP 5、vendor 141、执行计算 1 全通过（1,523 项），module7 PASS。 | [HANDOVER_v0.187.md](docs/handover/HANDOVER_v0.187.md) |
 | `v0.186` | 2026-12-27 | 安全复审整改 P1-1 案件级 `log_denies` 复检、P2-1 `client_report` 续页撤回 410、P2-2 未同步分区锁定 upsert、P2-3 启动器 0600 临时跳转页；任务安排 UX 简化：排期卡接手徽标与直接接手、非负责人代为办结确认、顶部快速切换操作人、显式改派弹窗、统一任务术语与关键节点口径；隔离 Chrome 冒烟 20/20；服务端 956、前端 347、协作 69、MCP 5、vendor 141、执行计算 1 全通过（1,519 项），module7 PASS。 | [HANDOVER_v0.186.md](docs/handover/HANDOVER_v0.186.md) |

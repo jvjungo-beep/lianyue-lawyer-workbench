@@ -3,7 +3,7 @@
 本项目是面向国内诉讼律师的定制智能体工作台（自研三栏 Web 前端 + DeepSeek Harness `dsh` 内核 + 独立法律 MCP + PRO 4000 当前 OCR）。
 
 ## 接手必读
-1. **先读工作纪律、模块契约与最新交接文档**：完整阅读 [docs/AI_WORK_DISCIPLINE.md](docs/AI_WORK_DISCIPLINE.md)（每次修订必读工作纪律）与 [docs/architecture/modules.md](docs/architecture/modules.md)（8+1 模块边界与坚果云防冲突红线），并打开 [docs/handover/README.md](docs/handover/README.md) 查看版本索引、阅读最新一版 `HANDOVER_v*.md`（当前最新：[HANDOVER_v0.188.md](docs/handover/HANDOVER_v0.188.md)）。双人协作操作指引见 [docs/TEAM_COLLAB_GUIDE.md](docs/TEAM_COLLAB_GUIDE.md)。
+1. **先读工作纪律、模块契约与最新交接文档**：完整阅读 [docs/AI_WORK_DISCIPLINE.md](docs/AI_WORK_DISCIPLINE.md)（每次修订必读工作纪律）与 [docs/architecture/modules.md](docs/architecture/modules.md)（8+1 模块边界与坚果云防冲突红线），并打开 [docs/handover/README.md](docs/handover/README.md) 查看版本索引、阅读最新一版 `HANDOVER_v*.md`（当前最新：[HANDOVER_v0.189.md](docs/handover/HANDOVER_v0.189.md)）。双人协作操作指引见 [docs/TEAM_COLLAB_GUIDE.md](docs/TEAM_COLLAB_GUIDE.md)。
 2. **数据与安全红线**：
    - 案件文件真实存放在 `CASE_STORAGE_ROOT`（未指定时：若外置硬盘 `/Volumes/external 4t` 已挂载则用 `/Volumes/external 4t/自研harness`，否则自动回退至 `~/LitigationHarnessData`；不要把业务案卷写进代码仓库目录）。
    - 手工 `pnpm start` 打印的一次性启动票据仅用于本机首开，属于敏感信息，应只写入本机私有临时日志，严禁重定向到共享或低权限日志；桌面启动优先使用 `启动工作台.command`（0700 临时目录中的 0600 `bootstrap.html`，不把票据放入 open 参数，延迟 10 秒清理）。
