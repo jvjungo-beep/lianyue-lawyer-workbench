@@ -72,6 +72,42 @@ test('并列姓名与单位名称等均计入主体核对，不将任一人当�
   assert.deepEqual(row?.items.map(e => e.value), ['甲', '乙公司', '丙公司']);
 });
 
+test('紧邻的主体类型短注不隔断并列名称，双向分享跳过多人栏并保留同案号', () => {
+  for (const line of [
+    '原告：【姓名】（自然人）、【单位名称】（法人）',
+    '原告：【单位名称】 ( 法人 ) 与 【姓名】(自然人)',
+    '原告：【主体名称】（非法人组织）及【姓名或者名称】（自然人）',
+  ]) {
+    const pair = doc('多人', [line, '案号：【案号】']);
+    const single = doc('单人', ['原告：【姓名】', '案号：【案号】']);
+    pair.values = ['甲', '乙公司', '同案号'];
+    const shared = share([pair, single], 0);
+    assert.deepEqual(shared[1].values, ['', '同案号'], line);
+    const row = compareDocs(shared).find(r => r.title === '原告 · 主体');
+    assert.deepEqual(row?.items.map(e => e.value), ['甲', '乙公司', ''], line);
+    assert.equal(row?.warning, true, line);
+    single.values = ['丙', '同案号'];
+    assert.deepEqual(share([single, doc('多人', pair.lines)], 0)[1].values, ['', '', '同案号'], line);
+  }
+});
+
+test('并列主体短注不跨代理人、其他角色、其他栏位及一般括注', () => {
+  const target = doc('单人', ['原告：【姓名】', '被告：【姓名】']);
+  for (const [line, values, expected] of [
+    ['原告：【姓名】（自然人）、委托代理人：【姓名】', ['甲', '代理人'], ['甲', '']],
+    ['原告：【姓名】（自然人）、被告：【姓名】', ['甲', '乙'], ['甲', '乙']],
+    ['原告：【姓名】（自然人）、【金额】、【姓名】', ['甲', '100', '收款人'], ['甲', '']],
+    ['原告：【姓名】（委托代理人）、【单位名称】', ['甲', '代理机构'], ['甲', '']],
+    ['原告：【姓名】（华南）、【姓名】', ['甲（华南）公司', '丙'], ['甲（华南）公司', '']],
+  ] as const) {
+    const source = doc('来源', [line]);
+    source.values = [...values];
+    assert.deepEqual(share([source, target], 0)[1].values, expected, line);
+    const row = compareDocs([source]).find(r => r.title === '原告 · 主体');
+    assert.deepEqual(row?.items.map(e => e.value), [values[0]], line);
+  }
+});
+
 test('原审和另案字段不作为本案补填的来源或目标', () => {
   const a = doc('甲', ['案号：【案号】', '法院：【法院全称】']);
   a.values = ['本案号', '本院'];

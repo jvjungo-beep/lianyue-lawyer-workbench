@@ -141,9 +141,9 @@ export function fieldsFor(lines: string[], profile?: { caseNumber: string; court
       const label = m[0].slice(1, -1).trim();
       const after = line.slice(m.index! + m[0].length);
       const before = line.slice(0, m.index);
-      // 仅紧邻的并列姓名沿用上一格角色，二者都参与比对和人数统计。
+      // 仅允许明确的主体类型短注夹在并列名称之间，代理人等其他说明仍隔断角色继承。
       const isName = isPartyNameLabel(label);
-      const parallel = isName && /】\s*[、，,和与及]\s*$/.test(before);
+      const parallel = isName && /】\s*(?:[（(]\s*(?:自然人|法人|非法人组织)\s*[）)]\s*)?[、，,和与及]\s*$/.test(before);
       const partyRole = roleBefore(line, m.index) || (parallel ? previousNameRole : '');
       previousNameRole = isName ? partyRole : '';
       if (partyRole) roleCounts.set(partyRole, (roleCounts.get(partyRole) || 0) + 1);
