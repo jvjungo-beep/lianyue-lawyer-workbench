@@ -48,7 +48,7 @@ export function splitRetainerNames(value: string, separator = /[、;；\r\n]/): 
 }
 
 const allSeparators = /[、，,；;/／\\|\r\n]/;
-const organizationEnd = /(?:公司|集团|企业|商行|中心|事务所|合伙|银行|分行|支行|协会|医院|学校|厂|社|\b(?:ltd|inc|llc|corp|limited|plc)\.?)$/i;
+const organizationEnd = /(?:公司|集团|企业|商行|中心|事务所|合伙|银行|分行|支行|协会|医院|学校|厂|社|\b(?:ltd|inc|llc|corp|limited|plc)\.?)(?:\s*(?:（[^（）]+）|\([^()]+\)))?$/i;
 
 export function invalidRetainerName(name: string, type?: unknown): boolean {
   if (!name.trim() || name.includes('______')) return true;

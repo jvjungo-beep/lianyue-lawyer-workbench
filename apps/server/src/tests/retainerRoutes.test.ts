@@ -263,7 +263,7 @@ test('M5-28、29 两版组织名称保留成对括注与英文逗号，代表人
   for (const contentVersion of ['342', 'legacy']) {
     const ctx = fixture();
     const base = { ...letter, partyType: 'organization', contentVersion, feeAmount: '2000', documentKinds: undefined };
-    for (const name of ['合成甲，待填', '甲公司,乙公司', '（待 填）', '待 填，甲有限公司']) {
+    for (const name of ['合成甲，待填', '甲公司,乙公司', '（待 填）', '待 填，甲有限公司', '甲公司（深圳），乙公司']) {
       const bad = { ...base, plaintiff: undefined, parties: [{ name, partyType: 'organization' }] };
       assert.equal((await ctx.validate(bad)).json().issues[0]?.field, 'parties');
       assert.equal((await ctx.generate(bad)).statusCode, 400);
@@ -277,7 +277,7 @@ test('M5-28、29 两版组织名称保留成对括注与英文逗号，代表人
       }
     }
     ctx.untouched();
-    for (const name of ['合成甲（设备、材料）有限公司', 'Example Co., Ltd.']) {
+    for (const name of ['合成甲（设备、材料）有限公司', 'Example Co., Ltd.', 'Northwind Trading, Ltd.（深圳分公司）', 'Example Co., Ltd. (Shenzhen Branch)']) {
       const party = { name, partyType: 'organization', legalRep: '合成代表', creditCode: 'TEST-X' };
       const payload = { ...base, plaintiff: name, parties: [party] };
       assert.equal((await ctx.validate(payload)).json().ok, true);

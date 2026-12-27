@@ -695,7 +695,7 @@ def _check_party_name(name, party_type=None):
         raise ValidationError("当事人姓名含占位内容，请逐人核对")
     if not any(char in separators for char in name):
         return
-    org_end = re.compile(r"(?:公司|集团|企业|商行|中心|事务所|合伙|银行|分行|支行|协会|医院|学校|厂|社|\b(?:ltd|inc|llc|corp|limited|plc)\.?)$", re.I)
+    org_end = re.compile(r"(?:公司|集团|企业|商行|中心|事务所|合伙|银行|分行|支行|协会|医院|学校|厂|社|\b(?:ltd|inc|llc|corp|limited|plc)\.?)(?:\s*(?:（[^（）]+）|\([^()]+\)))?$", re.I)
     if (party_type == "individual" or name[0] in separators or name[-1] in separators or "\n" in name or "\r" in name
             or len(_party_names(name, "、;；\\|\r\n")) > 1
             or (len(parts) > 1 and (not org_end.search(parts[-1]) or any(org_end.search(part) for part in parts[:-1])))):
