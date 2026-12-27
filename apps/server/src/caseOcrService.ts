@@ -17,13 +17,15 @@ export const OCR_OUTPUT_DIR = 'OCR_Markdown';
 export const OCR_MANIFEST_REL = `${OCR_OUTPUT_DIR}/.ocr-manifest.json`;
 export const OCR_LOG_REL = `${OCR_OUTPUT_DIR}/_OCR识别日志.md`;
 
-type ProtectedCaseOcrFileEntry = CaseOcrFileEntry & {
+export type ProtectedCaseOcrFileEntry = CaseOcrFileEntry & {
   /** An observation hint only. Selected PDFs are always rehashed. */
   ctimeMs?: number;
   /** SHA of the last system-written MD at outputRelPath. */
   outputSha256?: string;
   /** A human-edited prior output retained in place instead of being overwritten. */
   preservedManualRelPath?: string;
+  /** 仅有原系统摘要可比时，才可证明另存前的旧路径是人工稿。 */
+  priorOutputDigests?: Record<string, string>;
 };
 
 interface StoredManifest {
@@ -409,6 +411,22 @@ export function convertedSourceSha(buffer: Buffer, sourceRelPath: string): strin
   return /^([a-f0-9]{64}) \| PAGES: /.exec(header.slice(prefix.length))?.[1];
 }
 
+/** 旧清单可能已丢失。来源头必须与系统实际生成的正文路径相符。 */
+export function readOcrOutputOrigin(buffer: Buffer, outputRelPath: string) {
+  const end = buffer.indexOf(10);
+  const header = buffer.toString('utf8', 0, end < 0 ? buffer.length : end).trim();
+  if (!/^<!--\s*OCR_SOURCE/i.test(header)) return;
+  const source = /^<!-- OCR_SOURCE: (.+\.pdf) \| SHA256: /i.exec(header)?.[1];
+  const sha = source && convertedSourceSha(buffer, source);
+  const canonical = source && toOutputMdRelPath(source).normalize('NFC').slice(0, -3);
+  const output = outputRelPath.normalize('NFC');
+  if (!source || !sha || !canonical || !output.startsWith(canonical) ||
+      !/^(?:_系统更新_\d{8}T\d{6}Z(?:_\d+)?)*\.md$/.test(output.slice(canonical.length))) {
+    throw new Error('OCR 来源头或正文路径待核对');
+  }
+  return { path: source, sha };
+}
+
 function computeReconciledEntries(
   rootPath: string,
   folderRelPath: string,
@@ -533,6 +551,10 @@ function protectHumanModifiedOutput(rootPath: string, entry: ProtectedCaseOcrFil
   if (entry.outputSha256 && entry.outputSha256 === computeBufferSha256(bytes) &&
       convertedSourceSha(bytes, entry.sourceRelPath)) return;
   const preserved = entry.outputRelPath;
+  if (entry.outputSha256 && /^[a-f0-9]{64}$/i.test(entry.outputSha256) &&
+      entry.outputSha256 !== computeBufferSha256(bytes)) {
+    entry.priorOutputDigests = { ...entry.priorOutputDigests, [preserved]: entry.outputSha256 };
+  }
   entry.preservedManualRelPath = preserved;
   entry.outputRelPath = nextSystemUpdatePath(rootPath, preserved, nowIso);
   entry.outputSha256 = undefined;

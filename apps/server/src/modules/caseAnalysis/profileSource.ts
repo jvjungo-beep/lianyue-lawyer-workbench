@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import type { Stats } from 'node:fs';
-import type { CaseDocument, CaseOcrFileEntry, DocumentPage, PartyPosition, ProfileExtractionField } from '@litigation/shared';
+import type { CaseDocument, DocumentPage, PartyPosition, ProfileExtractionField } from '@litigation/shared';
 import { inspectSafeCasePath, readSafeCaseFile } from '../../caseFiles.js';
-import { convertedSourceSha, OCR_MANIFEST_REL, OCR_OUTPUT_DIR } from '../../caseOcrService.js';
+import { readOcrOutputOrigin, type ProtectedCaseOcrFileEntry, OCR_MANIFEST_REL, OCR_OUTPUT_DIR } from '../../caseOcrService.js';
 import { isIgnoredSyncNoiseFile } from '../../nutstoreGuard.js';
 import { splitPlainTextByLines } from '../../docParser.js';
 
@@ -16,23 +16,27 @@ export function fileStamp(stat: Stats): string {
   return createHash('sha256').update([stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':')).digest('hex');
 }
 
-/** 只认本案清单指向、输出字节未改且有来源头的机器稿。概况核对不扫描案卷或回写 OCR 台账。 */
+/** 清单可证明是人工改稿时按独立材料处理。其余系统稿以生成时的来源头核对原 PDF。 */
 function profileOcrOrigin(
   caseId: string, rootPath: string, source: string, output: Buffer, sha: string, previous?: OcrOrigin
 ): OcrOrigin | undefined {
-  if (!inspectSafeCasePath(rootPath, OCR_MANIFEST_REL, 'file', 'allow')) return;
-  const manifest = JSON.parse(readSafeCaseFile(rootPath, OCR_MANIFEST_REL).buffer.toString('utf8')) as {
-    caseId: string; entries: Array<CaseOcrFileEntry & { outputSha256?: string }>;
-  };
-  if (manifest?.caseId !== caseId || !Array.isArray(manifest.entries)) return;
-  const entry = manifest.entries.find(item =>
-    typeof item?.outputRelPath === 'string' && item.outputRelPath.normalize('NFC') === source.normalize('NFC') &&
-    item.outputSha256 === sha);
-  if (!entry) return;
-  const path = entry.sourceRelPath;
-  const expected = convertedSourceSha(output, path);
-  if (!expected || entry.status !== 'done' || entry.removedFromSource || entry.sha256 !== expected ||
-      !/\.pdf$/i.test(path) || path.split('/').some(isIgnoredSyncNoiseFile)) {
+  let entries: ProtectedCaseOcrFileEntry[] = [];
+  try {
+    const manifest = JSON.parse(readSafeCaseFile(rootPath, OCR_MANIFEST_REL).buffer.toString('utf8'));
+    if (manifest?.caseId === caseId && Array.isArray(manifest.entries)) entries = manifest.entries;
+  } catch { /* 缺失或不可读的清单不能证明手改，继续核对原始来源头。 */ }
+  const entry = entries.find(item => typeof item?.outputRelPath === 'string' &&
+    item.outputRelPath.normalize('NFC') === source.normalize('NFC'));
+  const original = entry ? entry.outputSha256 : entries.find(item => item?.priorOutputDigests?.[source])?.priorOutputDigests?.[source];
+  if (typeof original === 'string' && /^[a-f0-9]{64}$/i.test(original) && original.toLowerCase() !== sha) return;
+  const origin = readOcrOutputOrigin(output, source);
+  if (!origin) {
+    if (entry?.lastOcrAt || entry?.outputSha256 || entry?.status === 'done') throw new Error('OCR 来源头缺失');
+    return;
+  }
+  const { path, sha: expected } = origin;
+  if (path.split('/').some(isIgnoredSyncNoiseFile) || (entry &&
+      (entry.sourceRelPath !== path || entry.status !== 'done' || entry.removedFromSource || entry.sha256 !== expected))) {
     throw new Error('OCR 文本与源件记录不一致');
   }
   const stamp = fileStamp(inspectSafeCasePath(rootPath, path, 'file')!.stat);

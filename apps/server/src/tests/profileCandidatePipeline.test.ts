@@ -14,7 +14,7 @@ process.env.CASE_STORAGE_ROOT = root;
 const { createNewCase, closeAllCaseWatchers, updateCaseProfile } = await import('../caseManager.js');
 const { closeDb, getCaseRow, getDb, updateSinglePageText } = await import('../db.js');
 const { registerCaseFile } = await import('../wordEditor.js');
-const { runCaseIncrementalOcr, OCR_LOG_REL } = await import('../caseOcrService.js');
+const { runCaseIncrementalOcr, OCR_MANIFEST_REL, OCR_LOG_REL } = await import('../caseOcrService.js');
 const { CRIMINAL_REVIEW_ROOT } = await import('../criminalReviewExporter.js');
 const { listTemplateGenerationRecords, templateGenerationRecordsDir } = await import('../templateRegistry.js');
 const { extractCaseProfileFromMaterials } = await import('../caseProfileExtractor.js');
@@ -383,6 +383,57 @@ test('概况核对自动稿对应的源 PDF，换件后不直写或采纳，独�
       fs.writeFileSync(original, old);
       assert.equal(acceptProfileCandidate(caseId, candidate.id).ok, true);
     }
+  }
+});
+
+test('M6-43 旧清单及缺清单核对来源头、正文位置和源件，换件不采纳，人工改稿独立', async () => {
+  const pdf = await PDFDocument.create();
+  pdf.addPage();
+  const old = await pdf.save();
+  pdf.addPage();
+  const next = await pdf.save();
+  for (const mode of ['missing', 'legacy', 'during', 'badPath', 'manual']) {
+    const { profile: { caseId }, rootPath } = createNewCase({ caseName: '旧识别稿' + mode });
+    const source = '卷/受理通知书.pdf';
+    const original = path.join(rootPath, source);
+    fs.mkdirSync(path.dirname(original), { recursive: true });
+    fs.writeFileSync(original, old);
+    const court = '合成旧区人民法院';
+    const run = () => runCaseIncrementalOcr(caseId, { folderRelPath: '卷', selectedPaths: [source] }, {
+      parsePdf: async () => ({ markdown: '受理通知书。' + court, pageCount: 1 })
+    });
+    const md = (await run()).summary.entries[0].outputRelPath;
+    const file = path.join(rootPath, md);
+    const manifest = path.join(rootPath, OCR_MANIFEST_REL);
+    if (mode === 'manual') {
+      fs.appendFileSync(file, '\n人工改版');
+      fs.writeFileSync(original, next);
+      await run();
+      const versions = await extractCaseProfileFromMaterials(caseId, async () => extraction({ court, confidence: 0.3, evidence: [{ field: 'court', quote: court }] }));
+      assert.ok(versions.candidates.some(item => item.source === md && item.quoteVerified));
+      continue;
+    }
+    if (mode === 'legacy') {
+      const parsed = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+      delete parsed.entries[0].outputSha256;
+      fs.writeFileSync(manifest, JSON.stringify(parsed));
+      await registerCaseFile(caseId, md, { previewOnly: true });
+    } else fs.renameSync(manifest, manifest + '.old');
+    if (mode === 'badPath') fs.renameSync(file, path.join(path.dirname(file), '异名.md'));
+    const report = await extractCaseProfileFromMaterials(caseId, async () => {
+      if (mode === 'during') fs.writeFileSync(original, next);
+      return extraction({ court, evidence: [{ field: 'court', quote: court }], confidence: mode === 'during' || mode === 'badPath' ? 0.99 : 0.3 });
+    });
+    assert.equal(report.profile.court, '');
+    if (mode === 'during' || mode === 'badPath') {
+      assert.deepEqual(report.candidates, []);
+      continue;
+    }
+    assert.equal(report.candidates[0].quoteVerified, true);
+    fs.writeFileSync(original, next);
+    assert.equal(listProfileCandidateViews(caseId)[0].quoteVerified, false);
+    assert.equal(acceptProfileCandidate(caseId, report.candidates[0].id).ok, false);
+    assert.equal((await extractCaseProfileFromMaterials(caseId, async () => extraction({ court }))).profile.court, '');
   }
 });
 
