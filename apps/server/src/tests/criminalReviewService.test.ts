@@ -587,7 +587,45 @@ test('重复启动不建第二批，取消与续阅保留 runId，四份 MD、�
   assert.throws(() => assertCriminalReviewSourceRefs([{ ...goodRef, sha256: '0'.repeat(64) }], completed, { completedOnly: true }), /SHA/);
 });
 
-test('服务重启遗留 running 标 interrupted，续阅沿用原冻结批次', async () => {
+test('M6-48 新批清理保护不可用时不建批次、不留快照，恢复后仅一批可读', async (t) => {
+  const { syncFileCleanup } = await import('../syncFileCleanup.js');
+  const { rootPath, profile: { caseId } } = virtualCase('合成启动失败');
+  const rel = '卷宗/合成材料.pdf';
+  writePdf(rootPath, rel);
+  const calls: CriminalReviewModelRequest[] = [];
+  const service = new CriminalReviewService({ parseNativePdf: nativeParser(), model: immediateModel(calls) });
+  const start = () => service.start(caseId, { sourceRelativePaths: [rel] });
+  const tree = () => fs.readdirSync(rootPath, { recursive: true }).sort();
+  const before = tree();
+  const prepare = syncFileCleanup.prepare;
+  for (const phase of ['dependency', 'directory']) {
+    let hit = false;
+    const blocked = t.mock.method(syncFileCleanup, 'prepare', (dir: string) => {
+      if (phase === 'dependency' || tree().some(p => String(p).includes('合成材料等1份'))) {
+        hit = true;
+        throw new Error('无法启用原生文件清理保护');
+      }
+      prepare(dir);
+    });
+    try { await assert.rejects(start(), /原生文件清理保护/); }
+    finally { blocked.mock.restore(); }
+    assert.equal(hit, true);
+    assert.equal(service.hasActiveOperation(caseId), false);
+    assert.equal(service.status(caseId).run, null);
+    assert.equal(calls.length, 0);
+    assert.deepEqual(listDocuments(caseId), []);
+    assert.deepEqual(tree(), before);
+  }
+  await start();
+  const run = await waitForRun(service, caseId, r => r.status === 'completed');
+  assert.equal(run.artifacts.length, 4);
+  assert.deepEqual(calls.map(c => c.purpose), ['read_chunk', 'final_synthesis']);
+  const scope = path.join(rootPath, run.outputDir, 'scope.json');
+  assert.deepEqual(allFiles(rootPath).filter(p => p.endsWith('scope.json')), [scope]);
+  assert.equal(new CriminalReviewService().status(caseId).run?.runId, run.runId);
+});
+
+test('服务重启遗留 running 标 interrupted，续阅沿用原冻结批次', async (t) => {
   const { rootPath, profile } = virtualCase('阅卷重启恢复测试');
   const relPath = '卷宗/起诉书.pdf';
   writePdf(rootPath, relPath);
@@ -607,6 +645,14 @@ test('服务重启遗留 running 标 interrupted，续阅沿用原冻结批次',
   };
   initializeCriminalReviewRun(rootPath, run);
   const service = new CriminalReviewService({ parseNativePdf: nativeParser(), model: immediateModel() });
+  // 缺少写档能力时，新批不得提前改写遗留状态、指针或旧检查点。
+  const inventory = () => allFiles(rootPath).sort().map(p => [p, sha256(fs.readFileSync(p))]);
+  const history = inventory();
+  const { syncFileCleanup } = await import('../syncFileCleanup.js');
+  const blocked = t.mock.method(syncFileCleanup, 'prepare', () => { throw new Error('保护不可用'); });
+  try { await assert.rejects(service.start(profile.caseId, { sourceRelativePaths: [relPath] }), /保护不可用/); }
+  finally { blocked.mock.restore(); }
+  assert.deepEqual(inventory(), history);
   const interrupted = service.status(profile.caseId).run!;
   assert.equal(interrupted.status, 'interrupted');
   const resumed = await service.resume(profile.caseId, run.runId);
