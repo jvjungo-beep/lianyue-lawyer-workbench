@@ -791,6 +791,48 @@ test('M5-27 回滚读后及实际移走时换稿，保留本批、接手稿及�
   }
 });
 
+test('M5-27 登记失败仅撤销本批案件时间，保留两次登记间及最后一次后的并发编辑', (t) => {
+  const { linkSync } = fs;
+  const db = getDb();
+  const source = path.join(root, '合成批量撤回');
+  fs.writeFileSync(source, '本批原件');
+  for (const phase of ['normal', 'between', 'last', 'same-time', 'uncertain', 'success']) {
+    const { profile: { caseId }, rootPath } = newCase();
+    const row = () => db.prepare('SELECT * FROM cases WHERE id=?').get(caseId)!;
+    db.prepare('UPDATE cases SET updated_at=? WHERE id=?').run('2020-03-01T00:00:00.000Z', caseId);
+    let expected = row();
+    const files = { '甲.docx': source, '乙.docx': source, '丙.docx': source };
+    t.mock.method(fs, 'linkSync', (from: fs.PathLike, to: fs.PathLike) => {
+      const name = path.basename(String(to));
+      if ((phase === 'between' && name === '乙.docx') || (['last', 'same-time'].includes(phase) && name === '丙.docx')) {
+        const at = phase === 'same-time' ? row().updated_at : '2024-03-12T00:00:00.000Z';
+        db.prepare('UPDATE cases SET court=?, updated_at=? WHERE id=?').run('另一窗口的法院', at, caseId);
+        expected = row();
+      }
+      if (name === '丙.docx' && phase !== 'success') {
+        assert.equal(listDocuments(caseId).length, 2);
+        if (phase === 'uncertain') throw Object.assign(new Error('第三件中断'), { code: 'IMMUTABLE_PUBLISH_UNCERTAIN' });
+        throw new Error('第三件中断');
+      }
+      linkSync(from, to);
+    });
+    try {
+      const publish = () => registerGeneratedDocs(resolveRetainerTarget(caseId, rootPath, rootPath), { success: true, files });
+      if (phase === 'success') {
+        assert.equal(publish().length, 3);
+        assert.notEqual(row().updated_at, expected.updated_at);
+        assert.ok(listDocuments(caseId).some(doc => doc.updatedAt === row().updated_at));
+      } else {
+        assert.throws(publish, phase === 'uncertain' ? /无法确认全部回滚.*第三件中断/ : /本批新增文件与索引已回滚.*第三件中断/);
+        assert.deepEqual(row(), expected, phase);
+        assert.deepEqual(listDocuments(caseId), []);
+        assert.deepEqual(listTemplateGenerationRecords(caseId, rootPath), []);
+        for (const name of Object.keys(files)) assert.ok(!fs.existsSync(path.join(rootPath, name)));
+      }
+    } finally { t.mock.restoreAll(); }
+  }
+});
+
 test('M5-27 回滚最后时点换案，不尝试撤销乙案同名原稿', (t) => {
   const a = newCase(), b = newCase();
   const source = path.join(root, '合成撤回原件');

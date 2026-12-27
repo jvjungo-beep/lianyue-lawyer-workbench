@@ -6,7 +6,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { RetainerChecks, CaseDocument, RetainerFieldIssue, RetainerGenerateRequest, RetainerGenerateResult, RetainerGeneratedFile, RetainerPartyFact, RetainerTemplateGenerationRecord } from '@litigation/shared';
 import { INBOX_FOLDER_PATH, parseMoneyToCents, resolveFilingFee } from '@litigation/shared';
-import { deleteDocumentRow, upsertDocument } from './db.js';
+import { isDeepStrictEqual } from 'node:util';
+import { deleteDocumentRow, getDb, upsertDocument, withDocumentTransaction } from './db.js';
 import { assertCaseProfileExpected, caseEvents } from './caseManager.js';
 import { verifyCaseDirectory } from './caseDirectoryGuard.js';
 import { retainerProfileSnapshot, type RetainerTargetSnapshot } from '@litigation/shared';
@@ -401,6 +402,12 @@ export function registerGeneratedDocs(target: RetainerTarget, result: GenerateJs
   const attemptedFiles: Array<{ file: string; stat?: fs.BigIntStats; sha256?: string }> = [];
   const newDocIds: string[] = [];
   const newDocs: CaseDocument[] = [];
+  const currentCase = () => {
+    const row = getDb().prepare('SELECT * FROM cases WHERE id=?').get(caseId);
+    if (!row) throw new Error('案件登记已不存在，请核对案件');
+    return { ...row };
+  };
+  let touch: { previous: string; written: ReturnType<typeof currentCase> } | undefined;
   try {
     const entries = Object.entries(result.files || {});
     if (!entries.length) throw new Error('生成器未返回任何文件');
@@ -438,10 +445,15 @@ export function registerGeneratedDocs(target: RetainerTarget, result: GenerateJs
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString()
         };
-        // 先记录本批 ID，即使 upsert 部分执行后抛错也会尝试清理。
         target.checkTarget();
+        // upsert 同时推进案件时间。仅在本次登记的短事务中取基线，两次登记之间的独立编辑成为新基线。
+        touch = withDocumentTransaction(() => {
+          const before = currentCase();
+          const previous = touch && isDeepStrictEqual(before, touch.written) ? touch.previous : String(before.updated_at);
+          upsertDocument(doc);
+          return { previous, written: { ...before, updated_at: doc.updatedAt } };
+        });
         newDocIds.push(doc.id);
-        upsertDocument(doc);
         newDocs.push(doc);
         downloadUrl = `/api/documents/${encodeURIComponent(doc.id)}/raw?download=1`;
       }
@@ -467,9 +479,24 @@ export function registerGeneratedDocs(target: RetainerTarget, result: GenerateJs
         attemptedFiles.push({ file: error.target });
       }
     }
+    let indexRestored = true;
     for (const docId of [...newDocIds].reverse()) {
       try { deleteDocumentRow(docId); } catch (rollbackError) {
+        indexRestored = false;
         rollbackErrors.push(`索引 ${docId}: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`);
+      }
+    }
+    const last = touch;
+    if (last && indexRestored) {
+      try {
+        withDocumentTransaction(() => {
+          // 同毫秒也可能有其他编辑。整行仍为本批写后状态才恢复时间，不覆盖任何资料列。
+          if (!isDeepStrictEqual(currentCase(), last.written)) return;
+          getDb().prepare('UPDATE cases SET updated_at=? WHERE id=? AND updated_at=?')
+            .run(last.previous, caseId, last.written.updated_at);
+        });
+      } catch (rollbackError) {
+        rollbackErrors.push('案件更新时间：' + (rollbackError instanceof Error ? rollbackError.message : String(rollbackError)));
       }
     }
     for (const { file, stat, sha256 } of attemptedFiles.reverse()) {
