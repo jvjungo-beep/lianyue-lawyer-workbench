@@ -42,8 +42,8 @@ function entry(file: string) {
 
 function checkConflictCopies(dir: string, prefix: RegExp): void {
   for (const name of fs.readdirSync(dir)) {
-    if (!isIgnoredSyncNoiseFile(name)) continue;
-    if (isNutstoreConflictFileName(name) && prefix.test(name.normalize('NFC'))) conflict('案卷身份或元数据存在冲突副本');
+    if (!prefix.test(name.normalize('NFC'))) continue;
+    if (isIgnoredSyncNoiseFile(name) && isNutstoreConflictFileName(name)) conflict('案卷身份或元数据存在冲突副本');
   }
 }
 
@@ -70,9 +70,15 @@ function verifyRoot(root: string, portableId: string | null, registered: boolean
   if (!registered && marker.state !== 'ok') conflict('旧案缺少可信的本机目录登记或案件标识');
 }
 
-function ancestors(dir: string): string[] {
+function pathKey(dir: string): string {
+  const value = normalizeSyncPathNFC(dir);
+  return process.platform === 'darwin' || process.platform === 'win32' ? value.toLowerCase() : value;
+}
+
+// 已核实的本案根就是案内的归属边界。嵌套登记的子案可写本案，父案不能写入子案。
+function ancestors(dir: string, boundary: string): string[] {
   const result = [dir];
-  while (path.dirname(dir) !== dir) {
+  while (pathKey(dir) !== pathKey(boundary) && path.dirname(dir) !== dir) {
     dir = path.dirname(dir);
     result.push(dir);
   }
@@ -96,8 +102,9 @@ function resolveTarget(requested: string, root: string, rootReal: string) {
   }
   if (entry(probe)?.isSymbolicLink()) conflict('保存位置不能是符号链接');
   // 同时检查实际路径和选择路径，防止借其他案件下的链接把案内位置伪装为案外。
-  const parents = new Set([...ancestors(real), ...ancestors(probe), ...ancestors(rootReal), ...ancestors(root)]);
-  return { targetPath, targetInsideCase, parents, real };
+  const chain = ancestors(real, rootReal);
+  const parents = new Set([...chain, ...ancestors(probe, isPathInside(root, probe) ? root : rootReal), rootReal, root]);
+  return { targetPath, targetInsideCase, parents, chain };
 }
 
 interface Registration {
@@ -107,24 +114,25 @@ interface Registration {
   mapping_version: number;
 }
 
-function checkOwners(others: Registration[], parents: Set<string>, rootReal: string, targetPath: string) {
+function checkOwners(others: Registration[], parents: Set<string>, rootReal: string) {
   const otherIds = new Set(others.map(item => item.directory_id));
+  const paths = new Set([...parents].map(pathKey));
   const checked = new Set<string>();
   for (const dir of parents) {
     const real = fs.realpathSync.native(dir);
     if (checked.has(real)) continue;
     checked.add(real);
+    paths.add(pathKey(real));
     if (otherIds.has(directoryIdentity(real))) conflict('保存位置或上级目录已登记给另一案件');
     if (real === rootReal) continue;
+    checkConflictCopies(real, /^_案件(?:标识|元数据)/);
     if (entry(caseIdentityMarkerPath(real)) || entry(portableMetadataPath(real)) ||
         entry(legacyProfilePath(real)) || entry(notACaseMarkerPath(real))) {
       conflict('保存位置或上级目录另有案件身份');
     }
   }
   for (const other of others) {
-    const otherPath = normalizeSyncPathNFC(other.root_path);
-    if (parents.has(otherPath) || checked.has(canonicalPathForGuard(otherPath)) ||
-        isPathInside(otherPath, normalizeSyncPathNFC(targetPath))) {
+    if (paths.has(pathKey(other.root_path)) || paths.has(pathKey(canonicalPathForGuard(other.root_path)))) {
       conflict('保存位置或上级目录已归另一案件');
     }
   }
@@ -144,15 +152,19 @@ export function verifyCaseDirectory(caseId: string, options: CaseDirectoryCheck 
     const identity = directoryIdentity(rootReal);
     if (registration.directory_id && registration.directory_id !== identity) conflict('案件目录与登记时的实体不一致');
     verifyRoot(rootReal, portableId, !!registration.directory_id);
-    const directoryToken = digest(caseId, portableId, registration.mapping_version, normalizeSyncPathNFC(rootReal), identity);
+    // 明确指认的无标识旧案在首次写档时按既有规则绑定本机 ID，这不构成换案。
+    const directoryToken = digest(caseId, portableId ?? caseId, registration.mapping_version, normalizeSyncPathNFC(rootReal), identity);
     if (options.expectedDirectory !== undefined && options.expectedDirectory !== directoryToken) conflict('所选案件目录已变更');
     const target = options.targetDir === undefined ? rootReal : options.targetDir;
-    const { targetPath, targetInsideCase, parents, real } = resolveTarget(target, rootPath, rootReal);
-    checkOwners(rows.filter(row => row.id !== caseId), parents, rootReal, targetPath);
-    const snapshot = (dir: string) => digest(directoryToken, normalizeSyncPathNFC(targetPath), normalizeSyncPathNFC(dir), directoryIdentity(dir));
-    if (options.expectedTarget !== undefined &&
-        !ancestors(real).some(dir => snapshot(dir) === options.expectedTarget)) conflict('保存位置或上级目录已变更');
-    const targetToken = snapshot(real);
+    const { targetPath, targetInsideCase, parents, chain } = resolveTarget(target, rootPath, rootReal);
+    checkOwners(rows.filter(row => row.id !== caseId), parents, rootReal);
+    let targetToken = digest(directoryToken, normalizeSyncPathNFC(targetPath));
+    let matched = options.expectedTarget === undefined;
+    for (const dir of chain.reverse()) {
+      targetToken = digest(targetToken, normalizeSyncPathNFC(dir), directoryIdentity(dir));
+      if (options.expectedTarget === targetToken) matched = true;
+    }
+    if (!matched) conflict('保存位置或上级目录已变更');
     const row = getCaseRow(caseId);
     if (!row || row.rootPath !== rootPath || directoryIdentity(rootPath) !== identity) conflict('案件目录在核对期间已变更');
     const profile = mergePortableProfile(row.profile, readPortableCaseMetadata(rootReal)?.profile);
