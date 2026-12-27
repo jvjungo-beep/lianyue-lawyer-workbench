@@ -66,37 +66,69 @@ export function styleKind(item: Pick<Item, 'id' | 'name' | 'docType'>): string {
   return recognized === '未分类' ? `template:${item.id}` : recognized;
 }
 
+// 判断紧随槽位的括注首项。内层的“（全称）”不结束首项，首项有自己的槽位则不倒推。
+function describesSlot(note: string, label: string) {
+  const field = /^(法院|案号)/.exec(note)?.[1];
+  if (field && !label.startsWith(field)) return false;
+  let depth = 0;
+  for (const ch of note) {
+    if (ch === '【') return false;
+    if (depth === 0 && /[；;。，,）)]/.test(ch)) break;
+    if (ch === '（' || ch === '(') depth++;
+    if (ch === '）' || ch === ')') depth--;
+  }
+  return true;
+}
+
 /** 只识别槽位所属的明确语境。同一行可以分别有本案和另案字段。 */
-function currentCaseSlot(before: string, after: string) {
+function currentCaseSlot(before: string, after: string, label: string) {
   const otherCase = /原审|一审|二审|另案|他案|前案|原案|关联案|其他案/;
-  // 紧邻括注只修饰本槽，包括“（【案号】）（系原审案号）”。
-  const suffix = after.match(/^\s*[）)]?\s*(?:[（(](?=[^（()）【】]*[）)])\s*[为是系]?|[为是系])\s*(本案|当前案)?/);
+  const suffix = after.match(/^\s*[）)]?\s*(?:([（(])\s*[为是系]?|[为是系])\s*(本案|当前案)?\s*/);
   if (suffix) {
-    if (after.slice(suffix[0].length).search(otherCase) === 0) return false;
-    if (suffix[1]) return true;
+    const note = after.slice(suffix[0].length);
+    const other = otherCase.exec(note);
+    const foreign = other?.index === 0;
+    if (foreign || suffix[2]) {
+      const description = foreign ? note.slice(other[0].length) : note;
+      if (!suffix[1] || describesSlot(description, label)) return !foreign;
+    }
   }
 
-  // 去掉前一槽的括注，保留“法院（原审）”这类栏名注释。用【】标记含槽的括号组。
-  const prefix = before.replace(/\s/g, '')
-    .replace(/【[^【】]*】([）)]?)(?:[（(][^（()）【】]*[）)])?/g, '【】$1')
-    .replace(/[（(]([^（()）【】]*)[）)]/g, '$1');
-  // 括号中的逗号不截断“另案（案号…，法院…）”。嵌套括号退出后恢复外组。
-  const scopes: boolean[] = [];
-  let current = true;
+  // “另案（…）”只限定新组，“原审案号：（【案号】）”的限定则属于外组。
+  const prefix = before.replace(/\s/g, '').replace(/【[^【】]*】/g, '【】');
+  const scopes: { outer: boolean; suffix: boolean; hasSlot: boolean }[] = [];
+  let current = true, afterSlot = false, outer = true;
   for (const part of prefix.split(/([（()）；;。，,]|【】)/)) {
-    if (part === '（' || part === '(') scopes.push(current);
-    else if (part === '）' || part === ')') {
-      scopes.pop();
-      current = scopes.at(-1) ?? true;
+    if (!part) continue;
+    if (part === '（' || part === '(') {
+      scopes.push({ outer, suffix: afterSlot, hasSlot: false });
+    } else if (part === '）' || part === ')') {
+      const group = scopes.pop();
+      if (group?.hasSlot) {
+        const parent = scopes.at(-1);
+        if (parent) parent.hasSlot = true;
+        current = parent ? group.outer : true;
+      } else if (group?.suffix) current = group.outer;
+      // 无槽的栏名说明（如“（原审）法院”）仍限定紧随其后的字段。
     } else if (part === '【】') {
-      if (scopes.length) scopes[scopes.length - 1] = current;
+      const group = scopes.at(-1);
+      if (group) group.hasSlot = true;
     } else if (/[；;。，,]/.test(part)) {
       if (!scopes.length) current = true;
     } else {
+      const previous = current;
       const clauses = part.split(/本案|当前案/);
       if (clauses.length > 1) current = true;
-      if (otherCase.test(clauses.at(-1)!)) current = false;
+      const qualifier = otherCase.exec(clauses.at(-1)!)?.[0];
+      if (qualifier) current = false;
+      if (/(本案|当前案)$/.test(part) || (qualifier && part.endsWith(qualifier))) {
+        outer = previous;
+        afterSlot = false;
+        continue;
+      }
     }
+    outer = current;
+    afterSlot = part === '【】' || (afterSlot && (part === '）' || part === ')'));
   }
   return current;
 }
@@ -129,7 +161,7 @@ export function fieldsFor(lines: string[], profile?: { caseNumber: string; court
               : role
                 ? role + '姓名'
                 : '待填写');
-      const currentCase = currentCaseSlot(before, after);
+      const currentCase = currentCaseSlot(before, after, label);
       const caseField = (label === '案号' || label === '法院全称') && currentCase;
       let value = caseField ? (label === '法院全称' ? profile?.court : profile?.caseNumber) : '';
       if (label === '案号' && before.endsWith('（') && after.startsWith('）'))

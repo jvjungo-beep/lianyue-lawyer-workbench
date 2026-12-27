@@ -102,6 +102,25 @@ test('批量初始化与双向复用均跳过括号内的另案和原审字段�
   }
 });
 
+test('嵌套异案与同括号多槽不作本案分享来源或目标，独立本案栏仍可分享', () => {
+  const source = doc('来源', ['法院：【法院全称】', '案号：【案号】']);
+  source.values = ['本院', '本号'];
+  for (const line of [
+    '【法院全称】（原审法院（全称））和【案号】（系另案案号（已结））',
+    '（原审案号：（【案号】），法院：【法院全称】）',
+    '【法院全称】（原审法院，案号：【案号】）',
+  ]) {
+    const target = doc('目标', [line]);
+    assert.deepEqual(share([source, target], 0)[1].values, ['', ''], line);
+    target.values = ['外一', '外二'];
+    assert.deepEqual(share([target, doc('空稿', source.lines)], 0)[1].values, ['', ''], line);
+    const mixed = doc('混合', [line + '，本案法院：【法院全称】']);
+    assert.deepEqual(share([source, mixed], 0)[1].values, ['', '', '本院'], line);
+  }
+  const next = doc('后栏另案', ['【法院全称】（原审案号：【案号】）']);
+  assert.deepEqual(share([source, next], 0)[1].values, ['本院', '']);
+});
+
 test('整段身份与金额不自动复用，红旗涵盖同名异角色和不同案号', () => {
   const a = doc('甲', ['申请人：【姓名】', '【保全金额】', '【案号】']),
     b = doc('乙', ['被申请人：【姓名】', '【请求金额】', '【案号】']);

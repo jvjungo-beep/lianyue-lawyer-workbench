@@ -81,6 +81,37 @@ test('无本案预填栏时保留原案件作用域且不请求概况，混合�
     [['', ''], ['', '', ''], ['新院']]);
 });
 
+test('异案嵌套限定不用概况，遇到独立本案栏只读一次且不误填前后相邻栏', async () => {
+  const old = { caseId: '甲', court: '旧院', caseNumber: '旧号' } as CaseProfile;
+  const a = item('other', '嵌套', 'a'), b = item('other', '同组', 'b'), c = item('other', '混合', 'c');
+  const lines = {
+    a: ['法院：【法院全称】（原审法院（全称））', '案号：【案号】（另案案号（已结））',
+      '（原审案号：（【案号】），法院：【法院全称】）'],
+    b: ['【法院全称】（原审法院，案号：【案号】）', '【案号】(系另案案号(已结),法院：【法院全称】)'],
+    c: ['【法院全称】（另案案号：【案号】）', '原审法院：【法院全称】（本案案号（已结）：【案号】）'],
+  };
+  const read = async (id: string) => ({ lines: lines[id as keyof typeof lines] });
+  let calls = 0;
+  const fail = async () => { calls++; throw Error('503'); };
+  for (const choices of [[a], [b], [a, b]]) {
+    const group = await readDraftInputs(choices, old, read, fail);
+    assert.equal(group.profile, old);
+    for (const doc of group.templates) {
+      assert(fieldsFor(doc.lines, old).every(f => !f.caseField && !f.value && !f.reuseKey));
+    }
+  }
+  assert.equal(calls, 0);
+  await assert.rejects(readDraftInputs([a, b, c], old, read, fail), /重试/);
+  assert.equal(calls, 1);
+  const retry = await readDraftInputs([a, b, c], old, read, async () => {
+    calls++;
+    return { profile: { ...old, court: '新院', caseNumber: '新号' } };
+  });
+  assert.equal(calls, 2);
+  assert.deepEqual(retry.templates.map(t => batchDoc(t.item, t.lines, retry.profile).values),
+    [['', '', '', ''], ['', '', '', ''], ['新院', '', '', '新号']]);
+});
+
 test('separate withdrawal, counterclaim and pre-action applications', () => {
   assert.equal(kindOf('申请书（申请撤回起诉用）'), 'withdraw');
   assert.equal(kindOf('申请书（申请撤回反诉用）'), 'other');
@@ -227,6 +258,27 @@ test('另案括号中的逗号不截断限定，闭括号或明确本案时恢�
   }
   const nested = '本案（案号：【案号】，另案（法院：【法院全称】），法院：【法院全称】）';
   assert.deepEqual(fieldsFor([nested], profile).map(f => f.value), ['本案号', '', '本院']);
+});
+
+test('嵌套限定随所属栏位及外组生效，另一栏的前缀不倒推给当前栏', () => {
+  const profile = { caseNumber: '本号', court: '本院' };
+  for (const [line, values] of [
+    ['（原审法院（全称））：【法院全称】', ['']],
+    ['【案号】（系原审案号（民事））及法院：【法院全称】', ['', '本院']],
+    ['（原审案号：（【案号】），法院：【法院全称】）案号：【案号】', ['', '', '本号']],
+    ['(另案法院:(【法院全称】),案号:【案号】,本案法院:【法院全称】)', ['', '', '本院']],
+    ['【案号】（另案法院（全称）：【法院全称】）', ['本号', '']],
+    ['【法院全称】（另案法院：【法院全称】，案号：【案号】）', ['本院', '', '']],
+    ['【法院全称】（原审法院（全称）：【法院全称】）', ['本院', '']],
+    ['【案号】(另案案号(已结):【案号】)', ['本号', '']],
+    ['【法院全称】（原审法院（全称），案号：【案号】）', ['', '']],
+    ['【案号】（原审案号，法院：【法院全称】，本案案号：【案号】）', ['', '', '本号']],
+    ['原审（法院：【法院全称】，本案（案号：【案号】），案号：【案号】）', ['', '本号', '']],
+    ['本案（案号：【案号】，另案（法院：【法院全称】），法院：【法院全称】）', ['本号', '', '本院']],
+    ['本案（案号：【案号】及另案（法院：【法院全称】），法院：【法院全称】）', ['本号', '', '本院']],
+  ] as const) {
+    assert.deepEqual(fieldsFor([line], profile).map(f => f.value), values, line);
+  }
 });
 
 test('空白主体推断不误判签名行，并保留证件、日期、案号和法院推断', () => {
