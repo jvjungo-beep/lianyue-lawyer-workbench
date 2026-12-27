@@ -319,8 +319,28 @@ const explicitPercent = new RegExp(
 // 比例区间可共用一次单位。连接符后允许重复横线和任意限额说明，遇下一个数字或分句即止。
 // 到账、到款等是收款条件。独立期数里的第二个数也会隔开该区间与实际比例。
 const rangeConnector = /(?:[至~〜—–−―‐‑‒…-]|到(?!账|帳|帐|款|期|手|位))[^\d零一二三四五六七八九十百%,;、。；.!?！？]*/;
-const lowerEndpoint = new RegExp(/[\d零一二三四五六七八九十百]\)?%?\)?(?:\(不?含\))?/.source + rangeConnector.source + '$');
-const upperEndpoint = new RegExp(/^\)?(?:\(不?含\))?/.source + rangeConnector.source + /[\d零一二三四五六七八九十百]/.source);
+const lowerEndpoint = new RegExp(/[\d零一二三四五六七八九十百]\)?%?\)? */.source + rangeConnector.source + '$');
+const upperEndpoint = new RegExp(/^\)? */.source + rangeConnector.source + /[\d零一二三四五六七八九十百]/.source);
+
+// 仅在判断区间相邻性时跳过端点后成对的附注。保留原偏移，附注内的比例仍须逐一核对。
+function riskRangeText(text: string): string {
+  const pairs: Record<string, string> = { '(': ')', '[': ']', '【': '】', '〔': '〕' };
+  const stack: string[] = [];
+  let start = 0;
+  const view = text.split('');
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (pairs[c]) {
+      if (!stack.length && !/[\d零一二三四五六七八九十百%) ]/.test(view[i - 1] ?? '')) continue;
+      if (!stack.length) start = i;
+      stack.push(pairs[c]);
+    } else if (c === stack.at(-1)) {
+      stack.pop();
+      if (!stack.length) view.fill(' ', start, i + 1);
+    }
+  }
+  return view.join('');
+}
 
 /** 不从描述反推结构化比例；文字可不同，所有明确比例都须与已核实的比例相等。 */
 function pureRiskDescriptionMatches(description: string, percent: number): boolean {
@@ -329,9 +349,11 @@ function pureRiskDescriptionMatches(description: string, percent: number): boole
     .replace(/(百分之[0-9０-９]+(?:[.．][0-9０-９]+)?)，(?=[0-9０-９]+(?:[.．][0-9０-９]+)?[%％])/g, '$1、')
     .normalize('NFKC');
   const normalized = Array.from(compact, (c) => riskNumerals[c] ?? c).join('');
+  const rangeText = riskRangeText(normalized);
   let matches = true;
   const remaining = normalized.replace(explicitPercent, (match: string, after: string, before: string, offset: number) => {
-    if (lowerEndpoint.test(normalized.slice(0, offset)) || upperEndpoint.test(normalized.slice(offset + match.length))) {
+    if (lowerEndpoint.test(normalized.slice(0, offset)) || upperEndpoint.test(normalized.slice(offset + match.length)) ||
+        lowerEndpoint.test(rangeText.slice(0, offset)) || upperEndpoint.test(rangeText.slice(offset + match.length))) {
       matches = false;
     }
     const value = String(after || before).replace(/[()]/g, '');

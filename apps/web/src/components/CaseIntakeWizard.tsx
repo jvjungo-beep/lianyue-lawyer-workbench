@@ -603,8 +603,11 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
       }
       if (!created.target) throw new Error('请重新打开委托手续核对保存位置');
       const { expectedDirectory, expectedTarget } = created.target;
+      const { patch: proposedPatch } = planIntakeProfileSync(created.profile, created.profile, {
+        ...form, attorney: payload.expectedLawyerNames.join('、')
+      });
       const check = await api.validateRetainerRequest(created.caseId, {
-        ...payload, expectedDirectory, expectedTarget, includeIntakeProfile: true
+        ...payload, expectedDirectory, expectedTarget, includeIntakeProfile: true, proposedPatch
       });
       if (!isCurrent()) return;
       if (!check.ok) throw Object.assign(new Error(check.issues[0]?.message || '请核对委托手续资料'), { fieldPaths: check.issues });

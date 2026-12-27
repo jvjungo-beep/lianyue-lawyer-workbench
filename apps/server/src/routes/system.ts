@@ -337,6 +337,8 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     const caseRow = getCaseRow(doc.caseId);
     if (!caseRow) return reply.code(404).send({ error: '案件不存在' });
     const absPath = resolveSafeCasePath(caseRow.rootPath, doc.relPath);
+    const retainer = readRetainerDownload(doc, caseRow.rootPath);
+    if (retainer) return reply.type(MIME_BY_EXT['.docx']).send(retainer);
     const cacheDir = resolveSafeCasePath(caseRow.rootPath, '.litigation_index');
     const previewPath = await ensureDocxPreviewFile(absPath, doc.ext, cacheDir);
     if (!previewPath || !fs.existsSync(previewPath)) {
