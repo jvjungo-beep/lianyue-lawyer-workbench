@@ -98,7 +98,8 @@ class Tables(unittest.TestCase):
     def test_month_width_and_range_endpoints_preserve_quote_boundaries(self):
         event = self.data["events"][0]
         for time in ("2026/6/1 -2025/4/3", "2025-04-03- 2026-06-01", "２０２５／０４／０３",
-                     "2025-04-03T09：30", "2026年6月1日-2025-04", "2025-04", "２０２５年４月"):
+                     "2025-04-03T09：30", "2026年6月1日-2025-04", "2026.6.1 早-2025.04.03午后",
+                     "2026-06-01晚 -2025-04-03早", "2026年6月1日上午九时十分-2025/04/03", "2025-04", "２０２５年４月"):
             event["time"] = time
             with self.subTest(time=time), self.assertRaisesRegex(ValueError, "2025 年依据"):
                 render_records(self.data, self.text)
