@@ -121,6 +121,9 @@ export function evidence(
     if (!v || v.length > 1500 || !q.includes(v) || q.length > 2000 || q.includes('〔第 ')) continue;
     const where = s.text.indexOf(q);
     if (where < 0) continue;
+    const role = fields[r.index]?.role;
+    const sourceRole = role && roleBefore(s.text, where + q.indexOf(v));
+    if (sourceRole && sourceRole !== role) continue;
     if (nameFieldConflict(fields, r.index, v) && !wholeIdentity(r.index)) continue;
     const page = s.text
       .slice(0, where)

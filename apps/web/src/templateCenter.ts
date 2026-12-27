@@ -6,7 +6,7 @@ import {
 } from '@litigation/shared';
 import type { Item } from './api/templateCenter';
 import { category } from './personalStyle';
-import { isPartyNameLabel, joinsPartyNames, roleBefore } from './templateEvidence';
+import { confirmedFieldKey, isPartyNameLabel, joinsPartyNames, roleBefore, type Hit } from './templateEvidence';
 
 /** @deprecated 新组件应使用 docTypeOf(item)，名称推断仅保留给尚未接线的旧组件。 */
 export function kindOf(name: string) {
@@ -195,7 +195,7 @@ export function fieldsFor(lines: string[], profile?: { caseNumber: string; court
         (/^(姓名|名称|姓名或名称)$/.test(label) || hint === '住所地' || hint === role + '姓名');
       const reuseKey = caseField ? label : partyField ? role + '/' + hint : '';
       const reuseNote = !currentCase && (profileLabel || role) ? '有其他案件或审级限定，请逐栏核对，不复用本案信息。' : '';
-      return { row, label: hint, value: value || '', role, reuseKey, reuseNote, caseField };
+      return { row, label: hint, value: value || '', role, reuseKey, reuseNote, caseField, currentCase };
     });
   });
   for (const field of fields) {
@@ -205,4 +205,44 @@ export function fieldsFor(lines: string[], profile?: { caseNumber: string; court
     }
   }
   return fields;
+}
+
+// 仅保存在当前模板中心会话。重读时用原模板和栏位重新判断，不能只相信旧的复用键。
+export type ConfirmedSource = Omit<Hit, 'source' | 'index'> & {
+  key: string;
+  docId: string;
+  text: string;
+  origin?: { lines: string[]; index: number };
+};
+
+/** 材料中的明确异案限定与模板同样处理。不能据“另案”二字断定两份材料是同一案。 */
+export function sourceScopeMatches(
+  field: ReturnType<typeof fieldsFor>[number] | undefined,
+  text: string,
+  { quote, value }: Pick<Hit, 'quote' | 'value'>,
+) {
+  if (!field || (!field.role && field.label !== '案号' && field.label !== '法院全称')) return true;
+  if (!field.currentCase || !quote.includes(value) || !text.includes(quote)) return false;
+  const offset = text.indexOf(quote) + quote.indexOf(value);
+  return currentCaseSlot(text.slice(0, offset), text.slice(offset + value.length), field.label);
+}
+
+export function confirmedSourceMatches(old: ConfirmedSource, text: string, target: ReturnType<typeof fieldsFor>, index: number) {
+  const { origin, key, value, quote } = old;
+  if (!key || !value || !quote?.includes(value) || old.text !== text || !text.includes(quote)) return false;
+  if (!target[index] || confirmedFieldKey(target, index, {}, value) !== key) return false;
+  if (!sourceScopeMatches(target[index], text, old)) return false;
+  const offset = text.indexOf(quote) + quote.indexOf(value);
+  const sourceRole = roleBefore(text, offset);
+  const { role, label } = target[index];
+  if (role && sourceRole && sourceRole !== role) return false;
+  if (origin) {
+    const fields = fieldsFor(origin.lines);
+    return !!fields[origin.index] && confirmedFieldKey(fields, origin.index, {}, value) === key;
+  }
+  // 旧会话没有原模板坐标，仅采信原文中唯一且直接标明的角色或案号、法院栏。
+  if (text.indexOf(quote) !== text.lastIndexOf(quote) || quote.indexOf(value) !== quote.lastIndexOf(value)) return false;
+  const before = text.slice(0, offset);
+  if (role) return sourceRole === role && isPartyNameLabel(label);
+  return label === '案号' ? /案号\s*[：:]\s*$/.test(before) : /法院(?:全称)?\s*[：:]\s*$/.test(before);
 }

@@ -142,6 +142,13 @@ test('M7-23 地址标签内的软空白、右括号和相邻说明不让整串�
     rows.map(r => r.value));
 });
 
+test('M7-24 直接标有相对方角色的原文不作本方姓名候选，保留同角色原文', () => {
+  const fields = fieldsFor(['申请人：【姓名】', '被申请人：【姓名】']);
+  const text = '被\n申请人：乙';
+  const raw = JSON.stringify([0, 1].map(index => ({ index, value: '乙', quote: '乙', source: 0 })));
+  assert.deepEqual(evidence(raw, [{ text, name: '材料' }], ['姓名', '姓名'], fields).map(h => h.index), [1]);
+});
+
 test('材料实际变化使旧候选引用失效，迟到的旧材料结果不得写回', () => {
   const old: EvidenceReviewState = {
     materialKey: 'material-v1',
