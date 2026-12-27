@@ -194,7 +194,7 @@ def _party_detail_lines(inp, plaintiff, party_type, legal_rep, legal_rep_positio
             fields.append('与委托人关系：' + party['relationship'])
         prefix = '委托人' if total == 1 else f'委托人（{idx}）'
         lines.append(prefix + '：' + party['name'] + '（' + '；'.join(fields) + '）')
-    return organizations, '；'.join(lines)
+    return parties, organizations, '；'.join(lines)
 
 
 def _criminal_stages(value):
@@ -267,9 +267,7 @@ def normalize_342(inp):
             if second_raw:
                 second_amount = _money(second_raw)
                 fi['second_instance_fee_short'] = second_amount['upfront_short'].replace('¥', '')
-            else:
-                pending.append('二审阶段律师费未填写，已在文书中留空待补')
-    organizations, party_details = _party_detail_lines(inp, p['plaintiff'], party_type, p['legal_rep'], p['legal_rep_position'])
+    parties, organizations, party_details = _party_detail_lines(inp, p['plaintiff'], party_type, p['legal_rep'], p['legal_rep_position'])
     org_party = organizations[0] if organizations else None
     credit_code = (org_party or {}).get('credit_code') or '______'
     cause = re.sub(r'纠纷$', '', p['cause'])
@@ -306,7 +304,7 @@ def normalize_342(inp):
         'STAGE_DESC': last + ('阶段' if last in ('侦查', '审查起诉') else '') + '终结',
     }
     group = '刑事' if case_type == 'criminal' else ('公司委托' if party_type == 'organization' else '个人委托')
-    return {'input': p, 'case_type': case_type, 'party_type': party_type, 'fee_type': fee_type, 'fee_info': fi, 'replacements': reps, 'group': group, 'pending_items': pending, 'organizations': organizations}
+    return {'input': p, 'case_type': case_type, 'party_type': party_type, 'fee_type': fee_type, 'fee_info': fi, 'replacements': reps, 'group': group, 'pending_items': pending, 'parties': parties, 'organizations': organizations}
 
 
 def _set_paragraph_text(p, text):
@@ -457,10 +455,22 @@ def generate_342(inp, out_dir):
     for pid in proc_ids:
         if pid not in proc_map:
             fail('未知程序性文书模板：' + str(pid))
-    if any(entry['kind'] == 'legal_rep_certificate' for entry in selected):
+    selected_kinds = {entry['kind'] for entry in selected}
+    if 'legal_rep_certificate' in selected_kinds:
         legacy.validate_certificate_parties(inp)
-    if any(entry['kind'] == 'meeting_letter' for entry in selected) and legacy._is_placeholder(norm['input']['detention']):
-        norm['pending_items'].append('补充监管场所后再出具会见信正式签署版')
+    pending = norm['pending_items']
+    if norm['case_type'] == 'criminal':
+        pending.extend(legacy._criminal_pending_items(norm['input'], selected_kinds))
+    if selected_kinds & {'civil_contract', 'civil_contract_org'} and norm['fee_type'] == 'fixed' and not norm['input']['second_instance_fee']:
+        pending.append('二审阶段律师费未填写，已在文书中留空待补')
+    if selected_kinds & {'civil_authorization', 'civil_authorization_org'}:
+        for party in norm['parties']:
+            fields = [('id_no', '身份证号码')]
+            if party['party_type'] == 'organization':
+                fields = [('credit_code', '统一社会信用代码'), ('legal_rep', '法定代表人姓名'), ('legal_rep_position', '法定代表人职务')]
+            for key, label in fields:
+                if legacy._is_placeholder(party[key]):
+                    pending.append(f"补充委托人{party['name']}的{label}后再签署授权委托书")
     out_dir.mkdir(parents=True, exist_ok=True)
     files = {}
     manifest = {}

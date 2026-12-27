@@ -1286,6 +1286,20 @@ def _validate_case_no(params: dict) -> None:
     params["case_no"] = text
 
 
+def _criminal_pending_items(params: dict, kinds) -> list:
+    items = []
+    if "meeting_letter" in kinds and _is_placeholder(params.get("detention")):
+        items.append("补充监管场所后再出具会见信正式签署版")
+    if "criminal_authorization" in kinds:
+        if _is_placeholder(params.get("client_id_no")):
+            items.append("补充委托人身份证号码后再签署刑事授权委托书")
+        if _is_placeholder(params.get("client_phone")):
+            items.append("补充委托人联系电话后再签署刑事授权委托书")
+        if _is_placeholder(params.get("client_relationship")):
+            items.append("补充委托人与在押人员关系后再签署刑事授权委托书")
+    return items
+
+
 def _pending_items(params: dict, kinds) -> list:
     items = []
     if params["case_type"] == "legal_counsel":
@@ -1293,14 +1307,7 @@ def _pending_items(params: dict, kinds) -> list:
         if params.get("counsel_term_warning"):
             items.append(params["counsel_term_warning"])
     if params["case_type"] == "criminal":
-        if "meeting_letter" in kinds and _is_placeholder(params.get("detention")):
-            items.append("补充监管场所后再出具会见信正式签署版")
-        if "criminal_authorization" in kinds and _is_placeholder(params.get("client_id_no")):
-            items.append("补充委托人身份证号码后再签署刑事授权委托书")
-        if "criminal_authorization" in kinds and _is_placeholder(params.get("client_phone")):
-            items.append("补充委托人联系电话后再签署刑事授权委托书")
-        if "criminal_authorization" in kinds and _is_placeholder(params.get("client_relationship")):
-            items.append("补充委托人与在押人员关系后再签署刑事授权委托书")
+        items.extend(_criminal_pending_items(params, kinds))
     elif params["case_type"] == "civil":
         if "law_firm_letter" in kinds and _is_placeholder(params.get("court")):
             items.append("补充办案机关后再出具律师事务所函正式签署版")
