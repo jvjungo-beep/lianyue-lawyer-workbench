@@ -1,4 +1,4 @@
-import { detectStyle } from './referenceStyle';
+import { detectStyle, styleAnalysisText } from './referenceStyle';
 import {
   cleanPersonalStyleText,
   isSafePersonalStyleText as sharedIsSafePersonalStyleText,
@@ -82,7 +82,8 @@ export function isPersonalStyleDirty({
 }
 
 export function features(text: string) {
-  return [...new Set([...detectStyle(text), ...personalStyleWordingCandidates(text).slice(0, 15)])].slice(0, 25);
+  const wording = personalStyleWordingCandidates(styleAnalysisText(text));
+  return [...new Set([...detectStyle(text), ...wording.slice(0, 15)])].slice(0, 25);
 }
 export function ranked(profile: Profile, context: string) {
   const keys = topics.filter((x) => context.includes(x));
