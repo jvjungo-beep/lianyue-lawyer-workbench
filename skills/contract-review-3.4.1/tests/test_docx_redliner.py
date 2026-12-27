@@ -302,7 +302,8 @@ class Redline(unittest.TestCase):
             ([body, date_clause], [body, date_clause], []),
             ([body + '甲方（盖章）后生效。'], [body + '甲方（盖章）后生效。'], []),
         ]
-        for field in ('签署日期：____年__月__日', '签约日期 2026年12月22日', '签订日期：2026-12-22', '签署日期：'):
+        for field in ('签署日期：____年__月__日', '签约日期 2026年12月22日', '签订日期：2026-12-22', '签署日期：',
+                      '签署日期：　　', '签署日期　：　　年　　月　　日　　', '签订日期：　2026-12-22　'):
             cases.append(([body, field] + seals, [body], [field] + seals))
         for i, (source, before, after) in enumerate(cases):
             with self.subTest(source=source):

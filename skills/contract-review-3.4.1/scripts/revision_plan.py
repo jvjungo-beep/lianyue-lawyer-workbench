@@ -24,10 +24,11 @@ _SEAL_LABEL = _PARTY_SIGNATURE + r'\s*[（(]\s*' + _SIGNING + r'\s*[）)]'
 # Without a colon, require the entire suffix to consist of seal labels and blanks.
 _EXPLICIT_SIGNATURE = re.compile(_FIELD_START + _SEAL_LABEL
                                  + r'(?:\s*[:：]|(?:[＿_—\-\s]*' + _SEAL_LABEL + r')*[＿_—\-\s:：]*$)')
-_DATE_VALUE = r'[＿_—\-\s]*(?:\d{4}\s*)?年[＿_—\-\s]*(?:\d{1,2}\s*)?月[＿_—\-\s]*(?:\d{1,2}\s*)?日[ \t]*'
+_DATE_VALUE = r'[＿_—\-\s]*(?:\d{4}\s*)?年[＿_—\-\s]*(?:\d{1,2}\s*)?月[＿_—\-\s]*(?:\d{1,2}\s*)?日[^\S\n]*'
 _DATE_ONLY = re.compile(_DATE_VALUE)
-_DATE_FIELD = re.compile(_FIELD_START + r'(?:签署|签订|签约)日期(?:[ \t]*[:：])?'
-                         + r'(?:' + _DATE_VALUE + r'|[ \t]*\d{4}[-./]\d{1,2}[-./]\d{1,2}[ \t]*|[＿_—\- \t]*)(?=\n|$)')
+_DATE_FIELD = re.compile(_FIELD_START + r'(?:签署|签订|签约)日期(?:[^\S\n]*[:：])?'
+                         + r'(?:' + _DATE_VALUE + r'|[^\S\n]*\d{4}[-./]\d{1,2}[-./]\d{1,2}[^\S\n]*'
+                         + r'|(?:[＿_—-]|[^\S\n])*)(?=\n|$)')
 _SIGNATURE_PATTERNS = _SECTION_TRANSITIONS + [
     _EXPLICIT_SIGNATURE,
     re.compile(_FIELD_START + _PARTY_SIGNATURE +
