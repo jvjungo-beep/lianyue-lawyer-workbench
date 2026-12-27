@@ -205,6 +205,8 @@ class ProcessingSources(unittest.TestCase):
             "A.txt 页码 ：２", "A.txt Ｐ２", "A.txt Ｐａｇｅ ２", "文件名：“A.txt” 2页",
             "A.txt 第1、2页", "A.txt 第1页、2页", "A.txt 第一、二页", "A.txt 第1，1，2页",
             "A.txt P1-2", "A.txt Page 1–2", "A.txt 页码：1、2", "A.txt 第1页至2页",
+            "A.txt P1-2（签收段）", "A.txt Page 1–2(签收段)", "A.txt 页码 ：1、2（签收段）",
+            "A.txt P1，2，123 号回执", "A.txt P2，2025 年 4 月 3 日签收。",
         )):
             with self.subTest(locator=locator):
                 self.provider.add("A", ["2026年6月1日 签收", "第二页"], "v%d" % index)
@@ -327,6 +329,8 @@ class ProcessingSources(unittest.TestCase):
             "A.txt 签收段", "A.txt 第一页", "A.txt 第1/2页", "A.txt 第1页（共2页）", "A.txt：1页",
             "A.txt Ｐ１", "A.txt 页码 ：１", "文件名：A.txtＰ１", "A.txt P1，2026年收件（编号 XP2）",
             "A.txt 第1页 第2段", "A.txt 第1页，2万元收据",
+            "A.txt P1，123 号回执", "A.txt P1，123号回执", "A.txt P1，2025 年 4 月 3 日签收。",
+            "A.txt P1（签收段）",
         )):
             with self.subTest(locator=locator):
                 self.provider.add("A", ["签收", "寄出"], "v%d" % index)

@@ -148,7 +148,9 @@ _CHINESE_PAGES = re.compile(
 )
 _LABELLED_PAGES = re.compile(
     rf"(?<![A-Za-z0-9])(?:p(?:age)?\.?|页码)\s*:?\s*"
-    rf"(\d+(?:\s*{_PAGE_SEPARATOR}\s*\d+(?=$|[\s、,。;；)）页]|{_PAGE_SEPARATOR}))*)(?![A-Za-z0-9])",
+    # 括注前仍是页号。后接“号”“年”的数字属于编号或日期，空格不改变其含义。
+    rf"(\d+(?:\s*{_PAGE_SEPARATOR}\s*\d+(?!\s*[号年])"
+    rf"(?=$|[\s、,。;；()（）页]|{_PAGE_SEPARATOR}))*)(?![A-Za-z0-9])",
     re.I,
 )
 
