@@ -605,10 +605,15 @@ class LlmReviewTests(unittest.TestCase):
         for ask in ('您代表哪一方？', '是否保持通用审查？', '您代表甲方还是乙方？'):
             d['questions'][0]['ask'] = ask
             self.compile_ok(d, role='通用')
-        for ask in ('付款期多少天？', '撇开审查立场，甲方与乙方哪天付款？'):
+        for ask in ('付款期多少天？', '撇开审查立场，甲方与乙方哪天付款？', '您代表甲方、乙方的付款期为多少天？'):
             bad = copy.deepcopy(d)
             bad['questions'][0]['ask'] = ask
             self.assert_invalid(bad, '实际询问立场', role='通用')
+        common = copy.deepcopy(d)
+        common['findings'][0]['analysis'] = '签收时间不明将导致双方的付款期限均难以确定。'
+        self.compile_ok(common, role='通用')
+        common['findings'][0]['options']['primary'] = '我\n司无责'
+        self.assert_invalid(common, '站边', role='通用')
         for key, value in [('analysis', '甲方应坚持付款条件。'), ('category', '我方利益最大化'),
                            ('title', '对方必须付款，我司概不负责'), ('title', '我 司概不负责'),
                            ('recommendation', '不写回原因：对方必须让步。')]:
