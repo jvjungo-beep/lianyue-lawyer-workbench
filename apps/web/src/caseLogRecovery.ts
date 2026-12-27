@@ -234,3 +234,25 @@ export function verifiedBackupIdForCase(caseId: string, portableCaseId?: string)
     return value.backupId && matches ? value.backupId : undefined;
   } catch { return undefined; }
 }
+
+
+// M2.3 个人空间 V2 编辑器/纠错/回执辅助（实现见 logPersonalV2，统一从此处引用）。
+export {
+  buildThreeWayComparison,
+  resolveThreeWayChoice,
+  classifyWorkLogReceiptV2,
+  verifyWorkLogReceiptV2,
+  validatePersonalDeleteConfirmation,
+  switchPersonalProfile,
+  applyOperationErrorV2,
+  shouldDiscardPersonalDraftV2,
+  summarizeTwoDeviceRestore,
+  mapDraftToView
+} from './logPersonalV2';
+export type {
+  ThreeWayComparison,
+  ThreeWaySource,
+  PersonalLogViewState,
+  PersonalLogDraftView,
+  PersonalLogAudienceChoice
+} from './logPersonalV2';

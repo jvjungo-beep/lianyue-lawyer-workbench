@@ -14,7 +14,8 @@ import {
 } from '@litigation/shared';
 import { RETAINER_AGENT_TOOL_DESCRIPTION, RETAINER_AGENT_TOOL_NAME, RETAINER_AGENT_TOOL_PARAMETERS } from '@litigation/shared';
 import { getEffectiveChatApiKey, runtimeConfig, WORKSPACE_ROOT } from './config.js';
-import { listCaseLogs } from './caseLogService.js';
+import { listWorkLogsForAgentContext } from './modules/teamCollab/logQuery.js';
+import { getDb } from './db.js';
 import { listDeadlines } from './workflowService.js';
 import {
   canUseDshRuntime,
@@ -670,7 +671,7 @@ function buildCaseContextPreamble(
 
   if (options?.channel === 'todos_logs') {
     const deadlines = listDeadlines(profile.caseId);
-    const logs = listCaseLogs(profile.caseId);
+    const logs = listWorkLogsForAgentContext(getDb(), profile.caseId);
     const deadlineLines = deadlines.length
       ? deadlines.map((d) =>
           `- [${d.id}] (${d.status === 'pending' ? '待办' : d.status === 'done' ? '已办结' : '已取消'}) ${d.eventDate}${d.eventTime ? ` ${d.eventTime}` : ''} | ${d.eventType} | ${d.title}${d.place ? ` | 地点:${d.place}` : ''}${d.result ? ` | 结果:${d.result}` : d.notes ? ` | 备注:${d.notes}` : ''}`

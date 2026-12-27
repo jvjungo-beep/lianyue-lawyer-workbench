@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import type {
+  CaseLogEntry,
   LogBackupInventory,
   LogBackupInventoryFile,
   LogBackupInventoryGroup,
@@ -14,11 +15,11 @@ import type {
   LogExportPreview
 } from '@litigation/shared';
 import { digestCollabContent } from '@litigation/shared';
-import { getDb } from '../../db.js';
+import { getDb, getCaseRow } from '../../db.js';
 import { runtimeConfig, WORKSPACE_ROOT } from '../../config.js';
 import { collabMode, readRemoteCollabConfig } from './remoteConfig.js';
 import { ensureCollabLocalSchema, writeCollabLocalTransaction } from './localStore.js';
-import { remoteCollabRequest } from './remoteClient.js';
+import { RemoteCollabError, remoteCollabRequest } from './remoteClient.js';
 import {
   LogBackupError,
   LogBackupService,
@@ -31,6 +32,13 @@ import {
 } from './logBackup.js';
 import { snapshotContentDigest, workbenchBackupProvider } from './logBackupProvider.js';
 import { portableCase } from './cases.js';
+import {
+  LogBackupError as LogBackupRuntimeError, assertV2BackupEligible, assertV2BackupManifestClean, v2BackupPackageHeader
+} from './logBackup.js';
+import { ensureLogLocalSchemaV2, getProfilePublicV2, listProjectionRowsV2 } from './logLocalStoreV2.js';
+import { assertWorkLogProfileReadableV2 } from './logSyncV2.js';
+import { workLogV2Request } from './logRemoteV2Client.js';
+import { assertCaseNotV2LegacyExport, resolveCaseMappingForProfile } from './logQuery.js';
 
 function safety(): LogBackupSafetyOptions {
   return { repositoryRoots: [WORKSPACE_ROOT], caseStorageRoots: [runtimeConfig.caseStorageRoot] };
@@ -176,6 +184,8 @@ export async function createLogBackupPlan(input: {
   ensureCollabLocalSchema(db);
   if (collabMode() !== 'remote' && input.scope === 'team') throw new Error('本机模式没有中央团队事实源');
   const scope = normalizeScope(input.caseIds, input.unassignedLogIds);
+  // 已由个人空间同步接管的案件：旧本机/团队备份入口拒绝，避免绕过 V2 策略与对客边界。
+  for (const caseId of scope.caseIds) assertCaseNotV2LegacyExport(db, caseId);
   const subjectId = subjectFor(input.scope);
   const centralScope = input.scope === 'team'
     ? { caseIds: scope.caseIds.map(caseId => portableCase(caseId)), unassignedLogIds: [...scope.unassignedLogIds] }
@@ -684,5 +694,146 @@ export async function getLogBackupInventory(): Promise<LogBackupInventory> {
     ],
     warnings,
     cleanupExecution: 'disabled'
+  };
+}
+
+
+// ─── M2.4 个人空间 V2 备份清单预览（策略校验 + 固定快照 + 洁净清单） ──────────
+export async function createV2LogBackupPlan(input: {
+  profileId: string; caseId?: string; localCaseId?: string; portableCaseId?: string; destinationId?: string;
+}): Promise<LogExportPreview> {
+  const db = getDb();
+  ensureLogLocalSchemaV2(db);
+  const profile = getProfilePublicV2(db, input.profileId);
+  if (!profile) throw new RemoteCollabError('未找到本机同步分区', 404, 'PROFILE_NOT_FOUND');
+  if (profile.spaceKind !== 'personal' || !profile.featureFlags.personalSync) {
+    throw new RemoteCollabError('该工作区个人日志同步开关未开启', 403, 'FEATURE_DISABLED');
+  }
+  assertWorkLogProfileReadableV2(db, input.profileId);
+  const mapping = resolveCaseMappingForProfile(db, input.profileId, {
+    ...(input.caseId || input.localCaseId ? { localCaseId: input.caseId || input.localCaseId } : {}),
+    ...(input.portableCaseId ? { portableCaseId: input.portableCaseId } : {})
+  });
+  if (mapping.ambiguous) throw new RemoteCollabError('案件映射待匹配，不能备份', 409, 'CASE_MAPPING_PENDING');
+  if (!mapping.portableCaseId || !mapping.localCaseId) {
+    throw new RemoteCollabError('备份必须明确已核验并关联本机卷宗的案件', 409, 'CASE_MAPPING_REQUIRED');
+  }
+  const local = getCaseRow(mapping.localCaseId);
+  if (!local) throw new RemoteCollabError('案件不存在', 404, 'CASE_NOT_FOUND');
+
+  const pages: Array<{
+    snapshotId: string; purpose: string; watermark: number; manifestDigest: string;
+    totalCount: number; nextPageToken?: string | null;
+    items: Array<{ objectType: string; objectId: string; revision: number; deleted: boolean; payload: Record<string, unknown>; versions?: Array<Record<string, unknown>> }>;
+  }> = [];
+  let snapshotId = '';
+  let pageToken = '';
+  for (let index = 0; index < 1000; index += 1) {
+    const query = pageToken
+      ? `purpose=log_backup&snapshotId=${encodeURIComponent(snapshotId)}&pageToken=${encodeURIComponent(pageToken)}&pageSize=100`
+      : `purpose=log_backup&portableCaseId=${encodeURIComponent(mapping.portableCaseId)}&pageSize=100`;
+    const raw = await workLogV2Request<typeof pages[number]>(input.profileId, {
+      method: 'GET', path: `/v2/workspaces/${encodeURIComponent(profile.workspaceId)}/snapshot?${query}`
+    });
+    if (!snapshotId) snapshotId = raw.snapshotId;
+    pages.push(raw);
+    pageToken = raw.nextPageToken || '';
+    if (!pageToken) break;
+  }
+  const first = pages[0];
+  if (!first) throw new RemoteCollabError('备份快照为空', 409, 'EXPORT_SNAPSHOT_CHANGED');
+  if (pages.some((page) => page.snapshotId !== first.snapshotId || page.watermark !== first.watermark
+    || page.manifestDigest !== first.manifestDigest || page.totalCount !== first.totalCount)) {
+    throw new RemoteCollabError('备份快照分页不属于同一授权水位', 409, 'EXPORT_SNAPSHOT_CHANGED');
+  }
+  const verified = await workLogV2Request<{
+    valid?: boolean; snapshotId?: string; watermark?: number; manifestDigest?: string; totalCount?: number;
+  }>(input.profileId, {
+    method: 'GET',
+    path: `/v2/workspaces/${encodeURIComponent(profile.workspaceId)}/snapshot/${encodeURIComponent(first.snapshotId)}/verify`
+  });
+  if (verified.valid !== true || verified.snapshotId !== first.snapshotId
+    || Number(verified.watermark) !== first.watermark || verified.manifestDigest !== first.manifestDigest
+    || Number(verified.totalCount) !== first.totalCount) {
+    throw new RemoteCollabError('中央备份快照校验未通过', 409, 'EXPORT_SNAPSHOT_CHANGED');
+  }
+  const items = pages.flatMap((page) => page.items);
+  if (items.length !== first.totalCount) throw new RemoteCollabError('备份快照分页不完整', 409, 'EXPORT_SNAPSHOT_CHANGED');
+  const logs: CaseLogEntry[] = [];
+  const manifestLogs: Array<Record<string, unknown>> = [];
+  let versionCount = 0;
+  let deletedCount = 0;
+  let estimatedBytes = 0;
+  for (const item of items) {
+    if (item.objectType !== 'work_log' || item.objectId !== item.payload?.logId) {
+      throw new RemoteCollabError('备份清单包含无效对象', 409, 'BACKUP_MANIFEST_UNSAFE');
+    }
+    const versions = Array.isArray(item.versions) ? item.versions : [];
+    if (versions.length !== Number(item.revision)
+      || versions.some((version, index) => Number(version.revision) !== index + 1)) {
+      throw new RemoteCollabError(`日志 ${item.objectId} 的版本链不完整，拒绝生成备份清单`, 409, 'BACKUP_VERSION_CHAIN_INCOMPLETE');
+    }
+    versionCount += versions.length;
+    if (item.deleted) deletedCount += 1;
+    for (const version of versions) {
+      if (version.deleted !== true && typeof version.content !== 'string') {
+        throw new RemoteCollabError('备份版本缺少正文或删除标记', 409, 'BACKUP_MANIFEST_UNSAFE');
+      }
+      estimatedBytes += Buffer.byteLength(typeof version.content === 'string' ? version.content : '');
+    }
+    manifestLogs.push({ logId: item.objectId, revision: item.revision, deleted: item.deleted, versions: versions.length });
+    logs.push({
+      id: item.objectId, caseId: mapping.localCaseId, caseName: local.profile.caseName,
+      date: String(item.payload.logDate ?? ''), content: '', source: 'manual',
+      authorId: null, authorName: null, createdAt: '', teamReadOnly: true,
+      clientVisible: item.payload.clientVisible === true,
+      revision: Number(item.revision)
+    });
+  }
+  // 洁净清单校验：不得含草稿、未决、凭据或原始整批。
+  assertV2BackupManifestClean({ logs: manifestLogs });
+  const manifestDigest = digestCollabContent(manifestLogs);
+  const packageHeader = v2BackupPackageHeader({
+    workspaceId: profile.workspaceId, serverInstanceId: profile.serverInstanceId,
+    profileId: input.profileId, spaceKind: profile.spaceKind,
+    audience: 'personal', policyDigest: digestCollabContent({ flags: profile.featureFlags }),
+    manifestDigest
+  });
+  const destinationDirectory = approvedBackupDirectory();
+  const destinationId = input.destinationId || 'default-private-backup';
+  const planId = randomUUID();
+  const capturedAt = new Date().toISOString();
+  const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
+  const pending = {
+    planId, profileId: input.profileId, portableCaseId: mapping.portableCaseId,
+    localCaseId: mapping.localCaseId, destinationId, destinationDirectory,
+    snapshotId: first.snapshotId, watermark: first.watermark, manifestDigest,
+    packageHeader, entryCount: logs.length, versionCount, deletedCount, capturedAt, expiresAt,
+    privileges: ['read', 'history', 'view_deleted', 'log_backup']
+  };
+  writeCollabLocalTransaction(db, () => {
+    db.prepare(`INSERT INTO collab_jobs(job_id,operation_id,owner_key,kind,plan_json,request_fingerprint,state,created_at,updated_at)
+      VALUES (?,?,?,?,?,?, 'verified',?,?)`)
+      .run(planId, `plan-backup-v2:${planId}`, `v2:${input.profileId}`, 'log-backup-plan-v2',
+        JSON.stringify(pending), manifestDigest, capturedAt, capturedAt);
+  });
+  let availableBytes: number | null = null;
+  try {
+    const stat = fs.statfsSync(destinationDirectory);
+    const free = Number(stat.bavail) * Number(stat.bsize);
+    if (Number.isFinite(free)) availableBytes = free;
+  } catch { availableBytes = null; }
+  return {
+    planId, scope: 'private', purpose: 'log_backup', caseIds: [mapping.localCaseId],
+    destinationId, destinationLabel: destinationDirectory,
+    snapshotId: first.snapshotId, watermark: first.watermark, capturedAt, expiresAt,
+    entryCount: logs.length, versionCount, deletedCount,
+    estimatedBytes: estimatedBytes + 64 * 1024,
+    estimatedPeakBytes: (estimatedBytes + 64 * 1024) * 2 + 16 * 1024 * 1024,
+    availableBytes, newOldCoexist: false, exclusions: [], manifestDigest,
+    caseName: local.profile.caseName, caseNumber: local.profile.caseNumber || '',
+    source: 'local', dateRange: null, formats: ['lhb'],
+    shareScopeLabel: '个人空间 V2 备份清单（不含凭据、草稿、未决与原始整批）',
+    entries: []
   };
 }

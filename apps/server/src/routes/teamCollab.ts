@@ -83,6 +83,7 @@ import {
 import { LogBackupError } from '../modules/teamCollab/logBackup.js';
 import {
   createLogBackupPlan,
+  createV2LogBackupPlan,
   getLogBackupInventory,
   getLogBackupJob,
   listVerifiedBackupSources,
@@ -93,9 +94,29 @@ import {
 } from '../modules/teamCollab/logBackupRuntime.js';
 import { convertDeadlineToRemoteLog, reconcileRemoteJournalLog } from '../modules/teamCollab/crossSystemService.js';
 import { confirmLogDeletion } from '../modules/teamCollab/logDeleteService.js';
-import { createClientExportPlan, executeClientExport, retryClientExportTimeline } from '../modules/teamCollab/clientExportService.js';
+import { createClientExportPlan, executeClientExport, retryClientExportTimeline, createV2ClientExportPlan, executeV2ClientExport, retryV2ClientExportTimeline } from '../modules/teamCollab/clientExportService.js';
 import { assignRemoteDailyCaseLog } from '../modules/teamCollab/remoteDailyService.js';
 import { establishLocalLogBaseline } from '../modules/teamCollab/localBaselineService.js';
+import {
+  WorkLogV2Error, ensureLogLocalSchemaV2, getProfilePublicV2, getSyncStateV2,
+  getDraftV2, listDraftsV2, saveDraftV2, discardDraftV2, discardSubmittedDraftV2,
+  upsertCaseLinkV2
+} from '../modules/teamCollab/logLocalStoreV2.js';
+import {
+  bindWorkLogProfileFromCentral, getWorkLogProfileStatusV2, syncWorkLogProfileV2
+} from '../modules/teamCollab/logSyncV2.js';
+import {
+  listUnifiedWorkLogsV2, findProjectedLogV2, listProjectedDeletedLogsV2,
+  projectedActions, resolveCaseMappingForProfile, assertLocalCaseLogWritableV2,
+  assertLocalLogNotTakenOverV2
+} from '../modules/teamCollab/logQuery.js';
+import {
+  createWorkLogDeleteConfirmationV2, createWorkLogRestoreConfirmationV2,
+  enqueueWorkLogCreateV2, enqueueWorkLogUpdateV2, enqueueWorkLogDeleteV2, enqueueWorkLogRestoreV2,
+  listWorkLogOutboxV2, reconcileWorkLogOperationV2
+} from '../modules/teamCollab/logOutboxV2.js';
+import { getProfileCredential, getProfileKey, listWorkLogProfiles, requireWorkLogProfileRow } from '../modules/teamCollab/logProfiles.js';
+import { workLogV2Request } from '../modules/teamCollab/logRemoteV2Client.js';
 
 /** 模块 3：团队办案日志与多用户任务管理（单案日志、待办转日志、双栏批量事务、客户日志导出、每日日志与团队待办）。 */
 export function registerTeamCollabRoutes(app: FastifyInstance): void {
@@ -103,7 +124,7 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
     try {
       return await action();
     } catch (error) {
-      if (error instanceof CaseLogError || error instanceof RemoteCollabError || error instanceof LocalLogVersionError || error instanceof LogBackupError || error instanceof LocalDraftError) {
+      if (error instanceof CaseLogError || error instanceof RemoteCollabError || error instanceof LocalLogVersionError || error instanceof LogBackupError || error instanceof LocalDraftError || error instanceof WorkLogV2Error) {
         return reply.code(error.statusCode).send({
           error: error.message,
           ...(error.code ? { code: error.code } : {}),
@@ -327,6 +348,9 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
         return reply.code(400).send({ code: 'VERSION_AND_CONFIRMATION_REQUIRED', error: '远程删除必须携带所见版本、操作号和一次性确认' });
       }
     } else {
+      // 已由个人空间同步接管的案件/日志：旧删除入口统一返回 426，不得因本机缺行而误报 404。
+      assertLocalCaseLogWritableV2(getDb(), req.params.caseId);
+      assertLocalLogNotTakenOverV2(getDb(), req.params.logId);
       const existing = getCaseLog(req.params.logId);
       if (!existing) return reply.code(404).send({ error: '未找到该工作日志' });
       if (existing.caseId !== req.params.caseId) {
@@ -1014,5 +1038,399 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
   app.post<{ Body: CreateTeamTodoInput }>('/api/team-todos', async (req, reply) => teamTodoRoute(reply, () => createTeamTodo(req.body || {})));
   app.post<{ Params: { todoId: string }; Body: AddTeamTodoEventInput }>('/api/team-todos/:todoId/events', async (req, reply) =>
     teamTodoRoute(reply, () => addTeamTodoEvent(req.params.todoId, req.body || {})));
+
+
+  // ─── V2 个人工作日志本机适配层（仅接受 profileId；K、角色、作者均由服务端解析） ───
+  function assertV2Keys(body: unknown, allowed: readonly string[]): Record<string, unknown> {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new WorkLogV2Error('请求体必须是 JSON 对象', 400, 'VALIDATION_ERROR');
+    }
+    const unknownKeys = Object.keys(body as Record<string, unknown>).filter((key) => !allowed.includes(key));
+    if (unknownKeys.length > 0) {
+      throw new WorkLogV2Error('V2 请求包含未允许字段（禁止自报作者、角色、ownerKey 或服务地址）', 400, 'VALIDATION_ERROR', {
+        unknownKeys
+      });
+    }
+    return body as Record<string, unknown>;
+  }
+  function requireV2String(body: Record<string, unknown>, key: string): string {
+    const value = body[key];
+    if (typeof value !== 'string' || !value.trim() || value.length > 2000 || value.includes('\0')) {
+      throw new WorkLogV2Error(`字段 ${key} 无效`, 400, 'VALIDATION_ERROR');
+    }
+    return value;
+  }
+  function optionalV2String(body: Record<string, unknown>, key: string): string | undefined {
+    const value = body[key];
+    if (value === undefined || value === null) return undefined;
+    if (typeof value !== 'string' || value.length > 2000 || value.includes('\0')) {
+      throw new WorkLogV2Error(`字段 ${key} 无效`, 400, 'VALIDATION_ERROR');
+    }
+    return value;
+  }
+  function validateV2LogDate(date: string): void {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new WorkLogV2Error('日志日期必须是有效的 YYYY-MM-DD', 400, 'VALIDATION_ERROR');
+    const parsed = new Date(`${date}T00:00:00.000Z`);
+    if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date) {
+      throw new WorkLogV2Error('日志日期必须是有效的 YYYY-MM-DD', 400, 'VALIDATION_ERROR');
+    }
+  }
+  function validateV2Content(content: string): void {
+    if (typeof content !== 'string' || content.includes('\0')) throw new WorkLogV2Error('日志正文无效', 400, 'VALIDATION_ERROR');
+    if (!content.trim()) throw new WorkLogV2Error('日志正文不能为空', 400, 'VALIDATION_ERROR');
+    if (Array.from(content).length > 20_000) throw new WorkLogV2Error('日志正文超过 20000 个 Unicode 码点', 413, 'BODY_TOO_LARGE');
+  }
+  function requireV2ProfileId(body: Record<string, unknown>): string {
+    const profileId = requireV2String(body, 'profileId');
+    requireWorkLogProfileRow(getDb(), profileId);
+    return profileId;
+  }
+
+  app.get('/api/team-collab/v2/profiles', async () => ({ profiles: listWorkLogProfiles(getDb()) }));
+
+  app.post('/api/team-collab/v2/profiles/bind', async (req, reply) => writeCaseLogs(reply, async () => {
+    const body = assertV2Keys(req.body, ['baseUrl', 'workspaceId', 'token', 'deviceId']);
+    const bound = await bindWorkLogProfileFromCentral(getDb(), {
+      baseUrl: requireV2String(body, 'baseUrl'),
+      workspaceId: requireV2String(body, 'workspaceId'),
+      token: requireV2String(body, 'token'),
+      deviceId: requireV2String(body, 'deviceId')
+    });
+    return bound;
+  }));
+
+  app.post<{ Params: { profileId: string } }>('/api/team-collab/v2/profiles/:profileId/case-links', async (req, reply) => writeCaseLogs(reply, async () => {
+    const body = assertV2Keys(req.body, ['localCaseId', 'portableCaseId', 'confirmed']);
+    if (body.confirmed !== true) {
+      throw new WorkLogV2Error('案件跨机映射必须由用户核对确认后才生效', 400, 'CONFIRMATION_REQUIRED');
+    }
+    requireWorkLogProfileRow(getDb(), req.params.profileId);
+    const localCaseId = requireV2String(body, 'localCaseId');
+    const portableCaseId = requireV2String(body, 'portableCaseId');
+    upsertCaseLinkV2(getDb(), { profileId: req.params.profileId, localCaseId, portableCaseId, confirmed: true });
+    return { ok: true, localCaseId, portableCaseId };
+  }));
+
+  app.get<{ Querystring: { profileId?: string } }>('/api/team-collab/v2/status', async (req, reply) => writeCaseLogs(reply, async () => {
+    const profileId = String(req.query.profileId || '').trim();
+    if (!profileId) throw new WorkLogV2Error('缺少 profileId', 400, 'VALIDATION_ERROR');
+    return { status: getWorkLogProfileStatusV2(getDb(), profileId) };
+  }));
+
+  app.post('/api/team-collab/v2/sync', async (req, reply) => writeCaseLogs(reply, async () => {
+    const body = assertV2Keys(req.body, ['profileId']);
+    const profileId = requireV2ProfileId(body);
+    return syncWorkLogProfileV2(getDb(), profileId);
+  }));
+
+  app.get<{ Querystring: { profileId?: string; localCaseId?: string; portableCaseId?: string; date?: string } }>(
+    '/api/team-collab/v2/logs',
+    async (req, reply) => writeCaseLogs(reply, async () => {
+      const profileId = String(req.query.profileId || '').trim();
+      if (!profileId) throw new WorkLogV2Error('缺少 profileId', 400, 'VALIDATION_ERROR');
+      const result = listUnifiedWorkLogsV2(getDb(), {
+        profileId,
+        ...(req.query.localCaseId ? { localCaseId: req.query.localCaseId } : {}),
+        ...(req.query.portableCaseId ? { portableCaseId: req.query.portableCaseId } : {}),
+        ...(req.query.date ? { date: req.query.date } : {})
+      });
+      return result;
+    })
+  );
+
+  app.get<{ Querystring: { profileId?: string; portableCaseId?: string } }>('/api/team-collab/v2/logs/deleted', async (req, reply) => writeCaseLogs(reply, async () => {
+    const profileId = String(req.query.profileId || '').trim();
+    const portableCaseId = String(req.query.portableCaseId || '').trim();
+    if (!profileId || !portableCaseId) throw new WorkLogV2Error('缺少 profileId 或案件范围', 400, 'SCOPE_REQUIRED');
+    return { logs: listProjectedDeletedLogsV2(getDb(), profileId, portableCaseId) };
+  }));
+
+  app.get<{ Params: { logId: string }; Querystring: { profileId?: string; pageToken?: string; limit?: string } }>(
+    '/api/team-collab/v2/logs/:logId/versions',
+    async (req, reply) => writeCaseLogs(reply, async () => {
+      const profileId = String(req.query.profileId || '').trim();
+      if (!profileId) throw new WorkLogV2Error('缺少 profileId', 400, 'VALIDATION_ERROR');
+      const profile = getProfilePublicV2(getDb(), profileId);
+      if (!profile) throw new WorkLogV2Error('未找到本机同步分区', 404, 'PROFILE_NOT_FOUND');
+      const logId = req.params.logId;
+      if (!/^[A-Za-z0-9._:-]{1,160}$/.test(logId)) throw new WorkLogV2Error('日志标识无效', 400, 'VALIDATION_ERROR');
+      const query = new URLSearchParams();
+      if (req.query.pageToken) query.set('pageToken', req.query.pageToken);
+      if (req.query.limit) query.set('limit', req.query.limit);
+      const suffix = query.toString() ? `?${query.toString()}` : '';
+      return workLogV2Request(profileId, {
+        method: 'GET',
+        path: `/v2/workspaces/${encodeURIComponent(profile.workspaceId)}/logs/${encodeURIComponent(logId)}/versions${suffix}`
+      });
+    })
+  );
+
+  app.get<{ Params: { logId: string }; Querystring: { profileId?: string } }>('/api/team-collab/v2/logs/:logId', async (req, reply) => writeCaseLogs(reply, async () => {
+    const profileId = String(req.query.profileId || '').trim();
+    if (!profileId) throw new WorkLogV2Error('缺少 profileId', 400, 'VALIDATION_ERROR');
+    const found = findProjectedLogV2(getDb(), profileId, req.params.logId);
+    if (!found) throw new WorkLogV2Error('未找到该个人空间日志', 404, 'NOT_FOUND');
+    const profile = getProfilePublicV2(getDb(), profileId)!;
+    return { log: found.payload, allowedActions: projectedActions(profile.featureFlags) };
+  }));
+
+  app.post('/api/team-collab/v2/logs', async (req, reply) => writeCaseLogs(reply, async () => {
+    const body = assertV2Keys(req.body, [
+      'profileId', 'localCaseId', 'portableCaseId', 'logId', 'operationId', 'logDate',
+      'content', 'clientVisible', 'sourceReference', 'offline'
+    ]);
+    const profileId = requireV2ProfileId(body);
+    const db = getDb();
+    ensureLogLocalSchemaV2(db);
+    const logDate = requireV2String(body, 'logDate');
+    validateV2LogDate(logDate);
+    const content = requireV2String(body, 'content');
+    validateV2Content(content);
+    const mapping = resolveCaseMappingForProfile(db, profileId, {
+      ...(typeof body.localCaseId === 'string' ? { localCaseId: body.localCaseId } : {}),
+      ...(typeof body.portableCaseId === 'string' ? { portableCaseId: body.portableCaseId } : {})
+    });
+    if (mapping.ambiguous || !mapping.portableCaseId) {
+      throw new WorkLogV2Error(mapping.ambiguous ? '案件映射存在多个候选，需人工核对' : '必须提供已核验的案件范围', 409, mapping.ambiguous ? 'CASE_MAPPING_PENDING' : 'SCOPE_REQUIRED');
+    }
+    const record = await enqueueWorkLogCreateV2(db, profileId, {
+      portableCaseId: mapping.portableCaseId,
+      logDate, content,
+      ...(typeof body.logId === 'string' && body.logId ? { logId: body.logId } : {}),
+      ...(typeof body.operationId === 'string' && body.operationId ? { operationId: body.operationId } : {}),
+      ...(body.clientVisible === true ? { clientVisible: true } : {}),
+      ...(typeof body.sourceReference === 'string' ? { sourceReference: body.sourceReference } : {}),
+      ...(body.offline === true ? { offline: true } : {})
+    });
+    caseEvents.emit('case_update', { caseId: mapping.localCaseId ?? '', type: 'log_updated' });
+    return { outbox: record, profile: getProfilePublicV2(db, profileId) };
+  }));
+
+  app.patch<{ Params: { logId: string } }>('/api/team-collab/v2/logs/:logId', async (req, reply) => writeCaseLogs(reply, async () => {
+    const body = assertV2Keys(req.body, ['profileId', 'expectedRevision', 'logDate', 'content', 'clientVisible', 'reason', 'operationId', 'offline']);
+    const profileId = requireV2ProfileId(body);
+    const expectedRevision = Number(body.expectedRevision);
+    if (!Number.isInteger(expectedRevision) || expectedRevision < 1) throw new WorkLogV2Error('必须携带所见版本 expectedRevision', 400, 'VERSION_REQUIRED');
+    if (body.logDate !== undefined) validateV2LogDate(requireV2String(body, 'logDate'));
+    if (body.content !== undefined) validateV2Content(requireV2String(body, 'content'));
+    const record = await enqueueWorkLogUpdateV2(getDb(), profileId, {
+      logId: req.params.logId,
+      expectedRevision,
+      ...(typeof body.logDate === 'string' ? { logDate: body.logDate } : {}),
+      ...(typeof body.content === 'string' ? { content: body.content } : {}),
+      ...(typeof body.clientVisible === 'boolean' ? { clientVisible: body.clientVisible } : {}),
+      ...(typeof body.reason === 'string' ? { reason: body.reason } : {}),
+      ...(typeof body.operationId === 'string' && body.operationId ? { operationId: body.operationId } : {}),
+      ...(body.offline === true ? { offline: true } : {})
+    });
+    return { outbox: record };
+  }));
+
+  app.post<{ Params: { logId: string } }>('/api/team-collab/v2/logs/:logId/restore-preview', async (req, reply) => writeCaseLogs(reply, async () => {
+    const body = assertV2Keys(req.body, ['profileId', 'expectedRevision', 'sourceRevision']);
+    const profileId = requireV2ProfileId(body);
+    const profile = getProfilePublicV2(getDb(), profileId)!;
+    const expectedRevision = Number(body.expectedRevision);
+    const sourceRevision = Number(body.sourceRevision);
+    if (!Number.isInteger(expectedRevision) || expectedRevision < 1 || !Number.isInteger(sourceRevision) || sourceRevision < 1) {
+      throw new WorkLogV2Error('预览必须携带正整数所见版本与来源版本', 400, 'VERSION_REQUIRED');
+    }
+    const logId = req.params.logId;
+    if (!/^[A-Za-z0-9._:-]{1,160}$/.test(logId)) throw new WorkLogV2Error('日志标识无效', 400, 'VALIDATION_ERROR');
+    return workLogV2Request(profileId, {
+      method: 'POST',
+      path: `/v2/workspaces/${encodeURIComponent(profile.workspaceId)}/logs/${encodeURIComponent(logId)}/restore-preview`,
+      body: { protocolVersion: 2, expectedRevision, sourceRevision }
+    });
+  }));
+
+  app.post<{ Params: { logId: string } }>('/api/team-collab/v2/logs/:logId/delete', async (req, reply) => writeCaseLogs(reply, async () => {
+    const body = assertV2Keys(req.body, ['profileId', 'expectedRevision', 'reason', 'operationId', 'userConfirmed']);
+    if (body.userConfirmed !== true) {
+      throw new WorkLogV2Error('删除日志必须由用户明确二次确认，禁止凭请求头或代理代点', 400, 'CONFIRMATION_REQUIRED');
+    }
+    const profileId = requireV2ProfileId(body);
+    const expectedRevision = Number(body.expectedRevision);
+    if (!Number.isInteger(expectedRevision) || expectedRevision < 1) throw new WorkLogV2Error('缺少所见版本', 400, 'VERSION_REQUIRED');
+    const reason = requireV2String(body, 'reason');
+    const operationId = typeof body.operationId === 'string' && body.operationId.trim() ? body.operationId.trim() : randomUUID();
+    const confirmation = await createWorkLogDeleteConfirmationV2(getDb(), profileId, {
+      targetOperationId: operationId, logId: req.params.logId, expectedRevision, reason
+    });
+    const record = await enqueueWorkLogDeleteV2(getDb(), profileId, {
+      logId: req.params.logId, expectedRevision, confirmationId: confirmation.confirmationId,
+      operationId, reason
+    });
+    return { outbox: record, confirmation: { expiresAt: confirmation.expiresAt } };
+  }));
+
+  app.post<{ Params: { logId: string } }>('/api/team-collab/v2/logs/:logId/restore', async (req, reply) => writeCaseLogs(reply, async () => {
+    const body = assertV2Keys(req.body, [
+      'profileId', 'expectedRevision', 'sourceRevision', 'sourceDigest', 'reason',
+      'operationId', 'requiresDeletedConfirmation', 'userConfirmed'
+    ]);
+    const profileId = requireV2ProfileId(body);
+    const expectedRevision = Number(body.expectedRevision);
+    const sourceRevision = Number(body.sourceRevision);
+    if (!Number.isInteger(expectedRevision) || expectedRevision < 1 || !Number.isInteger(sourceRevision) || sourceRevision < 1) {
+      throw new WorkLogV2Error('恢复必须携带正整数所见版本与来源版本', 400, 'VERSION_REQUIRED');
+    }
+    const sourceDigest = requireV2String(body, 'sourceDigest');
+    if (!/^[a-f0-9]{64}$/.test(sourceDigest)) throw new WorkLogV2Error('来源摘要无效', 400, 'VALIDATION_ERROR');
+    const reason = requireV2String(body, 'reason');
+    const operationId = typeof body.operationId === 'string' && body.operationId.trim() ? body.operationId.trim() : randomUUID();
+    let confirmationId: string | undefined;
+    if (body.requiresDeletedConfirmation === true) {
+      if (body.userConfirmed !== true) {
+        throw new WorkLogV2Error('恢复已删除日志必须由用户明确二次确认', 400, 'CONFIRMATION_REQUIRED');
+      }
+      const confirmation = await createWorkLogRestoreConfirmationV2(getDb(), profileId, {
+        targetOperationId: operationId, logId: req.params.logId, expectedRevision,
+        sourceRevision, sourceDigest, reason
+      });
+      confirmationId = confirmation.confirmationId;
+    }
+    const record = await enqueueWorkLogRestoreV2(getDb(), profileId, {
+      logId: req.params.logId, expectedRevision, sourceRevision, sourceDigest, reason,
+      operationId, ...(confirmationId ? { confirmationId } : {})
+    });
+    return { outbox: record };
+  }));
+
+  app.get<{ Querystring: { profileId?: string } }>('/api/team-collab/v2/outbox', async (req, reply) => writeCaseLogs(reply, async () => {
+    const profileId = String(req.query.profileId || '').trim();
+    if (!profileId) throw new WorkLogV2Error('缺少 profileId', 400, 'VALIDATION_ERROR');
+    requireWorkLogProfileRow(getDb(), profileId);
+    return { outbox: listWorkLogOutboxV2(getDb(), profileId) };
+  }));
+
+  app.post<{ Params: { operationId: string } }>('/api/team-collab/v2/outbox/:operationId/reconcile', async (req, reply) => writeCaseLogs(reply, async () => {
+    const body = assertV2Keys(req.body, ['profileId', 'resend']);
+    const profileId = requireV2ProfileId(body);
+    const record = await reconcileWorkLogOperationV2(getDb(), profileId, req.params.operationId, {
+      resend: body.resend === true
+    });
+    return { outbox: record };
+  }));
+
+  app.get<{ Querystring: { profileId?: string; caseId?: string } }>('/api/team-collab/v2/drafts', async (req, reply) => writeCaseLogs(reply, async () => {
+    const profileId = String(req.query.profileId || '').trim();
+    if (!profileId) throw new WorkLogV2Error('缺少 profileId', 400, 'VALIDATION_ERROR');
+    const key = getProfileKey(profileId);
+    return { drafts: listDraftsV2(getDb(), key, profileId, req.query.caseId) };
+  }));
+
+  app.put<{ Params: { draftId: string } }>('/api/team-collab/v2/drafts/:draftId', async (req, reply) => writeCaseLogs(reply, async () => {
+    const body = assertV2Keys(req.body, [
+      'profileId', 'caseId', 'portableCaseId', 'logId', 'baseRevision', 'date', 'content',
+      'clientVisible', 'operationId', 'expectedVersion'
+    ]);
+    const profileId = requireV2ProfileId(body);
+    const date = requireV2String(body, 'date');
+    validateV2LogDate(date);
+    const content = requireV2String(body, 'content');
+    validateV2Content(content);
+    const key = getProfileKey(profileId);
+    const draft = saveDraftV2(getDb(), key, {
+      profileId, draftId: req.params.draftId,
+      ...(typeof body.caseId === 'string' || body.caseId === null ? { caseId: body.caseId as string | null } : {}),
+      ...(typeof body.portableCaseId === 'string' || body.portableCaseId === null ? { portableCaseId: body.portableCaseId as string | null } : {}),
+      ...(typeof body.logId === 'string' || body.logId === null ? { logId: body.logId as string | null } : {}),
+      ...(Number.isInteger(body.baseRevision) ? { baseRevision: Number(body.baseRevision) } : {}),
+      date, content,
+      audience: 'personal',
+      clientVisible: body.clientVisible === true,
+      ...(typeof body.operationId === 'string' ? { operationId: body.operationId } : {}),
+      ...(Number.isInteger(body.expectedVersion) ? { expectedVersion: Number(body.expectedVersion) } : {})
+    });
+    return { draft };
+  }));
+
+  app.get<{ Params: { draftId: string }; Querystring: { profileId?: string } }>('/api/team-collab/v2/drafts/:draftId', async (req, reply) => writeCaseLogs(reply, async () => {
+    const profileId = String(req.query.profileId || '').trim();
+    if (!profileId) throw new WorkLogV2Error('缺少 profileId', 400, 'VALIDATION_ERROR');
+    const key = getProfileKey(profileId);
+    const draft = getDraftV2(getDb(), key, profileId, req.params.draftId);
+    if (!draft) throw new WorkLogV2Error('未找到该本机草稿', 404, 'DRAFT_NOT_FOUND');
+    return { draft };
+  }));
+
+  app.delete<{ Params: { draftId: string } }>('/api/team-collab/v2/drafts/:draftId', async (req, reply) => writeCaseLogs(reply, async () => {
+    const body = assertV2Keys(req.body, ['profileId', 'expectedVersion', 'userConfirmed', 'operationId']);
+    const profileId = requireV2ProfileId(body);
+    const expectedVersion = Number(body.expectedVersion);
+    if (!Number.isInteger(expectedVersion) || expectedVersion < 1) throw new WorkLogV2Error('缺少草稿所见版本', 400, 'VERSION_REQUIRED');
+    const key = getProfileKey(profileId);
+    if (typeof body.operationId === 'string' && body.operationId) {
+      const cleared = discardSubmittedDraftV2(getDb(), key, profileId, req.params.draftId, expectedVersion, body.operationId);
+      if (!cleared) throw new WorkLogV2Error('草稿已变化或不属于当前分区，未删除', 409, 'DRAFT_VERSION_CONFLICT');
+      return { ok: true };
+    }
+    if (body.userConfirmed !== true) {
+      throw new WorkLogV2Error('清理草稿必须列出对象并二次确认', 400, 'CONFIRMATION_REQUIRED');
+    }
+    const cleared = discardDraftV2(getDb(), profileId, req.params.draftId, expectedVersion);
+    if (!cleared) throw new WorkLogV2Error('草稿已变化或不属于当前分区，未删除', 409, 'DRAFT_VERSION_CONFLICT');
+    return { ok: true };
+  }));
+
+
+
+  app.post('/api/team-collab/v2/log-export-preview', async (req, reply) => writeCaseLogs(reply, async () => {
+    const body = assertV2Keys(req.body, ['profileId', 'caseId', 'localCaseId', 'portableCaseId', 'destinationId', 'purpose']);
+    const profileId = requireV2ProfileId(body);
+    const purpose = requireV2String(body, 'purpose');
+    const destinationId = requireV2String(body, 'destinationId');
+    if (purpose === 'client_report') {
+      return {
+        plan: await createV2ClientExportPlan({
+          profileId, destinationId,
+          ...(typeof body.caseId === 'string' ? { caseId: body.caseId } : {}),
+          ...(typeof body.localCaseId === 'string' ? { localCaseId: body.localCaseId } : {}),
+          ...(typeof body.portableCaseId === 'string' ? { portableCaseId: body.portableCaseId } : {})
+        })
+      };
+    }
+    if (purpose === 'log_backup') {
+      return {
+        plan: await createV2LogBackupPlan({
+          profileId, destinationId,
+          ...(typeof body.caseId === 'string' ? { caseId: body.caseId } : {}),
+          ...(typeof body.localCaseId === 'string' ? { localCaseId: body.localCaseId } : {}),
+          ...(typeof body.portableCaseId === 'string' ? { portableCaseId: body.portableCaseId } : {})
+        })
+      };
+    }
+    throw new WorkLogV2Error('未知导出用途，仅支持 client_report 或 log_backup', 400, 'EXPORT_PURPOSE_REQUIRED');
+  }));
+
+  app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/logs/export-v2', async (req, reply) => writeCaseLogs(reply, async () => {
+    const body = assertV2Keys(req.body, ['profileId', 'operationId', 'planId', 'confirmedManifestDigest', 'confirmedEntries']);
+    const profileId = requireV2ProfileId(body);
+    const result = await executeV2ClientExport({
+      profileId, caseId: req.params.caseId,
+      operationId: requireV2String(body, 'operationId'), planId: requireV2String(body, 'planId'),
+      confirmedManifestDigest: requireV2String(body, 'confirmedManifestDigest'),
+      confirmedEntries: body.confirmedEntries as never
+    });
+    for (const document of [result.wordDocument, result.timelineDocument]) {
+      if (document) caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'doc_created', docId: document.id });
+    }
+    return result;
+  }));
+
+  app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/logs/export-v2/timeline', async (req, reply) => writeCaseLogs(reply, async () => {
+    const body = assertV2Keys(req.body, ['profileId', 'operationId', 'planId']);
+    const profileId = requireV2ProfileId(body);
+    const result = await retryV2ClientExportTimeline({
+      profileId, caseId: req.params.caseId,
+      operationId: requireV2String(body, 'operationId'), planId: requireV2String(body, 'planId')
+    });
+    if (result.timelineDocument) {
+      caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'doc_created', docId: result.timelineDocument.id });
+    }
+    return result;
+  }));
+
 
 }

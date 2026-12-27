@@ -8,6 +8,7 @@ import type {
   LogRestorePreview
 } from '@litigation/shared';
 import { api, ApiError } from '../api';
+import type { ThreeWayComparison } from '../logPersonalV2';
 import {
   diffCaseLogVersions,
   isCommittedOperation,
@@ -40,9 +41,12 @@ interface CaseLogHistoryProps {
   onClose: () => void;
   onRestored: () => void | Promise<void>;
   onNotify?: (message: string) => void;
+  /** V2 个人空间三方对照：只展示打开时/本机稿/当前版，不自动合并。 */
+  threeWay?: ThreeWayComparison | null;
+  onThreeWayApply?: (choice: { date: 'opened' | 'local' | 'current'; content: 'opened' | 'local' | 'current' }) => void;
 }
 
-export function CaseLogHistory({ caseId, log, scope, deletedVersion, onClose, onRestored, onNotify }: CaseLogHistoryProps) {
+export function CaseLogHistory({ caseId, log, scope, deletedVersion, onClose, onRestored, onNotify, threeWay, onThreeWayApply }: CaseLogHistoryProps) {
   const [versions, setVersions] = useState<CaseLogVersion[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -221,6 +225,18 @@ export function CaseLogHistory({ caseId, log, scope, deletedVersion, onClose, on
         <div><h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900"><History className="h-4 w-4 text-[#a61e3c]" />版本历史</h3><p className="mt-0.5 text-[11px] text-slate-500">{log.caseName || '本案'} · 日志 {log.id} · {scope === 'team' ? '团队中央版本' : '仅本机'}</p></div>
         <button type="button" aria-label="关闭版本历史" onClick={onClose} className="rounded p-1.5 text-slate-400 hover:bg-slate-100 cursor-pointer"><X className="h-4 w-4" /></button>
       </header>
+      {threeWay && (
+        <div className="mx-4 mt-3 rounded-lg border border-amber-300 bg-amber-50 p-2 text-[11px] text-amber-900 space-y-1" data-testid="three-way-compare">
+          <p className="font-medium">三方对照：打开时 v{threeWay.openedRevision} / 本机稿 / 当前版 v{threeWay.currentRevision}{threeWay.deleted ? '（已删除，不能静默复活）' : ''}</p>
+          <p>建议仅供参考，系统不会自动合并；需逐字段选择后以当前版为基线另存新版本。</p>
+          {onThreeWayApply && !threeWay.deleted && (
+            <div className="flex gap-2">
+              <button type="button" onClick={() => onThreeWayApply({ date: 'current', content: 'local' })} className="btn-secondary px-2 py-0.5 cursor-pointer">保留当前日期 + 本机正文</button>
+              <button type="button" onClick={() => onThreeWayApply({ date: 'opened', content: 'local' })} className="btn-secondary px-2 py-0.5 cursor-pointer">保留打开日期 + 本机正文</button>
+            </div>
+          )}
+        </div>
+      )}
       <div className="grid min-h-0 flex-1 grid-cols-[300px_1fr] gap-3 overflow-hidden p-4">
         <div className="min-h-0 space-y-2 overflow-y-auto pr-1 thin-scroll">
           {loading && <p className="flex items-center gap-2 text-xs text-slate-500"><Loader2 className="h-3.5 w-3.5 animate-spin" />正在读取逐版记录…</p>}

@@ -22,6 +22,9 @@ import type {
 } from '@litigation/shared';
 import { getDb } from './db.js';
 import { ensureCollabLocalSchema } from './modules/teamCollab/localStore.js';
+import {
+  WorkLogV2Error, ensureLogLocalSchemaV2, isLogTakenOverByV2
+} from './modules/teamCollab/logLocalStoreV2.js';
 import { collabMode } from './modules/teamCollab/remoteConfig.js';
 import {
   currentLocalLogRevision,
@@ -140,6 +143,23 @@ function resolveAuthor(db: DatabaseSync, authorId?: string | null): LogAuthor | 
   const author = db.prepare('SELECT id, name FROM lawyers WHERE id = ?').get(authorId) as LogAuthor | undefined;
   if (!author) throw new CaseLogError('署名律师不在名册中，请先在「设置 → 我的署名」中重新选择');
   return author;
+}
+
+function assertLocalLogNotTakenOverV2(db: DatabaseSync, caseId: string | null, logId?: string | null): void {
+  ensureLogLocalSchemaV2(db);
+  const takenOver = (logId && isLogTakenOverByV2(db, logId))
+    || (() => {
+      if (!caseId) return false;
+      const binding = db.prepare('SELECT portable_id FROM case_identity_bindings WHERE local_case_id=?')
+        .get(caseId) as { portable_id: string } | undefined;
+      if (!binding?.portable_id) return false;
+      return Boolean(db.prepare(
+        "SELECT 1 FROM case_log_authority_v2 WHERE portable_case_id=? AND authority IN ('personal_sync','team_sync') LIMIT 1"
+      ).get(binding.portable_id));
+    })();
+  if (takenOver) {
+    throw new CaseLogError('该案件或日志已启用个人空间同步，旧本机日志入口已冻结，请使用新版协议', 426, 'CLIENT_UPGRADE_REQUIRED');
+  }
 }
 
 function assertLocalLogWriteAllowed(): void {
@@ -262,7 +282,9 @@ export function addCaseLogInTx(
   if (!input || typeof input !== 'object') throw new CaseLogError('请提供日志内容');
   const { date, content, operationId, authorId, sourceDeadlineId, toLogIntent, clientVisible } = input;
   ensureCollabLocalSchema(db);
+  ensureLogLocalSchemaV2(db);
   requireId(caseId);
+  assertLocalLogNotTakenOverV2(db, caseId);
   requireId(operationId);
   requireDate(date);
   requireText(content);
@@ -320,8 +342,10 @@ export function addCaseLog(caseId: string, input: { date: string; content: strin
 
 export function updateCaseLogInTx(db: DatabaseSync, caseId: string, logId: string, patch: CaseLogUpdateInput): CaseLogEntry {
   ensureCollabLocalSchema(db);
+  ensureLogLocalSchemaV2(db);
   requireId(caseId);
   requireId(logId);
+  assertLocalLogNotTakenOverV2(db, caseId, logId);
   requireRegisteredCase(db, caseId);
   const existing = db.prepare('SELECT * FROM case_logs WHERE id=? AND local_deleted_revision IS NULL').get(logId) as LogRow | undefined;
   if (!existing) throw new CaseLogError('未找到该工作日志', 404);
@@ -369,8 +393,10 @@ export function deleteCaseLogInTx(
   input: { expectedRevision?: number; operationId?: string; confirmationId?: string; reason?: string; agentApprovalId?: string } = {}
 ): { id: string; caseId: string; deleted: true } {
   ensureCollabLocalSchema(db);
+  ensureLogLocalSchemaV2(db);
   requireId(caseId);
   requireId(logId);
+  assertLocalLogNotTakenOverV2(db, caseId, logId);
   const existing = db.prepare('SELECT * FROM case_logs WHERE id=? AND local_deleted_revision IS NULL').get(logId) as LogRow | undefined;
   if (!existing) throw new CaseLogError('未找到该工作日志', 404);
   if (existing.case_id !== caseId) {

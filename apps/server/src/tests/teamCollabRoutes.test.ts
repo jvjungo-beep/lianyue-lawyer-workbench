@@ -214,3 +214,41 @@ test('R04 转日志未决意图按主体隔离、同号异参 409、跨窗可查
   assert.equal(clear.statusCode, 200, clear.body);
   assert.equal((await app.inject({ method: 'GET', url: '/api/team-collab/pending-intents?ownerKey=lawyer-a-id' })).json().intents.length, 0);
 });
+
+
+test('M0.1 旧本机日志入口行为冻结：来源、授权、版本断言且零外发请求', async () => {
+  addCase('route-m0-local', 'route-m0-local-portable');
+  const originalFetch = globalThis.fetch;
+  let externalFetchCount = 0;
+  globalThis.fetch = (async () => {
+    externalFetchCount += 1;
+    throw new Error('旧本机入口不得外发网络请求');
+  }) as typeof fetch;
+  try {
+    const created = await app.inject({
+      method: 'POST', url: '/api/cases/route-m0-local/logs', headers,
+      payload: { date: '2026-12-24', content: 'M0.1 本机合成正文', operationId: `m0-local-create-${randomUUID()}`, authorId: null }
+    });
+    assert.equal(created.statusCode, 200, created.body);
+    const log = created.json();
+    assert.equal(log.source, 'manual');
+    assert.equal(log.revision, 1);
+    assert.equal(log.caseId, 'route-m0-local');
+    const list = await app.inject({ method: 'GET', url: '/api/cases/route-m0-local/logs' });
+    assert.equal(list.statusCode, 200, list.body);
+    assert.equal(list.json().logs[0].id, log.id);
+    assert.equal(list.json().logs[0].revision, 1);
+    const versions = await app.inject({ method: 'GET', url: `/api/cases/route-m0-local/logs/${log.id}/versions` });
+    assert.equal(versions.statusCode, 200, versions.body);
+    assert.equal(versions.json().scope, 'private');
+    // 旧删除必须同时具备所见版本、操作号与一次性确认；仅有直连头不够。
+    const deleteWithoutConfirm = await app.inject({
+      method: 'DELETE', url: `/api/cases/route-m0-local/logs/${log.id}`, headers,
+      payload: { operationId: `m0-delete-${randomUUID()}`, expectedRevision: 1 }
+    });
+    assert.ok([403, 409, 426].includes(deleteWithoutConfirm.statusCode), deleteWithoutConfirm.body);
+    assert.equal(externalFetchCount, 0, '本机模式旧入口不得产生任何外发请求');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

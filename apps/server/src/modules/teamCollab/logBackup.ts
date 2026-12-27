@@ -1863,3 +1863,65 @@ export class LogBackupService {
     fail('任务不在本进程活动集合中，请按原 operationId 回查', 'JOB_NOT_ACTIVE', 404);
   }
 }
+
+
+// ─── M2.4 V2 个人空间备份准入与清单洁净校验 ─────────────────────────────
+export interface V2BackupPrivileges {
+  read: boolean;
+  history: boolean;
+  view_deleted: boolean;
+  log_backup: boolean;
+}
+
+export function assertV2BackupEligible(input: {
+  privileges: V2BackupPrivileges;
+  logs: Array<{ logId: string; clientVisible?: boolean; deleted?: boolean }>;
+}): Array<{ logId: string; clientVisible: boolean; deleted: boolean }> {
+  const { privileges } = input;
+  if (!privileges.read || !privileges.history || !privileges.view_deleted || !privileges.log_backup) {
+    throw new LogBackupError(
+      '个人空间日志备份需要同时具备 read、history、view_deleted 与 log_backup 权限',
+      'BACKUP_POLICY_DENIED', 403
+    );
+  }
+  return input.logs.map((log) => ({
+    logId: log.logId,
+    clientVisible: log.clientVisible === true,
+    deleted: log.deleted === true
+  }));
+}
+
+/** V2 备份清单只能包含正式日志与版本；凭据、草稿、未决队列、原始整批绝不进包。 */
+export function assertV2BackupManifestClean(manifest: Record<string, unknown>): void {
+  for (const forbidden of ['credentials', 'tokens', 'key', 'drafts', 'outbox', 'pendingIntents', 'requestBodies', 'dailyBatches']) {
+    if (manifest[forbidden] !== undefined) {
+      throw new LogBackupError(`备份清单包含禁止字段 ${forbidden}`, 'BACKUP_MANIFEST_UNSAFE', 409);
+    }
+  }
+  if (!Array.isArray(manifest.logs)) {
+    throw new LogBackupError('备份清单缺少日志数组', 'BACKUP_MANIFEST_UNSAFE', 409);
+  }
+  for (const raw of manifest.logs) {
+    if (!raw || typeof raw !== 'object') throw new LogBackupError('备份清单条目无效', 'BACKUP_MANIFEST_UNSAFE', 409);
+    const entry = raw as Record<string, unknown>;
+    if ('draft' in entry || 'outbox' in entry || 'token' in entry || 'authorization' in entry) {
+      throw new LogBackupError('备份条目包含草稿、未决或凭据', 'BACKUP_MANIFEST_UNSAFE', 409);
+    }
+  }
+}
+
+/** V2 包扩展头：服务、空间、受众、策略版本与摘要；仅描述元数据，不含正文。 */
+export function v2BackupPackageHeader(input: {
+  workspaceId: string; serverInstanceId: string; profileId: string; spaceKind: string;
+  audience: string; policyDigest: string; manifestDigest: string;
+}): Record<string, unknown> {
+  return {
+    formatVersion: 2,
+    workspaceId: input.workspaceId,
+    serverInstanceId: input.serverInstanceId,
+    spaceKind: input.spaceKind,
+    audience: input.audience,
+    policyDigest: input.policyDigest,
+    manifestDigest: input.manifestDigest
+  };
+}

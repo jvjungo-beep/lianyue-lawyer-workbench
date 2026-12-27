@@ -287,3 +287,115 @@ test('A3 案名含双引号与单引号时客户版 Word 导出回读仍通过',
   assert.ok(result.wordDocument);
   assert.equal(result.state, 'committed');
 });
+
+
+test('M2.4 V2 个人空间客户版：默认不对客内部标记零进入成品；改不可对客旧计划失效；目标置换拒绝；补图撤权拦截', async () => {
+  const { WorkLogV2Simulator } = await import('./helpers/workLogV2Simulator.js');
+  const { bindWorkLogProfileFromCentral, syncWorkLogProfileV2 } = await import('../modules/teamCollab/logSyncV2.js');
+  const { upsertCaseLinkV2, getProfilePublicV2 } = await import('../modules/teamCollab/logLocalStoreV2.js');
+  const { enqueueWorkLogUpdateV2 } = await import('../modules/teamCollab/logOutboxV2.js');
+  const {
+    createV2ClientExportPlan, executeV2ClientExport, retryV2ClientExportTimeline
+  } = await import('../modules/teamCollab/clientExportService.js');
+  const previousRoot = process.env.TEAM_COLLAB_DATA_ROOT;
+  const v2Root = path.join(sandbox, `v2-collab-${Date.now()}`);
+  process.env.TEAM_COLLAB_DATA_ROOT = v2Root;
+  const sim = new WorkLogV2Simulator({ serverInstanceId: 'export-sim' });
+  const internalMarker = '内部测试标记-绝不出现在成品-A1';
+  const visible1 = sim.seedLog({ portableCaseId: 'sim-export-case', logId: 'export-log-1', logDate: '2026-12-20', content: '对客合成正文-已完成立案', clientVisible: true });
+  sim.seedLog({ portableCaseId: 'sim-export-case', logId: 'export-log-2', logDate: '2026-12-21', content: internalMarker, clientVisible: false });
+  const visible3 = sim.seedLog({ portableCaseId: 'sim-export-case', logId: 'export-log-3', logDate: '2026-12-22', content: '对客合成正文-核对证据', clientVisible: true });
+  await sim.start();
+  try {
+    const token = sim.addDevice('export-device');
+    const bound = await bindWorkLogProfileFromCentral(getDb(), {
+      baseUrl: sim.url, workspaceId: sim.workspaceId, token, deviceId: 'export-device'
+    });
+    const profileId = bound.profile.profileId;
+    await syncWorkLogProfileV2(getDb(), profileId);
+    upsertCaseLinkV2(getDb(), { profileId, localCaseId: caseId, portableCaseId: 'sim-export-case', confirmed: true });
+    const target = path.join(rootPath, WORK_LOG_EXPORT_FOLDER);
+
+    // 预览只含已批准对客记录；内部记录被中央排除且不计入正文。
+    const plan1 = await createV2ClientExportPlan({ profileId, caseId, destinationId: `case-client-report:${caseId}` });
+    assert.equal(plan1.entryCount, 2);
+    assert.deepEqual(plan1.entries?.map((entry) => entry.logId).sort(), ['export-log-1', 'export-log-3']);
+    assert.equal(JSON.stringify(plan1).includes(internalMarker), false, '预览清单不得泄露内部正文');
+    assert.ok(plan1.exclusions.some((item) => item.code === 'internal_logs' && item.count === 1));
+
+    const result = await executeV2ClientExport({
+      profileId, caseId, planId: plan1.planId, operationId: 'v2-export-op-1',
+      confirmedManifestDigest: plan1.manifestDigest, confirmedEntries: confirmedFromPlan(plan1), timelineRenderer: rendererOk
+    });
+    assert.equal(result.steps?.word?.state, 'committed');
+    assert.equal(result.steps?.jpg?.state, 'committed');
+    const docxFiles = fs.readdirSync(target).filter((name) => name.endsWith('.docx')).sort();
+    const allXml = docxFiles.map((name) => Buffer.from(unzipSync(fs.readFileSync(path.join(target, name)))['word/document.xml']).toString('utf8')).join('\n');
+    assert.match(allXml, /对客合成正文-已完成立案/);
+    assert.match(allXml, /对客合成正文-核对证据/);
+    assert.equal(allXml.includes(internalMarker), false, '内部测试标记在成品 Word 中命中数必须为零');
+
+    // 旧导出入口对已接管 V2 案件封闭。
+    await assert.rejects(
+      () => createClientExportPlan({ caseId, scope: 'private', destinationId: `case-client-report:${caseId}` }),
+      (error: { code?: string }) => error.code === 'V2_AGENT_DISABLED'
+    );
+
+    // 目标置换：确认清单夹带计划外条目必须拒绝。
+    const plan2 = await createV2ClientExportPlan({ profileId, caseId, destinationId: `case-client-report:${caseId}` });
+    const beforeFiles = fs.readdirSync(target).length;
+    await assert.rejects(
+      () => executeV2ClientExport({
+        profileId, caseId, planId: plan2.planId, operationId: 'v2-export-swap',
+        confirmedManifestDigest: plan2.manifestDigest,
+        confirmedEntries: [...confirmedFromPlan(plan2), { logId: 'outside-log', included: true, clientContent: '越权条目' }],
+        timelineRenderer: rendererOk
+      }),
+      (error: { code?: string }) => error.code === 'EXPORT_MANIFEST_CHANGED'
+    );
+    assert.equal(fs.readdirSync(target).length, beforeFiles, '目标置换拒绝后不得产文件');
+
+    // 预览后改为不可对客：旧计划立即失效，不重新混用新版。
+    await enqueueWorkLogUpdateV2(getDb(), profileId, {
+      logId: 'export-log-1', expectedRevision: sim.getLog('export-log-1')!.revision,
+      clientVisible: false, operationId: `v2-unmark-${Date.now()}`
+    });
+    await assert.rejects(
+      () => executeV2ClientExport({
+        profileId, caseId, planId: plan2.planId, operationId: 'v2-export-stale',
+        confirmedManifestDigest: plan2.manifestDigest, confirmedEntries: confirmedFromPlan(plan2), timelineRenderer: rendererOk
+      }),
+      (error: { code?: string }) => error.code === 'EXPORT_INTERNAL_CONTENT_BLOCKED'
+    );
+    assert.equal(fs.readdirSync(target).length, beforeFiles, '内部标志变化后旧计划零生成');
+
+    // 补图撤权：Word 已生成、JPG 失败后，日志改为不可对客，补图必须先失败且不重复生成 Word。
+    const plan3 = await createV2ClientExportPlan({ profileId, caseId, destinationId: `case-client-report:${caseId}` });
+    assert.deepEqual(plan3.entries?.map((entry) => entry.logId), ['export-log-3']);
+    const failingJpg = async () => { throw new Error('模拟时间轴失败'); };
+    const partial = await executeV2ClientExport({
+      profileId, caseId, planId: plan3.planId, operationId: 'v2-export-op-partial',
+      confirmedManifestDigest: plan3.manifestDigest, confirmedEntries: confirmedFromPlan(plan3), timelineRenderer: failingJpg
+    });
+    assert.equal(partial.state, 'partial');
+    assert.ok(partial.wordDocument);
+    const jpgBefore = fs.readdirSync(target).filter((name) => name.endsWith('.jpg')).length;
+    const docxBefore = fs.readdirSync(target).filter((name) => name.endsWith('.docx')).length;
+    await enqueueWorkLogUpdateV2(getDb(), profileId, {
+      logId: 'export-log-3', expectedRevision: sim.getLog('export-log-3')!.revision,
+      clientVisible: false, operationId: `v2-unmark-3-${Date.now()}`
+    });
+    await assert.rejects(
+      () => retryV2ClientExportTimeline({ profileId, caseId, planId: plan3.planId, operationId: 'v2-export-op-partial', timelineRenderer: rendererOk }),
+      (error: { code?: string }) => error.code === 'EXPORT_INTERNAL_CONTENT_BLOCKED'
+    );
+    assert.equal(fs.readdirSync(target).filter((name) => name.endsWith('.jpg')).length, jpgBefore, '撤权后不得补 JPG');
+    assert.equal(fs.readdirSync(target).filter((name) => name.endsWith('.docx')).length, docxBefore, '不得重复生成 Word');
+    void visible1;
+    void visible3;
+    void getProfilePublicV2;
+  } finally {
+    await sim.stop();
+    process.env.TEAM_COLLAB_DATA_ROOT = previousRoot;
+  }
+});

@@ -74,3 +74,46 @@ test('P0-06/P1-07 备份预览不显示对客文本区块，改选对客清单�
   const mcp = fs.readFileSync(new URL('../../../packages/legal-mcp/src/index.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(mcp, /\/api\/team-collab\/status'\)\.catch\(\(\) => null\)/);
 });
+
+
+test('M2.4 个人空间 V2 导出 API 与界面边界：预览/生成/补图分开、默认不对客、不含内部标记', async () => {
+  const originalFetch = globalThis.fetch;
+  const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+  globalThis.fetch = async (input, init) => {
+    calls.push({ url: String(input), method: init?.method || 'GET', body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined });
+    if (String(input).endsWith('/api/team-collab/v2/log-export-preview')) {
+      return Response.json({ plan: { planId: 'v2-plan', manifestDigest: 'digest-v2', entryCount: 1, entries: [] } });
+    }
+    return Response.json({ wordDocument: { id: 'doc-v2' }, timelineDocument: null, entryCount: 1, state: 'partial', warning: 'Word 已生成' });
+  };
+  try {
+    await api.previewWorkLogV2Export({
+      profileId: 'profile-a', purpose: 'client_report', destinationId: 'case-client-report:case-1', caseId: 'case-1'
+    });
+    await api.executeWorkLogV2Export('case-1', {
+      profileId: 'profile-a', operationId: 'op-v2', planId: 'v2-plan', confirmedManifestDigest: 'digest-v2',
+      confirmedEntries: [{ logId: 'log-visible', included: true, clientContent: '对客文本' }]
+    });
+    await api.retryWorkLogV2ExportTimeline('case-1', { profileId: 'profile-a', operationId: 'op-v2', planId: 'v2-plan' });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.deepEqual(calls.map((call) => [call.method, call.url]), [
+    ['POST', '/api/team-collab/v2/log-export-preview'],
+    ['POST', '/api/cases/case-1/logs/export-v2'],
+    ['POST', '/api/cases/case-1/logs/export-v2/timeline']
+  ]);
+  assert.equal((calls[0]!.body as { profileId: string }).profileId, 'profile-a');
+  assert.equal((calls[1]!.body as { confirmedManifestDigest: string }).confirmedManifestDigest, 'digest-v2');
+  assert.equal((calls[1]!.body as { confirmedEntries: unknown[] }).confirmedEntries.length, 1);
+
+  const controls = fs.readFileSync(new URL('./components/CaseLogExportControls.tsx', import.meta.url), 'utf8');
+  assert.match(controls, /个人空间 V2 日志默认不对客/);
+  assert.match(controls, /已改为不可对客后旧计划立即失效/);
+  const backup = fs.readFileSync(new URL('./components/LogBackupSettings.tsx', import.meta.url), 'utf8');
+  assert.match(backup, /个人空间 V2 备份须同时具备 read、history、view_deleted、log_backup 权限/);
+  assert.match(backup, /清单不含凭据、草稿、未决与原始整批/);
+  const sharedMcp = fs.readFileSync(new URL('../../../packages/legal-mcp/src/index.ts', import.meta.url), 'utf8');
+  assert.match(sharedMcp, /AI 不得代为确认/);
+  assert.doesNotMatch(controls, /内部测试标记/);
+});

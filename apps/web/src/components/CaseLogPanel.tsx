@@ -9,7 +9,8 @@ import {
   type CollabSyncStatus,
   type LocalLogDraft,
   type LogExportPreview,
-  type TeamLogStatus
+  type TeamLogStatus,
+  type WorkLogProfileInfo
 } from '@litigation/shared';
 import { api, ApiError } from '../api';
 import { buildCaseLogView, caseLogDeleteNotice, type CaseLogView, type TeamLogRecords } from '../caseLogTeam';
@@ -31,6 +32,7 @@ import { useWorkAuthor } from '../workAuthor';
 import { TeamLogControls } from './TeamLogControls';
 import { CaseLogExportControls } from './CaseLogExportControls';
 import { CaseLogHistory, DeletedCaseLogs } from './CaseLogHistory';
+import { PersonalLogV2Panel } from './PersonalLogV2Panel';
 
 const LOCAL_COLLAB_STATUS: CollabSyncStatus = {
   mode: 'local', configured: true, degraded: false, stale: false, pendingCount: 0, conflictCount: 0
@@ -127,6 +129,15 @@ interface CaseLogPanelProps {
   initialReadFailed?: boolean;
   initialClientExportPlan?: LogExportPreview | null;
   onClientExportPlanConsumed?: () => void;
+  /** 已绑定个人空间 V2 分区时挂载独立个人日志编辑器；未提供时保持旧模式不变。 */
+  personalV2?: {
+    profileId: string;
+    profiles: WorkLogProfileInfo[];
+    onProfileChange: (profileId: string) => void;
+    portableCaseId?: string;
+    localCaseId?: string;
+    caseName?: string;
+  };
 }
 
 export function CaseLogPanel({
@@ -150,9 +161,33 @@ export function CaseLogPanel({
   initialError = '',
   initialReadFailed = false,
   initialClientExportPlan,
-  onClientExportPlanConsumed
+  onClientExportPlanConsumed,
+  personalV2
 }: CaseLogPanelProps) {
   const author = useWorkAuthor();
+  const [autoV2Profiles, setAutoV2Profiles] = useState<WorkLogProfileInfo[]>([]);
+  const [autoV2ProfileId, setAutoV2ProfileId] = useState('');
+  useEffect(() => {
+    if (personalV2) return;
+    let cancelled = false;
+    void api.listWorkLogV2Profiles().then((result) => {
+      if (cancelled) return;
+      const enabled = result.profiles.filter((item) => item.spaceKind === 'personal' && item.featureFlags.personalSync);
+      if (enabled.length === 0) return;
+      setAutoV2Profiles(enabled);
+      setAutoV2ProfileId((previous) => previous && enabled.some((item) => item.profileId === previous)
+        ? previous : enabled[0]!.profileId);
+    }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [personalV2, caseId]);
+  const effectivePersonalV2 = personalV2 ?? (autoV2ProfileId && autoV2Profiles.length
+    ? {
+      profileId: autoV2ProfileId,
+      profiles: autoV2Profiles,
+      onProfileChange: setAutoV2ProfileId,
+      localCaseId: caseId
+    }
+    : undefined);
   const [collabStatus, setCollabStatus] = useState<CollabSyncStatus>(initialCollabStatus ?? LOCAL_COLLAB_STATUS);
   const scope = collabScopeForStatus(collabStatus);
   const remote = scope === 'team';
@@ -980,6 +1015,7 @@ export function CaseLogPanel({
       </form> : <div className="space-y-1"><button type="button" onClick={() => setComposerExpanded(true)} className="flex h-8.5 w-full cursor-text items-center gap-2 rounded-lg border border-[#cbd5e1] bg-white px-2.5 text-left text-xs hover:border-slate-400"><span className="shrink-0 border-r border-slate-200 pr-2 font-medium text-slate-600 tabular-nums">{date.slice(5)}</span><span className="min-w-0 flex-1 truncate text-slate-400">{newDraft ? '恢复本机草稿，点击继续…' : `记一条新日志（${author?.name || '未署名'}），点击展开…`}</span><span className="shrink-0 rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500">{newDraft ? '草稿' : '新增'}</span></button>{saved && <span role="status" className="block text-[11px] text-emerald-700">{remote ? '已同步' : '仅本机 · 已保存'}</span>}</div>}
     </div>}
 
+    {effectivePersonalV2 && <div className="px-3.5 pt-3"><PersonalLogV2Panel {...effectivePersonalV2} caseName={effectivePersonalV2.caseName} /></div>}
     {statusStrip}
     {(error || draftError) && <div className={`${timelineSidebar ? 'shrink-0 border-b border-rose-100' : 'mt-2'} space-y-1 bg-rose-50 px-3.5 py-2 text-[11px] leading-5 text-rose-700`}>{error && <p role="alert">{error}</p>}{draftError && <p role="alert">{draftError}</p>}</div>}
     {(compactColumn || timelineSidebar) && teamControls}

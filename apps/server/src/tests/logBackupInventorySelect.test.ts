@@ -193,3 +193,103 @@ test('R10b 选包一次性绑定并提供四类验包结论；错口令、旧选
   assert.equal(rawSelect.statusCode, 400, rawSelect.body);
   assert.equal(rawSelect.json().code, 'BACKUP_SELECTION_REQUIRED');
 });
+
+
+test('M2.4 V2 个人空间备份：权限/洁净清单门禁、固定快照预览不含凭据草稿未决，旧备份入口封闭', async () => {
+  const { WorkLogV2Simulator } = await import('./helpers/workLogV2Simulator.js');
+  const {
+    bindWorkLogProfileFromCentral, syncWorkLogProfileV2
+  } = await import('../modules/teamCollab/logSyncV2.js');
+  const {
+    upsertCaseLinkV2, saveDraftV2
+  } = await import('../modules/teamCollab/logLocalStoreV2.js');
+  const { getProfileKey } = await import('../modules/teamCollab/logProfiles.js');
+  const { enqueueWorkLogUpdateV2 } = await import('../modules/teamCollab/logOutboxV2.js');
+  const {
+    assertV2BackupEligible, assertV2BackupManifestClean, v2BackupPackageHeader
+  } = await import('../modules/teamCollab/logBackup.js');
+  const { createV2LogBackupPlan } = await import('../modules/teamCollab/logBackupRuntime.js');
+
+  assert.throws(
+    () => assertV2BackupEligible({
+      privileges: { read: true, history: true, view_deleted: true, log_backup: false },
+      logs: [{ logId: 'log-1' }]
+    }),
+    (error: any) => error instanceof LogBackupError && error.code === 'BACKUP_POLICY_DENIED' && error.statusCode === 403
+  );
+  assert.deepEqual(assertV2BackupEligible({
+    privileges: { read: true, history: true, view_deleted: true, log_backup: true },
+    logs: [{ logId: 'log-1', clientVisible: false, deleted: false }]
+  }), [{ logId: 'log-1', clientVisible: false, deleted: false }]);
+  assert.throws(
+    () => assertV2BackupManifestClean({ logs: [], drafts: [{ content: 'x' }] }),
+    (error: any) => error instanceof LogBackupError && error.code === 'BACKUP_MANIFEST_UNSAFE'
+  );
+  assert.throws(
+    () => assertV2BackupManifestClean({ logs: [{ logId: 'log-1', outbox: {} }] }),
+    (error: any) => error instanceof LogBackupError && error.code === 'BACKUP_MANIFEST_UNSAFE'
+  );
+  assert.doesNotThrow(() => assertV2BackupManifestClean({ logs: [{ logId: 'log-1' }] }));
+  assert.equal(v2BackupPackageHeader({
+    workspaceId: 'ws', serverInstanceId: 'inst', profileId: 'p', spaceKind: 'personal',
+    audience: 'personal', policyDigest: 'a'.repeat(64), manifestDigest: 'b'.repeat(64)
+  }).formatVersion, 2);
+
+  const sim = new WorkLogV2Simulator({ serverInstanceId: 'backup-sim' });
+  const seeded = sim.seedLog({
+    portableCaseId: 'sim-backup-case', logId: 'backup-log-1', logDate: '2026-12-24',
+    content: 'V2 备份合成正文-v1', clientVisible: false
+  });
+  await sim.start();
+  try {
+    const token = sim.addDevice('backup-device');
+    const bound = await bindWorkLogProfileFromCentral(getDb(), {
+      baseUrl: sim.url, workspaceId: sim.workspaceId, token, deviceId: 'backup-device'
+    });
+    const profileId = bound.profile.profileId;
+    await syncWorkLogProfileV2(getDb(), profileId);
+    upsertCaseLinkV2(getDb(), { profileId, localCaseId: caseId, portableCaseId: 'sim-backup-case', confirmed: true });
+    await enqueueWorkLogUpdateV2(getDb(), profileId, {
+      logId: 'backup-log-1', expectedRevision: 1, content: 'V2 备份合成正文-v2', operationId: 'backup-edit-1'
+    });
+    await syncWorkLogProfileV2(getDb(), profileId);
+    const key = getProfileKey(profileId);
+    const draftMarker = 'V2备份绝密草稿-不进包-B2';
+    saveDraftV2(getDb(), key, {
+      profileId, draftId: 'backup-draft-1', caseId, portableCaseId: 'sim-backup-case',
+      date: '2026-12-24', content: draftMarker
+    });
+
+    sim.denyBackupSnapshot = true;
+    await assert.rejects(
+      () => createV2LogBackupPlan({ profileId, caseId, destinationId: 'v2-backup-dest' }),
+      (error: any) => error.statusCode === 403
+    );
+    sim.denyBackupSnapshot = false;
+    const preview = await createV2LogBackupPlan({ profileId, caseId, destinationId: 'v2-backup-dest' });
+    assert.equal(preview.purpose, 'log_backup');
+    assert.equal(preview.entryCount, 1);
+    assert.equal(preview.versionCount, 2);
+    assert.equal(preview.deletedCount, 0);
+    assert.match(preview.manifestDigest, /^[a-f0-9]{64}$/);
+    const planRow = getDb().prepare("SELECT plan_json FROM collab_jobs WHERE job_id=? AND kind='log-backup-plan-v2'")
+      .get(preview.planId) as { plan_json: string };
+    const planText = planRow.plan_json;
+    assert.equal(planText.includes(draftMarker), false, '备份计划不得包含草稿正文');
+    assert.equal(planText.includes(token), false, '备份计划不得包含设备令牌');
+    assert.equal(planText.includes('password'), false);
+    const planJson = JSON.parse(planText) as { packageHeader?: { formatVersion?: number }; privileges?: string[] };
+    assert.equal(planJson.packageHeader?.formatVersion, 2);
+    assert.deepEqual(planJson.privileges, ['read', 'history', 'view_deleted', 'log_backup']);
+    assert.equal(JSON.stringify(preview).includes(draftMarker), false);
+
+    // 旧备份入口对已接管 V2 案件封闭，必须改走桌面端 V2 清单。
+    await assert.rejects(
+      () => createLogBackupPlan({ scope: 'private', caseIds: [caseId], destinationId: 'legacy-dest' }),
+      (error: any) => error.code === 'V2_AGENT_DISABLED'
+    );
+    void seeded;
+  } finally {
+    await sim.stop();
+  }
+});

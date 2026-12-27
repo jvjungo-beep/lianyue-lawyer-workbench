@@ -18,6 +18,7 @@ import { deleteDeadline } from './workflowService.js';
 import { cancelStandaloneTodo } from './standaloneTodoService.js';
 import { collabMode } from './modules/teamCollab/remoteConfig.js';
 import { deleteRemoteCaseLog } from './modules/teamCollab/remoteTeamLogService.js';
+import { ensureLogLocalSchemaV2, isLogTakenOverByV2 } from './modules/teamCollab/logLocalStoreV2.js';
 
 /**
  * 高危操作的真实执行器集中注册处（createApp 启动时调用一次）。
@@ -167,6 +168,13 @@ export function registerAllAgentExecutors(): void {
   registerAgentExecutor('delete_case_log', async (args: {
     caseId: string; logId: string; expectedRevision?: number; operationId?: string; confirmationId?: string; reason?: string; agentApprovalId?: string;
   }) => {
+    const agentDb = getDb();
+    ensureLogLocalSchemaV2(agentDb);
+    if (isLogTakenOverByV2(agentDb, args.logId)) {
+      throw Object.assign(new Error('个人空间日志未开放 Agent 删除，请在桌面端由本人二次确认'), {
+        statusCode: 403, code: 'V2_AGENT_DISABLED'
+      });
+    }
     if (collabMode() === 'remote') {
       if (args.expectedRevision === undefined || !args.operationId || !args.confirmationId) {
         throw new Error('远程删除审批缺少所见版本、操作号或一次性确认');
