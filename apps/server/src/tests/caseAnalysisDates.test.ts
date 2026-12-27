@@ -255,3 +255,43 @@ test('M6-53 同名不同庭次的变更或取消按序号关联，折行日期�
   assert.equal(hearing(two + '第一次开庭改期至：2027年\n4月5日。')?.eventDate, '2027-04-05');
   assert.equal(hearing('法庭调查定\n于 2027 年 4 月\n3 日 10:00 在合成第六法庭进\n行。')?.place, '合成第六法庭');
 });
+
+test('M6-54 期限从、期限为和冒号区间核对两端，换行不串同页财产', () => {
+  const house = '查封乙房产，期限至2027年4月8日。';
+  const expected = expiries(house);
+  for (const start of ['自', '从', '为', '：', '为自', '为从']) {
+    for (const date of ['2028年4月3日', '2027年2月30日']) {
+      const invalid = '冻结甲银行账户，冻结期限' + start + date + '起至2027年4月3日。';
+      assert.deepEqual(expiries(invalid + house), expected, invalid);
+      assert.deepEqual(expiries(house + invalid.replace('冻结期限', '\n冻结期限').replace('起至', '起，\n至')), expected);
+    }
+    const same = '冻结甲银行账户\n期限' + start + '\n2027年4月3日至2027年4月3日。';
+    assert.deepEqual(expiries(same + house).map(e => [e.eventDate, e.propertySummary]), [
+      ['2027-04-03', '银行存款'], ['2027-04-08', '不动产']
+    ]);
+    assert.deepEqual(expiries(same.replace('至2027年4月3日', '至2027年2月30日')), []);
+  }
+});
+
+test('M6-54 跨行申请材料截止时间不当作措施期限，同日两个真实对象保留各自出处', () => {
+  const valid = '查封乙房产，期限至2027年4月8日，冻结丙账户，期限至2027年4月8日。';
+  const expected = expiries(valid);
+  assert.deepEqual(expected.map(item => item.propertySummary), ['不动产', '银行存款']);
+  for (const request of ['请补交财产\n保全申请材料', '请补交以下\n财产保全申请材料', '请递交财产保全申请材料',
+    '请补正财产保全\n申请书', '请提交以下财产\n保全申请书', '请补交财产保全申请\n材料']) {
+    for (const link of ['。', '，', '\n']) {
+      assert.deepEqual(expiries(request + '，期限至2027年4月3日' + link + valid), expected, request);
+    }
+  }
+});
+
+test('M6-54 同句并列财产在同日仍分两项，引用恢复原文折行', () => {
+  const a = '冻结甲银行存款(尾号1234)，冻结期限从2027年4月3日起，\n至2027年4月8日';
+  for (const b of ['并查封乙房产，期限至2027年4月8日', '，乙房产查封期限至2027年4月8日']) {
+    const items = expiries(a + b + '。');
+    assert.deepEqual(items.map(item => item.propertySummary), ['银行存款', '不动产']);
+    assert.equal(items[0].quote, a);
+    assert.match(items[1].quote, /乙房产/);
+    assert.doesNotMatch(items[1].quote, /银行/);
+  }
+});
