@@ -655,6 +655,7 @@ test('服务重启遗留 running 标 interrupted，续阅沿用原冻结批次',
   assert.deepEqual(inventory(), history);
   const interrupted = service.status(profile.caseId).run!;
   assert.equal(interrupted.status, 'interrupted');
+  assert.match(interrupted.progress.action, /本批次仍是当前批次时才能续阅/);
   const resumed = await service.resume(profile.caseId, run.runId);
   assert.equal(resumed.run?.runId, run.runId);
   assert.equal(resumed.run?.scopeSnapshot.scopeHash, 'virtual-scope');
@@ -700,13 +701,24 @@ test('M6-48 直接另启和先查状态均同步旧中断批次的两过程页�
       assert.deepEqual(snapshot(), before);
       assert.equal(next.hasActiveOperation(caseId), false);
     }
-    if (how === 'status') assert.equal(next.status(caseId).run?.status, 'interrupted');
+    let checkedPage: string | undefined;
+    if (how === 'status') {
+      const current = next.status(caseId).run!;
+      assert.equal(current.status, 'interrupted');
+      checkedPage = read(current.generatedFilePaths.progress);
+      assert.match(checkedPage, /当前动作：.*本批次仍是当前批次时才能续阅/);
+      assert.match(checkedPage, /检查点已保留。另启新批次后不能再续阅本批次/);
+    }
     await next.start(caseId, request);
     const active = await waitForRun(next, caseId, r => r.status === 'completed');
     assert.notEqual(active.runId, prior.runId);
     assert.equal(service().status(caseId).run?.runId, active.runId);
     const old = JSON.parse(read(prior.outputDir + '/_run.json')) as CriminalReviewRunRecord;
     assert.equal(old.status, 'interrupted');
+    if (how === 'status') assert.equal(read(old.generatedFilePaths.progress), checkedPage);
+    else assert.match(old.progress.action, /已另启新批次/);
+    await assert.rejects(service().resume(caseId, old.runId), /找不到可续阅的冻结批次/);
+    assert.equal(service().status(caseId).run?.runId, active.runId);
     assert.deepEqual(old.checkpoints, prior.checkpoints);
     assert.deepEqual(frozen.map(read), immutable);
     for (const key of ['progress', 'inventory']) {
