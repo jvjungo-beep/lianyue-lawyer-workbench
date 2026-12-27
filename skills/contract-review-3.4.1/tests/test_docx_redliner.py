@@ -134,6 +134,39 @@ class Redline(unittest.TestCase):
                 self.assertFalse(list(insertion.iter(qn('w:rPrChange'))))
                 self.assertTrue(list(insertion.iter(qn('w:b'))))
 
+    def test_original_paragraph_mark_history_stays_only_with_signature(self):
+        for split in (False, True):
+            with self.subTest(split=split):
+                src = self.source('本合同为服务合同。', f'props-{split}.docx')
+                doc = Document(src)
+                p = doc.paragraphs[0] if split else doc.add_paragraph()
+                p.add_run('甲方（盖章）')
+                props = p._p.get_or_add_pPr()
+                props.append(OxmlElement('w:keepNext'))
+                mark = OxmlElement('w:rPr')
+                mark.append(OxmlElement('w:b'))
+                props.append(mark)
+                for parent, tag, ident in [(mark, 'rPr', '301'), (props, 'pPr', '302')]:
+                    change = OxmlElement('w:' + tag + 'Change')
+                    change.set(qn('w:id'), ident)
+                    change.set(qn('w:author'), '旧作者')
+                    change.append(OxmlElement('w:' + tag))
+                    parent.append(change)
+                doc.save(src)
+                for kind, info in dr.emit_versions(src, self.result(src, 'notice_delivery'), self.root).items():
+                    with zipfile.ZipFile(info['path']) as archive:
+                        xml = ElementTree.fromstring(archive.read('word/document.xml'))
+                    rows = list(xml.iter(qn('w:p')))
+                    self.assertEqual(len(rows), 3)
+                    self.assertEqual(''.join(t.text for t in rows[-1].iter(qn('w:t'))), '甲方（盖章）')
+                    for tag, ident in [('rPrChange', '301'), ('pPrChange', '302')]:
+                        history = [(i, n.get(qn('w:id')), n.get(qn('w:author')))
+                                   for i, row in enumerate(rows) for n in row.iter(qn('w:' + tag))]
+                        self.assertEqual(history, [(2, ident, '旧作者')] if kind == 'redline' else [])
+                    for i in ([0, 2] if split else [2]):
+                        self.assertIsNotNone(rows[i].find('./' + qn('w:pPr') + '/' + qn('w:keepNext')))
+                        self.assertIsNotNone(rows[i].find('./' + qn('w:pPr') + '/' + qn('w:rPr') + '/' + qn('w:b')))
+
     def test_hidden_runs_do_not_enter_visible_offsets_or_supply_replacement_style(self):
         old = '乙方对任何损失概不负责。'
         for value in (None, 'true', 'on', '1', '0', 'false', 'off'):

@@ -128,6 +128,10 @@ def find_append_anchor(blocks):
     block = blocks[index]
     if index == 0 and not offset:
         raise ValueError('签署区前缺少可辨认的正文，不能确定追加位置')
+    if offset and not block.get('in_table') and 'element' in block:
+        from docx_redliner import _editable
+        if not _editable(block):
+            raise ValueError('追加锚点所在的签名段落含复杂格式，不能安全拆分，请先处理原件或仅提供意见')
     if block.get('in_table'):
         # The whole top-level table must start here, with no earlier body cells.
         table_path = block['block_id'].split('/', 2)[1]

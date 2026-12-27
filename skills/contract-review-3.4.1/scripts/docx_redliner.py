@@ -442,7 +442,15 @@ def _split_paragraph_at(paragraph, offset):
     new_p = p.makeelement(qn('w:p'), {})
     ppr = p.find(qn('w:pPr'))
     if ppr is not None:
-        new_p.append(deepcopy(ppr))
+        # The original paragraph mark (including its formatting history and
+        # any section break) still terminates the suffix. The new mark after
+        # the prefix inherits current formatting, never prior revisions.
+        current = deepcopy(ppr)
+        for section in current.findall(qn('w:sectPr')):
+            current.remove(section)
+        _accept_revisions_in_root(current)
+        p.replace(ppr, current)
+        new_p.append(ppr)
     if tail is not None:
         new_p.append(tail)
     for child in moved:
