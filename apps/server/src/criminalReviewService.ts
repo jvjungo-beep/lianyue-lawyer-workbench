@@ -25,7 +25,7 @@ import {
   type DocumentPage,
   type QwenReasoningEffort
 } from '@litigation/shared';
-import { getCaseRow, listDocuments, saveDocumentPages, upsertDocument, withDocumentTransaction } from './db.js';
+import { deleteDocumentRow, getCaseRow, getDb, getDocument, getDocumentPages, listDocuments, saveDocumentPages, upsertDocument, withDocumentTransaction } from './db.js';
 import { caseEvents } from './caseManager.js';
 import { isIgnoredSyncNoiseFile } from './nutstoreGuard.js';
 import { splitPlainTextByLines, type ParsedDocumentResult } from './docParser.js';
@@ -336,6 +336,50 @@ function registerMarkdownArtifacts(caseId: string, rootPath: string, run: Crimin
     updated = true;
   }
   if (updated && refreshProcessOnly) caseEvents.emit('case_update', { caseId, type: 'doc_created', fileName: '刑事阅卷成果' });
+}
+
+/** 保存点释放时仍持有写事务，避免登记在来源复核前被其他连接看见。
+ * 文件系统与 SQLite 没有共同事务。提交之后至写入终态之间若再变动，
+ * 仅补偿由本次登记、且仍未被他人接手的文档及其页。 */
+function commitReviewRegistration(
+  staged: CriminalReviewRunRecord, register: () => void, verify: () => void, check: () => void, finish: () => void
+) {
+  const db = getDb();
+  if (db.isTransaction) throw new Error('阅卷成果登记须在独立事务中执行');
+  const paths = new Set([...staged.artifacts.map(a => a.relPath), staged.generatedFilePaths.inventory, staged.generatedFilePaths.progress]);
+  const current = () => listDocuments(staged.caseId).filter(doc => paths.has(doc.relPath));
+  const undo: Array<() => void> = [];
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const prior = new Map(current().map(doc => [doc.relPath, { doc, pages: getDocumentPages(doc.id) }]));
+    withDocumentTransaction(() => {
+      register();
+      verify();
+    });
+    for (const doc of current()) {
+      const old = prior.get(doc.relPath);
+      const pages = getDocumentPages(doc.id);
+      undo.push(() => {
+        const latest = getDocument(doc.id);
+        if (JSON.stringify(latest) !== JSON.stringify(doc) || JSON.stringify(getDocumentPages(doc.id)) !== JSON.stringify(pages)) {
+          throw new ReviewSourcesUnavailable('登记已由其他操作更新，请核对：' + doc.relPath);
+        }
+        if (old) {
+          upsertDocument(old.doc);
+          saveDocumentPages(staged.caseId, old.doc.id, old.pages);
+        } else deleteDocumentRow(doc.id);
+      });
+    }
+    check();
+    db.exec('COMMIT');
+    check();
+    finish();
+    check();
+  } catch (error) {
+    if (db.isTransaction) db.exec('ROLLBACK');
+    else if (undo.length) withDocumentTransaction(() => { for (const rollback of undo) rollback(); });
+    throw error;
+  }
 }
 
 function includedReadablePaths(readable: Set<string>, selectedPaths?: string[]): Set<string> {
@@ -899,10 +943,9 @@ export class CriminalReviewService {
     const publish = (drafts: CriminalReviewArtifactDraft[], completedAt?: string) => {
       exportCriminalReviewArtifacts(rootPath, run, drafts, {
         signal, completedAt,
-        register: (staged, verify) => withDocumentTransaction(() => {
-          (this.deps.registerArtifacts || registerMarkdownArtifacts)(run.caseId, rootPath, staged);
-          verify();
-        })
+        register: (staged, verify, check, finish) => commitReviewRegistration(staged,
+          () => (this.deps.registerArtifacts || registerMarkdownArtifacts)(run.caseId, rootPath, staged),
+          verify, check, finish)
       });
       if (!this.deps.registerArtifacts) {
         caseEvents.emit('case_update', { caseId: run.caseId, type: 'doc_created', fileName: '刑事阅卷成果' });

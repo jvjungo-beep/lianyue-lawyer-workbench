@@ -19,7 +19,7 @@ const storage = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-c
 process.env.CASE_STORAGE_ROOT = storage;
 
 const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
-const { closeDb, getDocumentPages, listDocuments } = await import('../db.js');
+const { closeDb, getDb, getDocumentPages, listDocuments } = await import('../db.js');
 const { runCaseIncrementalOcr, OCR_MANIFEST_REL } = await import('../caseOcrService.js');
 const { CriminalReviewService } = await import('../criminalReviewService.js');
 const {
@@ -681,6 +681,52 @@ test('M6-48 汇总等待、异常和取消均核对冻结件，旧稿不发布�
       assert.equal(listDocuments(caseId).find(doc => doc.relPath === artifact.relPath)?.sha256, artifact.sha256);
       if (mode !== 'missing') assert.doesNotMatch(bytes.toString(), /原文摘录：.*换件|笔录\.pdf`｜SHA256/);
     }
+  }
+});
+
+test('M6-48 登记末次读后及提交边界换件只能撤回当批，登记中断快照可恢复', async () => {
+  const sql = getDb(), exec = sql.exec, open = fs.openSync;
+  for (const mode of ['last', 'release', 'commit', 'committed', 'stable']) {
+    const { rootPath, profile: { caseId } } = virtualCase('合成登记边界' + mode);
+    const sources = ['卷/甲.pdf', '卷/乙.pdf'];
+    const [first, last] = sources.map(p => writePdf(rootPath, p));
+    const service = new CriminalReviewService({ parseNativePdf: nativeParser(), model: immediateModel() });
+    let depth = 0, hits = 0;
+    let pending: CriminalReviewRunRecord | undefined;
+    const change = () => { if (!hits++) fs.appendFileSync(first, '新件'); };
+    fs.openSync = (file, ...args) => {
+      if (file === last && sql.isTransaction && !pending) {
+        const dir = service.status(caseId).run!.outputDir;
+        pending = JSON.parse(fs.readFileSync(path.join(rootPath, dir, '_run.json'), 'utf8'));
+        if (mode === 'last') change();
+      }
+      return open(file, ...args);
+    };
+    sql.exec = function (query) {
+      if (/^SAVEPOINT document_/.test(query)) depth++;
+      if (/^RELEASE document_/.test(query) && --depth === 0 && mode === 'release') change();
+      if (query === 'COMMIT' && mode === 'commit') change();
+      const result = exec.call(this, query);
+      if (query === 'COMMIT' && mode === 'committed') change();
+      return result;
+    };
+    try {
+      await service.start(caseId, { sourceRelativePaths: sources });
+      await waitForRun(service, caseId, () => !service.hasActiveOperation(caseId));
+    } finally { fs.openSync = open; sql.exec = exec; }
+    assert.equal(pending?.status, 'running', mode);
+    assert.deepEqual(pending.artifacts, []);
+    assert.deepEqual(pending.artifactFiles, {});
+    const run = service.status(caseId).run!;
+    assert.equal(run.runId, pending.runId);
+    const stable = mode === 'stable';
+    assert.equal(hits, stable ? 0 : 1);
+    assert.equal(run.status, stable ? 'completed' : 'failed');
+    assert.equal(run.artifacts.length, stable ? 4 : 0);
+    assert.deepEqual(run.checkpoints.map(c => c.path), stable ? sources : sources.slice(1));
+    assert.equal(listDocuments(caseId).length, stable ? 6 : 0);
+    assert.equal(allFiles(path.join(rootPath, run.outputDir)).filter(file => file.endsWith('.md')).length, stable ? 6 : 2);
+    if (!stable) assert.match(run.error || '', /重新预检/);
   }
 });
 

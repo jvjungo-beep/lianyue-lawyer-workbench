@@ -320,6 +320,40 @@ export function verifyReviewSources(rootPath: string, run: CriminalReviewRunReco
   if (failures.length) throw new ReviewSourcesUnavailable('冻结依据核对失败：' + failures.join('；'));
 }
 
+/** 登记开始前取整组文件版本。逐件读 SHA 之后仍要检查已读过的前件，
+ *  尤其是后件正在读取、登记保存点释放或最终落盘期间的变化。 */
+function publicationCheck(
+  rootPath: string, run: CriminalReviewRunRecord, writes: PublishedWrite[], verify: () => void
+) {
+  const used = new Set(run.checkpoints.map(item => item.path));
+  const sources = run.files.filter(file => file.included && !file.sourceInvalidated &&
+    (file.state === 'completed' || used.has(file.path))).flatMap(file =>
+    file.textSource === 'ocr_markdown' && file.ocrPath ? [file.path, file.ocrPath] : [file.path]);
+  const version = (rel: string) => {
+    const current = inspectReviewCasePath(rootPath, rel, 'file')!;
+    const s = fs.lstatSync(current.absPath, { bigint: true });
+    return [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(':');
+  };
+  const before = sources.map(version);
+  const outputs = writes.filter(item => item.relPath.endsWith('.md'));
+  return () => {
+    for (const item of outputs) {
+      const actual = readReviewCaseFile(rootPath, item.relPath);
+      if (!sameFile(item.stat, actual.stat) || sha256(actual.buffer) !== item.digest) {
+        throw new ReviewSourcesUnavailable('成果在登记时已变化，请核对人工修改后续阅：' + item.relPath);
+      }
+    }
+    if (sources.some((rel, i) => version(rel) !== before[i])) {
+      // 使用原冻结 SHA 判定是否换件。仅时间戳变化不能作废同版检查点。
+      const latest = sources.map(version);
+      verify();
+      if (sources.some((rel, i) => version(rel) !== latest[i])) {
+        throw new ReviewSourcesUnavailable('登记时来源持续变动，请待文件稳定后核对并续阅');
+      }
+    }
+  };
+}
+
 function completedFiles(run: CriminalReviewRunRecord) {
   return run.files.filter((file) => file.included && file.state === 'completed');
 }
@@ -438,7 +472,7 @@ export function exportCriminalReviewArtifacts(
   options?: {
     signal: AbortSignal;
     completedAt?: string;
-    register: (staged: CriminalReviewRunRecord, verify: () => void) => void;
+    register: (staged: CriminalReviewRunRecord, verify: () => void, check: () => void, finish: () => void) => void;
   }
 ): CriminalReviewArtifactRecord[] {
   if (!completedFiles(run).length) throw new Error('没有实际完成阅读的文件，不能生成空阅卷成果');
@@ -477,9 +511,21 @@ export function exportCriminalReviewArtifacts(
       staged.artifacts.push({ kind, ...written, generatedAt: new Date().toISOString() });
     }
     writeCriminalReviewProcessFiles(rootPath, staged, journal);
-    saveCriminalReviewRun(rootPath, staged, journal);
-    verify();
-    options?.register(staged, verify);
+    const finish = () => saveCriminalReviewRun(rootPath, staged, journal);
+    if (options) {
+      // 登记尚未确认时，仅保留可恢复的写入路径和摘要。重开按中断处理，
+      // 同批重试可识别自己已写出的文件，但不暴露未登记的成果引用。
+      saveCriminalReviewRun(rootPath, {
+        ...staged, status: 'running', completedAt: undefined, artifacts: [], artifactFiles: {},
+        progress: { ...run.progress, action: '正在登记本批阅卷成果' }
+      }, journal);
+      verify();
+      const check = publicationCheck(rootPath, run, journal, verify);
+      options.register(staged, verify, () => { check(); options.signal.throwIfAborted(); }, finish);
+    } else {
+      verify();
+      finish();
+    }
     Object.assign(run, staged);
     return run.artifacts;
   } catch (error) {
