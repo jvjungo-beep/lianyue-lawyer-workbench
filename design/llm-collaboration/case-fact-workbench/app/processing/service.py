@@ -350,8 +350,11 @@ def _namespace_fragment(fragment, prefix):
 def _sort_dated_events(events):
     """只在有完整日历日期的原位置间稳定排序，保留其余时间描述和位置。"""
     indices, dated = [], []
+    clock = r"(?:[01]?[0-9]|2[0-3])(?:\s*[:：]\s*[0-5][0-9]|\s*时(?:\s*[0-5]?[0-9]\s*分)?)"
     for index, event in enumerate(events):
         value = event["time"].strip()
+        # 单个明确时分仅用于辨认日期，不作为同日排序依据。
+        value = re.sub(r"(?:(?<=日)\s*|\s+|T)" + clock + r"$", "", value)
         match = re.fullmatch(r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日", value)
         if match:
             year, month, day = match.groups()
