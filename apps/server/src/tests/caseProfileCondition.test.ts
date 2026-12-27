@@ -119,6 +119,72 @@ test('常规 PATCH 与条件 PATCH 共存，无关并发值、人工登记、别
   }
 });
 
+test('M5-38 预检后仅旧档另改依赖，双档未核对前拒绝覆盖，明确冲突且重试不丢修改', async () => {
+  for (const field of ['court', 'aliases', 'roleLabel']) {
+    const a = fixture();
+    const legacy = legacyProfilePath(a.rootPath);
+    const old = JSON.parse(a.state().files[1]);
+    if (field === 'court') old.court = '旧档新院';
+    else old.ourParties[0][field] = field === 'aliases' ? ['新别名'] : '被申请人';
+    old.notes = '另一设备手填';
+    fs.writeFileSync(legacy, JSON.stringify(old));
+    const pending = a.state();
+    const expectedProfile = { court: a.profile.court, ourParties: a.profile.ourParties };
+    const body = { expectedDirectory: a.expectedDirectory, expectedProfile, court: '草稿法院' };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = await a.patch(body);
+      assert.equal(result.statusCode, 409, result.body);
+      assert.deepEqual(result.json().fields, [field === 'court' ? 'court' : 'ourParties']);
+      assert.match(result.json().error, field === 'court' ? /办案机关.*旧档案/ : /委托方.*旧档案/);
+      assert.deepEqual(a.state(), pending);
+    }
+    assert.equal(getCaseRow(a.id)?.profile.court, a.profile.court);
+    // 人工确认旧档内容，同步主档并重新加载后可保存。
+    fs.writeFileSync(a.disk, JSON.stringify({ ...JSON.parse(pending.files[0]), ...old }));
+    const retry = await a.patch({ ...body, expectedProfile: { court: old.court, ourParties: old.ourParties } });
+    assert.equal(retry.statusCode, 200, retry.body);
+    const after = a.state();
+    for (const file of after.files.slice(0, 2)) {
+      const actual = JSON.parse(file);
+      assert.equal(actual.court, body.court);
+      assert.equal(actual.notes, old.notes);
+      assert.deepEqual(actual.ourParties, old.ourParties);
+    }
+    assert.equal(after.manual.court?.value, body.court);
+  }
+});
+
+test('M5-38 旧档同值或只改无关信息，保留独有值且不提升为主档、本机镜像或手填值', async () => {
+  for (const same of [false, true]) {
+    const a = fixture();
+    const old = JSON.parse(a.state().files[1]);
+    if (same) old.court = '草稿法院';
+    old.notes = '只在旧档的备注';
+    old.ourParties[0].aliases = ['旧档新别名'];
+    fs.writeFileSync(legacyProfilePath(a.rootPath), JSON.stringify(old));
+    fs.writeFileSync(a.disk, JSON.stringify({ ...JSON.parse(a.state().files[0]), stage: '二审', notes: '主档新备注' }));
+    const body = { expectedDirectory: a.expectedDirectory, expectedProfile: { court: a.profile.court }, court: '草稿法院' };
+    const result = await a.patch(body);
+    assert.equal(result.statusCode, 200, result.body);
+    const after = a.state();
+    const mirror = JSON.parse(String(after.db!.profile_json));
+    for (const main of [result.json().profile, JSON.parse(after.files[0]), mirror, getCaseRow(a.id)?.profile]) {
+      assert.equal(main.court, body.court);
+      assert.equal(main.stage, '二审');
+      assert.equal(main.notes, '主档新备注');
+      assert.deepEqual(main.ourParties, a.profile.ourParties);
+    }
+    const legacy = JSON.parse(after.files[1]);
+    assert.equal(legacy.court, body.court);
+    assert.equal(legacy.stage, '二审');
+    assert.equal(legacy.notes, old.notes);
+    assert.deepEqual(legacy.ourParties, old.ourParties);
+    assert.deepEqual(Object.keys(after.manual), ['court']);
+    assert.equal((await a.patch(body)).statusCode, 200);
+    assert.deepEqual(a.state(), after);
+  }
+});
+
 test('预检后自选目录被替换、案件被换主或条件残缺，档案、登记及手填保护均不变', async () => {
   const a = fixture(), b = fixture();
   const { patch, expectedDirectory } = a;

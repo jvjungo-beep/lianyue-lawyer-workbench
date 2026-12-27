@@ -91,7 +91,8 @@ function exchange(tmp: string, file: string, fresh: string, previous: string) {
 
 /** 同时保护旧档、可移植档和摘要。每次发布前后检查整批版本，提交失败按相反顺序补偿。 */
 export function persistCheckedProfile(
-  initial: Checked, profile: CaseProfile, verify: () => Checked, save: () => void, commit: () => void
+  initial: Checked, profile: CaseProfile, legacyOnly: Partial<CaseProfile>,
+  verify: () => Checked, save: () => void, commit: () => void
 ) {
   const versions = { ...initial.fileVersions };
   const check = () => {
@@ -173,7 +174,8 @@ export function persistCheckedProfile(
         check();
       }
       try {
-        if (legacyDir) write('legacy', path.join(legacyDir, path.basename(legacy)), () => JSON.stringify(profile, null, 2) + '\n');
+        if (legacyDir) write('legacy', path.join(legacyDir, path.basename(legacy)),
+          () => JSON.stringify({ ...profile, ...legacyOnly }, null, 2) + '\n');
         write('portable', portableMetadataPath(root), () => JSON.stringify(portableProfileForWrite(profile), null, 2) + '\n');
         write('summary', path.join(root, '_案件摘要.md'), previous => formatCaseSummary(previous, caseSummaryFields(profile)));
         save();

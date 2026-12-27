@@ -365,9 +365,21 @@ function checkProfileValues(
 // 只有双档均经身份核对时才有副本。旧档的独立变化也可能与本次依赖冲突，不能被根档遮住。
 function legacyChanges(legacy: Partial<CaseProfile> | undefined, base: Partial<CaseProfile> | undefined) {
   if (!legacy) return;
-  return Object.fromEntries(Object.entries(legacy).filter(([key, value]) =>
-    Object.hasOwn(profileLabels, key) && key !== 'caseId' && !isDeepStrictEqual(value, base?.[key as keyof CaseProfile])
-  ));
+  const changes = Object.entries(legacy).filter(([key, value]) =>
+    (Object.hasOwn(profileLabels, key) || ['excluded', 'excludedAt', 'workStatus', 'workStatusManuallySet'].includes(key))
+    && key !== 'caseId' && !isDeepStrictEqual(value, base?.[key as keyof CaseProfile])
+  );
+  if (changes.length) return Object.fromEntries(changes) as Partial<CaseProfile>;
+}
+
+// getCaseRow 已混入根档，不能用它判断是哪份文件单独变了。这里只用本机镜像比对，绝不据此选主。
+function localProfileSnapshot(caseId: string) {
+  const row = getDb().prepare('SELECT profile_json FROM cases WHERE id=?').get(caseId);
+  try {
+    return JSON.parse(String(row?.profile_json)) as Partial<CaseProfile>;
+  } catch {
+    return undefined; // 无法证明旧档未变，保留其各字段。
+  }
 }
 
 export function updateCaseProfile(
@@ -384,7 +396,8 @@ export function updateCaseProfile(
   try {
     const checked = verifyCaseDirectory(caseId, condition);
     const merged = checked.profile;
-    assertCaseProfileExpected(merged, condition.expectedProfile, patch);
+    const pending = checked.secondary && legacyChanges(checked.secondary, localProfileSnapshot(caseId));
+    checkProfileValues(merged, condition.expectedProfile, patch, pending && mergePortableProfile(merged, pending));
     const verify = () => {
       const next = verifyCaseDirectory(caseId, condition);
       const changed = legacyChanges(next.secondary, checked.secondary);
@@ -398,7 +411,9 @@ export function updateCaseProfile(
     }
     const portableId = ensureCaseIdentityBinding(caseId);
     const updated = patchedProfile(merged, patch, checked.rootPath);
-    persistCheckedProfile(checked, { ...updated, caseId: portableId }, verify, () => {
+    // 仅将旧档独有且不在本次写入范围的值留在旧档。主档、摘要、手填记录和 SQLite 仍以合并值为准。
+    const legacyOnly = Object.fromEntries(Object.entries(pending ?? {}).filter(([key]) => !Object.hasOwn(patch, key)));
+    persistCheckedProfile(checked, { ...updated, caseId: portableId }, legacyOnly, verify, () => {
       saveCaseRow(updated, checked.rootPath, false);
       recordManualProfileEditsIfChanged(caseId, merged, updated);
     }, commit);
