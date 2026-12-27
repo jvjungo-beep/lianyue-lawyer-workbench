@@ -581,3 +581,71 @@ test('M5-33 两版留痕复用已登记的实际摘要，登记后不再读取�
     assert.equal(extraReads, 0);
   }
 });
+
+test('M5-27 N5 刷盘后、硬链接后或发布异常时换主，不沿旧路径发布和清理，不当同名重试', async (t) => {
+  const { openSync, fsyncSync, linkSync, unlinkSync } = fs;
+  const source = path.join(root, '合成换案源稿');
+  fs.writeFileSync(source, '本批原稿');
+  for (const phase of ['fsync', 'link', 'linkError', 'unlinkError']) {
+    const a = newCase(), b = newCase();
+    const selected = resolveRetainerTarget(a.profile.caseId, a.rootPath, a.rootPath);
+    const moved = a.rootPath + '-原';
+    let swapped = false, temp = '', fd = -1, opened = 0;
+    const wrong: string[] = [];
+    const swap = () => {
+      fs.renameSync(a.rootPath, moved);
+      fs.renameSync(b.rootPath, a.rootPath);
+      swapped = true;
+    };
+    t.mock.method(fs, 'openSync', (...args: Parameters<typeof openSync>) => {
+      const handle = openSync(...args);
+      if (String(args[0]).endsWith('.tmp') && String(args[0]).startsWith(a.rootPath + path.sep)) {
+        temp = String(args[0]);
+        fd = handle;
+        opened++;
+      }
+      return handle;
+    });
+    t.mock.method(fs, 'fsyncSync', (handle: number) => {
+      fsyncSync(handle);
+      if (handle === fd && phase === 'fsync' && !swapped) swap();
+    });
+    t.mock.method(fs, 'linkSync', (from: fs.PathLike, to: fs.PathLike) => {
+      if (String(from) !== temp) return linkSync(from, to);
+      if (swapped) { wrong.push('link'); throw new Error('禁止在乙案发布'); }
+      if (phase === 'linkError') {
+        swap();
+        throw Object.assign(new Error('合成同名竞争'), { code: 'EEXIST' });
+      }
+      linkSync(from, to);
+      if (phase === 'link') swap();
+    });
+    t.mock.method(fs, 'unlinkSync', (file: fs.PathLike) => {
+      if (String(file) === temp) {
+        if (swapped) { wrong.push('unlink'); throw new Error('禁止在乙案清理'); }
+        if (phase === 'unlinkError') { swap(); throw new Error('合成清理失败'); }
+      }
+      unlinkSync(file);
+    });
+    try {
+      const files = { '本批.docx': source };
+      assert.throws(() => registerGeneratedDocs(selected, { success: true, files }), (error) => {
+        assert.equal(swapped, true);
+        assert.deepEqual(wrong, [], phase);
+        assert.equal(opened, 1);
+        assert.equal((error as { code: string }).code, 'CASE_DIRECTORY_CONFLICT');
+        assert.match((error as Error).message, /临时文件/);
+        assert.doesNotMatch((error as Error).message, /已回滚/);
+        return true;
+      });
+      assert.equal(fs.readFileSync(path.join(moved, path.basename(temp)), 'utf8'), '本批原稿');
+      assert.equal(fs.existsSync(path.join(moved, '本批.docx')), phase === 'link' || phase === 'unlinkError');
+      assert.equal(fs.readdirSync(a.rootPath).some((file) => /\.(tmp|docx)$/.test(file)), false);
+      assert.deepEqual(listDocuments(a.profile.caseId), []);
+      assert.deepEqual(listDocuments(b.profile.caseId), []);
+      assert.deepEqual(listTemplateGenerationRecords(a.profile.caseId, moved), []);
+    } finally {
+      t.mock.restoreAll();
+    }
+  }
+});

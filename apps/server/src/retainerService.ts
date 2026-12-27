@@ -376,10 +376,14 @@ function uniqueTargetFile(target: RetainerTarget, fileName: string, sourceAbs: s
     const candidate = normalizeSyncPathNFC(path.join(dir, candidateName));
     target.checkTarget();
     try {
-      atomicPublishImmutableFile(candidate, data);
+      // N5 会在建临时文件、硬链接发布和每次清理前复核。完成后也不能沿换主路径取文件属性。
+      atomicPublishImmutableFile(candidate, data, target.checkDirectory);
+      target.checkDirectory();
       return { file: candidate, stat: fs.lstatSync(candidate), sha256 };
     } catch (error) {
-      if ((error as { statusCode?: number }).statusCode === 409) continue;
+      const { statusCode, code } = error as { statusCode?: number; code?: string };
+      // 只有 N5 的无业务错误码同名冲突允许避让。目录冲突不能换一个文件名重试。
+      if (statusCode === 409 && !code) continue;
       // 建立正式链接后清理临时名也可能抛错。仅保留待核对的路径，不认作已发布。
       throw new RetainerPublishError(candidate, error);
     }
@@ -447,7 +451,17 @@ export function registerGeneratedDocs(target: RetainerTarget, result: GenerateJs
     return registered;
   } catch (error) {
     const rollbackErrors: string[] = [];
-    if (error instanceof RetainerPublishError) attemptedFiles.push({ file: error.target });
+    let uncertainCode: string | undefined;
+    if (error instanceof RetainerPublishError) {
+      const code = (error.cause as NodeJS.ErrnoException)?.code;
+      if (code === 'CASE_DIRECTORY_CONFLICT' || code === 'CASE_NOT_FOUND' || code === 'IMMUTABLE_PUBLISH_UNCERTAIN') {
+        // 此时可能只写了隐藏文件，也可能已经建立正式链接。两者都不能按旧路径推断或清理。
+        uncertainCode = code;
+        rollbackErrors.push(`请人工核对原案保存位置是否残留“${path.basename(error.target)}”或对应的隐藏临时文件`);
+      } else {
+        attemptedFiles.push({ file: error.target });
+      }
+    }
     for (const docId of [...newDocIds].reverse()) {
       try { deleteDocumentRow(docId); } catch (rollbackError) {
         rollbackErrors.push(`索引 ${docId}: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`);
@@ -477,7 +491,9 @@ export function registerGeneratedDocs(target: RetainerTarget, result: GenerateJs
       throw Object.assign(new Error('委托手续保存失败，本批新增文件与索引已回滚：' + message), error);
     }
     if (rollbackErrors.length) {
-      throw new Error(`委托手续保存失败，无法确认全部回滚。请先核对保存目录“${targetDirAbs}”。${rollbackErrors.join('。')}。原始错误：${message}`);
+      const failure = new Error(`委托手续保存失败，无法确认全部回滚。请先核对保存目录“${targetDirAbs}”。${rollbackErrors.join('。')}。原始错误：${message}`);
+      if (uncertainCode) throw Object.assign(failure, { statusCode: 409, code: uncertainCode });
+      throw failure;
     }
     throw new Error(`委托手续保存失败，本批新增文件与索引已回滚：${message}`);
   }
