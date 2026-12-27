@@ -355,3 +355,24 @@ test('N5 实际清理前旧句柄另存、保存关闭和同名接手均须保�
     }
   }
 });
+
+test('N5 清理能力不可用在发布或移走原件前报错，普通两参可用', t => {
+  const dir = fs.mkdtempSync(path.join(tmpDir, '依赖-'));
+  const source = path.join(dir, '原件');
+  const target = path.join(dir, '受保护');
+  const bytes = Buffer.from('普通调用');
+  const unavailable = Object.assign(new Error('原生保护不可用'), { statusCode: 503 });
+  const prepare = t.mock.method(syncFileCleanup, 'prepare', () => { throw unavailable; });
+  assert.equal(atomicPublishImmutableFile(source, bytes), undefined);
+  const stat = fs.statSync(source, { bigint: true });
+  assert.equal(prepare.mock.callCount(), 0);
+  assert.throws(() => atomicPublishImmutableFile(target, bytes, () => {}), unavailable);
+  assert.throws(() => withVerifiedSyncDirectory(dir, () => {}, stable =>
+    discardVerifiedSyncFile(path.join(stable, '原件'), syncFileIdentity(stat), bytes)), unavailable);
+  assert.equal(prepare.mock.callCount(), 2);
+  assert.deepEqual(fs.readdirSync(dir), ['原件']);
+  assert.equal(fs.statSync(source, { bigint: true }).ino, stat.ino);
+  assert.deepEqual(fs.readFileSync(source), bytes);
+  prepare.mock.restore();
+  assert.equal(atomicPublishImmutableFile(target, bytes, () => {}).nlink, 1n);
+});

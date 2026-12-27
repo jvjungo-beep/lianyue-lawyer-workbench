@@ -476,3 +476,28 @@ test('M5-38 条件保存缺解释器时给出明确失败，常规 PATCH 和同�
     resetPythonResolution();
   }
 });
+
+test('M5-38 清理依赖缺失先拒写，普通保存和同值重试不受影响', async t => {
+  const { syncFileCleanup } = await import('../syncFileCleanup.js');
+  const a = fixture(), before = a.state();
+  const names = () => fs.readdirSync(a.rootPath, { recursive: true }).sort();
+  const previous = names();
+  const prepare = t.mock.method(syncFileCleanup, 'prepare', () => {
+    throw Object.assign(new Error('请检查原生依赖后重试'), { statusCode: 503, code: 'SYNC_CLEANUP_UNAVAILABLE' });
+  });
+  const conditions = { expectedDirectory: a.expectedDirectory, expectedProfile: { court: a.profile.court } };
+  const result = await a.patch({ ...conditions, court: '另一院' });
+  assert.equal(result.statusCode, 503);
+  assert.equal(result.json().code, 'SYNC_CLEANUP_UNAVAILABLE');
+  assert.match(result.json().error, /原生.*重试/);
+  assert.equal((await a.patch({ ...conditions, court: a.profile.court })).statusCode, 200);
+  assert.deepEqual(a.state(), before);
+  assert.deepEqual(names(), previous);
+  assert.equal((await a.patch({ court: '普通院' })).statusCode, 200);
+  assert.equal(prepare.mock.callCount(), 1);
+  prepare.mock.restore();
+  const retry = await a.patch({ ...conditions, expectedProfile: { court: '普通院' }, court: '另一院' });
+  assert.equal(retry.statusCode, 200);
+  assert.equal(a.state().manual.court?.value, '另一院');
+  assert.deepEqual(names(), previous);
+});

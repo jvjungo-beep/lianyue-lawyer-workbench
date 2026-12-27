@@ -17,6 +17,17 @@ function loadLibc() {
 let libc: ReturnType<typeof loadLibc> | undefined;
 
 export const syncFileCleanup = {
+  /** Windows 固定目录已加载全部绑定。Mac 必须在建临时件、发布或移走原件之前确认依赖。 */
+  prepare() {
+    if (process.platform !== 'darwin') return;
+    try {
+      libc ??= loadLibc();
+    } catch (cause) {
+      throw Object.assign(new Error('无法启用原生文件清理保护，请检查本机程序依赖后重试', { cause }), {
+        statusCode: 503, code: 'SYNC_CLEANUP_UNAVAILABLE'
+      });
+    }
+  },
   /** 只用于固定隔离目录内的直接子项。Mac 上拒绝删除仍有读写者的文件。 */
   unlinkSync(claimed: string, single: boolean, sameEntity: () => void, verify: () => void) {
     if (process.platform === 'win32') return windowsProtectedFiles.disposeFile(claimed, verify);

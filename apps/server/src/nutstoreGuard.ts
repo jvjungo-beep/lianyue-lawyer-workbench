@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { discoverNutstoreSyncRoots } from './nutstoreRoots.js';
-import { retireSyncFile } from './syncFileCleanup.js';
+import { retireSyncFile, syncFileCleanup } from './syncFileCleanup.js';
 import { windowsProtectedFiles } from './windowsProtectedFiles.js';
 
 export interface NutstoreCheckOptions {
@@ -239,6 +239,7 @@ export function syncFileIdentity(stat: fs.BigIntStats) {
 export function discardVerifiedSyncFile(
   file: string, version: string, expected: Buffer | string, retainedLink?: string
 ): void {
+  syncFileCleanup.prepare();
   const matches = (candidate: string) => {
     const stat = fs.lstatSync(candidate, { bigint: true, throwIfNoEntry: false });
     return stat?.isFile() && stat.ino && syncFileIdentity(stat) === version;
@@ -303,6 +304,7 @@ export function atomicPublishImmutableFile(targetPath: string, data: Buffer | st
   }
 
   if (recheckDirectory) {
+    syncFileCleanup.prepare();
     return withVerifiedSyncDirectory(dir, recheckDirectory, (stableDir) => {
       return publishInDirectory(stableDir, path.join(stableDir, path.basename(resolved)), data, recheckDirectory);
     });

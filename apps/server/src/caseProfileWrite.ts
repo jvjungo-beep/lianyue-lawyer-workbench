@@ -8,6 +8,7 @@ import { legacyProfilePath, portableMetadataPath, portableProfileForWrite } from
 import { caseSummaryFields, formatCaseSummary } from './caseSummary.js';
 import { discardVerifiedSyncFile, syncFileIdentity as identity, withVerifiedSyncDirectory } from './nutstoreGuard.js';
 import { resolvePythonCommand } from './pythonRuntime.js';
+import { syncFileCleanup } from './syncFileCleanup.js';
 import { windowsProtectedFiles } from './windowsProtectedFiles.js';
 
 type Checked = ReturnType<typeof verifyCaseDirectory>;
@@ -153,6 +154,7 @@ export function persistCheckedProfile(
         current.fileVersions.summary !== versions.summary) changed();
   };
   withVerifiedSyncDirectory(initial.rootReal, check, root => {
+    syncFileCleanup.prepare();
     const legacy = legacyProfilePath(root);
     const publish = (legacyDir?: string) => {
       const undo: Array<() => void> = [];
