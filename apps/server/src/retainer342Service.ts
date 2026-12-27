@@ -1,5 +1,4 @@
 import { execFilePython, spawnPython } from './pythonRuntime.js';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -286,16 +285,7 @@ export async function generateRetainer342Documents(request: RetainerGenerationRe
       throw new Error(message);
     }
     const files = registerGeneratedDocs(target, result);
-    const outputFiles = files.map((file) => {
-      let sha256: string | undefined;
-      try {
-        const abs = file.relPath ? path.join(row.rootPath, ...file.relPath.split('/')) : path.join(target.targetDirAbs, file.fileName);
-        if (fs.existsSync(abs)) sha256 = crypto.createHash('sha256').update(fs.readFileSync(abs)).digest('hex');
-      } catch {
-        sha256 = undefined;
-      }
-      return { ...file, sha256 };
-    });
+    const outputFiles = files;
     const templateSnapshot: RetainerTemplateSnapshot[] = [
       ...selectedCore.map((entry) => ({ key: `342/${entry.relativePath}`, profile: group, fileName: entry.fileName, kind: entry.kind, role: entry.role, version: entry.version, sha256: entry.sha256 })),
       ...proceduralEntries.map((entry) => ({ key: `342/procedural/${entry.id}`, profile: entry.category, fileName: entry.fileName, kind: 'procedural', role: entry.role, version: entry.version, sha256: entry.sha256 }))
