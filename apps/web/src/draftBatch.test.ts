@@ -215,6 +215,24 @@ test('M7-21 手填值自身的异案后注阻断分享，保留来源、正常�
   assert.deepEqual(share([source, target], 0)[1].values, source.values);
 });
 
+test('M7-21 已填案号的完整限定留在原稿，明确本案年份、机构和相邻独立栏仍可分享', () => {
+  const lines = ['案号：【案号】', '法院：【法院全称】', '申请人：【姓名】', '被申请人：【姓名】'];
+  const source = doc('来源', lines), target = doc('空白', lines);
+  const legal = '合成（器材、地址服务）有限公司';
+  for (const suffix of ['（案号系另案），（已结）', '系另案案号', '（已结），（案号系另案）', '属于另案案号，(已结)']) {
+    const original = ['（2026）合成号' + suffix, '虚拟院即原审法院', '合成甲（本栏系另案申请人）；（自然人）', legal];
+    source.values = [...original];
+    const result = share([source, target], 0);
+    assert.deepEqual(result[0].values, original);
+    assert.deepEqual(result[1].values, ['', '', '', legal], suffix);
+    assert.equal(compareDocs([source]).flatMap(r => r.items).filter(e => e.reuseNote && !e.key).length, 3);
+  }
+  source.values = ['（2026）合成号（本案，非另案）', '合成法院', '合成甲', legal];
+  assert.deepEqual(share([source, target], 0)[1].values, source.values);
+  const scoped = doc('相邻两案', ['【案号】（已结），（案号系另案），本案案号：【案号】', '【法院全称】，另案案号：【案号】']);
+  assert.deepEqual(share([source, scoped], 0)[1].values, ['', source.values[0], '合成法院', '']);
+});
+
 test('制表符隔开“被”字的完整身份只与同一角色分享姓名', () => {
   for (const role of ['申请人', '上诉人']) {
     const other = doc('另一方', [role + '：【姓名】']);

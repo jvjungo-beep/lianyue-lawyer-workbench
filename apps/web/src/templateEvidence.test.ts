@@ -213,6 +213,29 @@ test('M7-21 候选含括号年份时从末尾核对案别，确认与旧来源�
   }
 });
 
+test('M7-21 括注之间的标点和直接案别判断不因截取范围改变，重读有无坐标的来源都复核', () => {
+  const lines = ['案号：【案号】'], fields = fieldsFor(lines);
+  const number = '（2026）合成民初78号';
+  for (const suffix of ['（案号系另案），（已结）', '（已结）；(该案号系原审案号)', '系另案案号',
+    '（案号系另案）（已结）', ' 即 原 审 案 号（民事）', '（已结），本栏为另案案号', '，系另案案号。', '系非本案案号',
+    '（案号系另案） 、（说明（抄件））']) {
+    const text = '案号：' + number + suffix;
+    for (const value of [number, number + suffix]) {
+      const old = { key: '案号', value, text, quote: text, docId: '旧', location: '页' };
+      assert.equal(sourceScopeMatches(fields[0], text, old), false, text);
+      if (value !== number) assert.equal(confirmedFieldKey(fields, 0, {}, value), '', text);
+      for (const origin of [undefined, { lines, index: 0 }])
+        assert.equal(confirmedSourceMatches({ ...old, origin }, text, fields, 0), false, text);
+    }
+  }
+  for (const value of [number, number + '（本案，非另案）', number + '（已结），（本案）', number + '系本案案号']) {
+    const text = '案号：' + value + '，原审法院：合成法院。';
+    const old = { key: '案号', value, text, quote: text, docId: '本案', location: '页' };
+    assert.equal(confirmedFieldKey(fields, 0, {}, value), '案号');
+    assert(confirmedSourceMatches(old, text, fields, 0), text);
+  }
+});
+
 test('M7-21/24 紧邻角色的案别限定不能丢失，材料中的角色标签也不属于姓名', () => {
   const lines = ['申请人：【姓名】'];
   const fields = fieldsFor(lines);
