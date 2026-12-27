@@ -502,6 +502,49 @@ class Redline(unittest.TestCase):
                                     for n in p.iter()) for p in xml.iter(qn('w:p'))]
                     self.assertEqual(rows, [body] + clauses + [notice] + fields)
 
+    def test_signed_names_follow_short_predicates_even_with_two_appends(self):
+        body = '本合同为服务合同。甲方应于签署后两日内交付。'
+        pair = '甲方（签字）郭平；乙方（签字）常宁'
+        date = '签署日期：2026年12月27日'
+        fields = [pair, date]
+        additions = ['双方应保存送达记录。', '双方应核对收件地址。']
+        # Mark the final substantive sentence and the first field independently
+        # of the plan. Some originals need a split, others have no fields at all.
+        cases = [
+            ('甲方（签字）即付款。', fields, False),
+            ('甲方（签字） 即付款。', fields, False),
+            ('甲方（盖章） 才生效。', fields, False),
+            ('甲方（签字）即付款。', [], False),
+            ('乙方（签字）　便交货；', fields, True),
+            ('委托方（签名）即开票。', fields, True),
+            ('甲方（签章）须退还', [], False),
+            ('甲方（签字）随即离场。', fields, False),
+            ('甲方（签字）后应通知公司。', fields, False),
+            ('乙方（签字）就结清。', ['签署地点：合成县', date, pair], False),
+            ('', ['甲方（签字）时雨', '乙方（签字）应宁', date], False),
+            ('', ['甲方（盖章）即时通公司', '授权代表（签字）付明', date], False),
+        ]
+        for i, (clause, tail, inline) in enumerate(cases):
+            for count in (1, 2):
+                with self.subTest(clause=clause, tail=tail, count=count):
+                    before = [body] + ([clause] if clause else [])
+                    rows = before + tail
+                    if inline:
+                        rows[1:3] = [clause + pair]
+                    src = self.source('\n'.join(rows), f'predicate-{i}-{count}.docx')
+                    result = self.result(src, 'notice_delivery')
+                    risk = next(r for r in result['risks'] if r['id'] == 'notice_delivery')
+                    result['risks'] = [dict(risk, id=f'append-{j}', revised=t)
+                                       for j, t in enumerate(additions[:count])]
+                    outputs = dr.emit_versions(src, result, self.root)
+                    for kind in ('redline', 'clean'):
+                        with zipfile.ZipFile(outputs[kind]['path']) as archive:
+                            xml = ElementTree.fromstring(archive.read('word/document.xml'))
+                        actual = [''.join(n.text or '' for n in p.iter(qn('w:t')))
+                                  for p in xml.iter(qn('w:p'))]
+                        self.assertEqual(actual, before + additions[:count] + tail, kind)
+                        self.assertEqual(len(list(xml.iter(qn('w:ins')))), count if kind == 'redline' else 0)
+
     def test_complex_signature_can_be_preceded_but_not_split(self):
         for index, separator in enumerate(('\t', '\n')):
             seal = '甲方（盖章）：' + separator + '乙方（盖章）：'

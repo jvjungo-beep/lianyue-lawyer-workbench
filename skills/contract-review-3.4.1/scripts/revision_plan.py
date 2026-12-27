@@ -39,11 +39,15 @@ _ORGANISATION = re.compile(r'(?:公司|企业|事务所|合作社|中心|协会|
 _SIGNER_NAME = re.compile(r'(?:[\u3400-\u9fff]{2,4}|[\u3400-\u9fff]{1,8}(?:[·•][\u3400-\u9fff]{1,8})+'
                           r"|[A-Za-z][A-Za-z'-]*|[甲乙某])")
 _FINAL_DATE = re.compile(_DATE_VALUE.pattern + r'$')
-# Even a four-character predicate can look like a name. Preserve clauses
-# about timing, legal effect and a party's rights or obligations.
+# The seal can end a condition rather than label a signer: "(签字)即…",
+# "(盖章)才…". Identify the relation to the following predicate independently
+# of its verb. For ambiguous initials (时、应, etc.) a lone following character
+# is also a normal given name. Do not apply this test to organisation names.
+_PREDICATE_PREFIX = re.compile(
+    r'(?:立即|立刻|随即|随后|当日|当天|[即便就才仍已将亦均须需]|[时应可](?=..))(?=.)')
 _CLAUSE_AFTER_SEAL = re.compile(
-    r'(?:后|前|时|之日|即[为可应生视]|(?:合同|协议)?(?:生效|有效|失效|无效)'
-    r'|视为|表示|表明|确认|同意|承诺|[有无]权|应[当于在]|须|需|方可|不得|不再|仍应)')
+    r'(?:后|前|之日|方可|不得|不再|(?:合同|协议)?(?:生效|有效|失效|无效)'
+    r'|视为|表示|表明|确认|同意|承诺|[有无]权)')
 _SIGNATURE_PATTERNS = _SECTION_TRANSITIONS + [
     re.compile(_FIELD_START + _PARTY_SIGNATURE +
                r'\s*(?:[（(][^）)\n]{0,30}[）)])?\s*[:：]'),
@@ -71,7 +75,9 @@ def _field_value(label, raw):
     compact = re.sub(r'\s+', '', value)
     if _CLAUSE_AFTER_SEAL.match(compact):
         return False
-    return bool(_ORGANISATION.search(compact) or _SIGNER_NAME.fullmatch(compact))
+    if _ORGANISATION.search(compact):
+        return True
+    return bool(_SIGNER_NAME.fullmatch(compact) and not _PREDICATE_PREFIX.match(compact))
 
 
 def _signing_fields(text, *, require_seal=False, include_details=False):
