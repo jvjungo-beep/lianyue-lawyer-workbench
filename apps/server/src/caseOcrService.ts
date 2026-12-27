@@ -37,13 +37,23 @@ export type ProtectedCaseOcrFileEntry = CaseOcrFileEntry & {
   priorOutputDigests?: Record<string, string>;
 };
 
+// 活动条目会随重识别切换。按批次仅记完成写入的相对路径和版本依据，不保存正文。
+export type OcrSourceRun = CaseOcrRunRecord & {
+  outputs?: Array<{
+    sourceRelPath: string;
+    outputRelPath: string;
+    outputSha256: string;
+    basis: OcrOutputBasis;
+  }>;
+};
+
 interface StoredManifest {
   schemaVersion: 1;
   caseId: string;
   outputDir: string;
   updatedAt: string;
   entries: ProtectedCaseOcrFileEntry[];
-  runs: CaseOcrRunRecord[];
+  runs: OcrSourceRun[];
 }
 
 export interface CaseOcrDeps {
@@ -417,67 +427,45 @@ function ocrHeader(buffer: Buffer): string {
 
 const textDigest = (text: string) => computeBufferSha256(Buffer.from(text, 'utf8'));
 
-function outputBasis(output: string): OcrOutputBasis {
+// 行尾、缩进和不可见格式控制符不构成正文修改。生成与核对必须用同一口径。
+function ocrComparableText(text: string) {
+  return text.replace(/[\s\p{Cf}]/gu, '');
+}
+
+export function ocrOutputBasis(output: string): OcrOutputBasis {
   const header = output.split(/\r?\n/, 1)[0].trimEnd();
-  const text = output.slice(header.length).replace(/\s/g, '');
+  const text = ocrComparableText(output.slice(header.length));
   return { headerSha: textDigest(header), textSha: textDigest(text), textLength: text.length };
 }
 
-// 旧清单只有整稿摘要。只在内存中还原系统的行尾和段落，原稿保持原样。
-// 无法在受限工作量内核清的旧排版仍随原 PDF 校验，不能据字节差异单独放行。
-function legacyLayout(header: string, raw: string, originalSha: string): 'same' | 'changed' | 'uncertain' {
-  const original = (body: string) => textDigest(header + '\n\n' + body + '\n') === originalSha;
-  if (original(raw)) return 'same';
-  const lines = raw.split('\n').map(line => line.trim()).filter(Boolean);
-  const paragraphs = lines.join('\n');
-  const compact = paragraphs.replace(/[^\S\n]|\u200b/g, '');
-  if (original(paragraphs) || original(compact) || original(compact.replace(/\n/g, ''))) return 'same';
-  // 每处换行都可能是原有段界或后加的软折行，同一篇可以有多段折行。
-  // 只比较实际存在的段界，限制总次数和总文本量。超出时不能凭差异认定手改。
-  const variants = compact === paragraphs ? [lines] : [lines, compact.split('\n')];
-  const layouts = 2 ** (lines.length - 1);
-  if (layouts > 2048 || layouts * variants.length * (header.length + raw.length) > 2_000_000) return 'uncertain';
-  for (const parts of variants) {
-    for (let breaks = 0; breaks < layouts; breaks++) {
-      let body = parts[0];
-      for (let i = 1; i < parts.length; i++) {
-        body += (breaks & (1 << (i - 1)) ? '\n' : '') + parts[i];
-      }
-      if (original(body)) return 'same';
-    }
-  }
-  return paragraphs === raw && compact === raw ? 'changed' : 'uncertain';
-}
-
-const pendingNote = /(?:待|未|需)(?:再|复|重新|人工)?(?:核|确认|校)/;
+const pendingNote = /(?:待|未|需|尚未|未经)(?:再次|再|复|重新|人工|进一步)*(?:核|确认|校)/;
 function confirmedEdit(note: string) {
   return !pendingNote.test(note) && /人工(?:核对|校对|修订|修正|修改|改)?[稿版]|已(?:核对|校对|复核|确认)/.test(note);
 }
 
 /** 先由调用方核对来源头和正文路径。字节有差异不等于改了正文。 */
 export function isEditedOcrOutput(
-  buffer: Buffer, originalSha: string, basis: OcrOutputBasis | undefined, recordedSource?: string, headerSource?: string
+  buffer: Buffer, originalSha: string, basis: OcrOutputBasis | undefined
 ): boolean {
   const output = buffer.toString('utf8').replace(/\r\n?/g, '\n').trim();
   if (textDigest(output + '\n') === originalSha) return false;
   // 有机器头时，头前的题注不作为正文改动。缺头的独立重写稿仍可比对原正文。
-  const header = headerSource ? output.match(/<!--\s*OCR_SOURCE[^\n]*/i)?.[0].trimEnd() : undefined;
+  const header = output.match(/<!--\s*OCR_SOURCE[^\n]*/i)?.[0].trimEnd();
   const raw = header ? output.slice(output.indexOf(header) + header.length).trim() : output;
   if (!raw) return false;
-  const note = raw.match(/(?:^|\n)([^\n]+)$/)?.[1] || '';
-  const withoutNote = raw.slice(0, raw.length - note.length).trimEnd();
   const remarks = header ? output.slice(0, output.indexOf(header)) + raw : raw;
-  if (pendingNote.test(remarks.replace(/\s/g, ''))) return false;
+  if (pendingNote.test(ocrComparableText(remarks))) return false;
   if (!basis) {
-    if (!header) return true;
-    const layout = legacyLayout(header, raw, originalSha);
-    if (layout === 'same') return false;
-    // 旧稿另存后，清单已指向新 PDF；仍可根据旧路径的原摘要认定明确的人工核对。
-    if (note && withoutNote && legacyLayout(header, withoutNote, originalSha) === 'same') return confirmedEdit(note);
-    return layout === 'changed' && headerSource === recordedSource;
+    // 只有整稿摘要时，唯一可单独验证的是保留完整系统原文、另附明确人工核对。
+    // 不猜测原排版；其他差异仍依赖原 PDF，核实后的改写稿可另存登记。
+    const note = output.match(/\n([^\n]+)$/)?.[1];
+    if (!header || !note || !confirmedEdit(note)) return false;
+    return textDigest(output.slice(0, -note.length).trimEnd() + '\n') === originalSha;
   }
+  if (!Number.isSafeInteger(basis.textLength) || basis.textLength <= 0 ||
+      !/^[a-f0-9]{64}$/.test(basis.textSha) || !/^[a-f0-9]{64}$/.test(basis.headerSha)) return false;
   if (header && basis.headerSha !== textDigest(header)) return false;
-  const body = raw.replace(/\s/g, '');
+  const body = ocrComparableText(raw);
   if (textDigest(body.slice(0, basis.textLength)) === basis.textSha) {
     return confirmedEdit(body.slice(basis.textLength));
   }
@@ -765,7 +753,7 @@ export async function runCaseIncrementalOcr(
         const outputDocument = buildMarkdownDocument(entry, result.pageCount, result.markdown, finishedAt);
         atomicWrite(rootPath, entry.outputRelPath, outputDocument);
         entry.outputSha256 = textDigest(outputDocument);
-        entry.outputBasis = outputBasis(outputDocument);
+        entry.outputBasis = ocrOutputBasis(outputDocument);
 
         entry.status = 'done';
         entry.lastOcrAt = finishedAt;
@@ -793,7 +781,11 @@ export async function runCaseIncrementalOcr(
       options.onFileDone?.({ entry: { ...entry }, index: i + 1, total: pendingEntries.length });
     }
 
-    const run: CaseOcrRunRecord = {
+    const run: OcrSourceRun = {
+      outputs: pendingEntries.flatMap(entry => entry.status === 'done' && entry.outputSha256 && entry.outputBasis ? [{
+        sourceRelPath: entry.sourceRelPath, outputRelPath: entry.outputRelPath,
+        outputSha256: entry.outputSha256, basis: entry.outputBasis
+      }] : []),
       runId: `ocr_${crypto.randomUUID().slice(0, 8)}`,
       folderRelPath,
       startedAt,
