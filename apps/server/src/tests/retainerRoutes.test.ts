@@ -194,10 +194,10 @@ test('3.4.2 刑事与常顾预检、直接生成均拒绝当事人明细，省�
   }
 });
 
-test('3.4.2 民事代理阶段在预检时按生成器清洗，保留有内容的自由填写项和旧版规则', async () => {
+test('M5-35 两版逐项核对代理阶段，拒绝被清洗为空的项目，保留自由填写', async () => {
   const ctx = fixture();
   const input = { ...letter, contentVersion: '342', includeIntakeProfile: true };
-  for (const stage of ['阶段', '、、', '阶段 、 阶段，,；; / \n阶段阶段']) {
+  for (const stage of ['阶段', '、、', '阶段、 / 仲裁阶段，和解磋商；', '待填阶段', '一审/待填阶段', '阶段 、 阶段，,；; / \n阶段阶段']) {
     const check = (await ctx.validate({ ...input, stage })).json();
     assert.equal(check.ok, false);
     assert.deepEqual(check.issues.map((item: { field: string }) => item.field), ['stage']);
@@ -207,8 +207,13 @@ test('3.4.2 民事代理阶段在预检时按生成器清洗，保留有内容�
     assert.match(generated.json().message, /代理阶段不能为空/);
   }
   ctx.untouched();
-  assert.equal((await ctx.validate({ ...letter, contentVersion: 'legacy', stage: '阶段' })).json().ok, true);
-  for (const stage of ['一审阶段', '阶段、 / 仲裁阶段，和解磋商；']) {
+  for (const stage of ['阶段', '待填阶段', '一审、待核实阶段', '待补充阶段，二审']) {
+    const legacy = { ...letter, contentVersion: 'legacy', stage };
+    assert.equal((await ctx.validate(legacy)).json().issues[0]?.field, 'stage');
+    assert.equal((await ctx.generate(legacy)).statusCode, 400);
+  }
+  ctx.untouched();
+  for (const stage of ['一审阶段', '仲裁阶段，和解磋商']) {
     const check = (await ctx.validate({ ...input, stage })).json();
     assert.ok(check.ok && check.intakeProfile);
     const generated = await ctx.generate({ ...input, stage });
@@ -635,6 +640,7 @@ test('两版按整栏核对案号，显式混入说明须更正，模糊档案�
   const valid = '（2026）粤0305民初1234号';
   const invalid = [
     '本案无案号，另案案号为' + valid, '原审案号' + valid + '，本案待填', valid + '______',
+    '（2026）粤0305民初占位123号', '（2026）粤0305民初暂缺123号', '（2026）粤0305民初待查123号',
     '（2026）粤0305待填1234号', '（2026）粤0305待 核 实1234号', valid + '附注', valid + valid
   ];
   for (const contentVersion of ['legacy', '342']) {

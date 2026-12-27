@@ -1,7 +1,7 @@
 import {
   RETAINER_DOCUMENT_KINDS,
   normalizeCaseNumber,
-  parseCaseNumber,
+  usableRetainerCaseNo, validRetainerStage,
   resolveFilingFee,
   type RetainerDocumentKind,
   type RetainerFieldIssue,
@@ -139,12 +139,7 @@ export function retainerCaseNoIssue(input: unknown): RetainerFieldIssue | undefi
   if (!caseNo) return;
   if (caseNo.length > 80 || /[\r\n\0]/.test(caseNo)) return issue('caseNo', '案号', '案件案号包含无效内容或超长');
   if (!/[0-9]/.test(normalizeCaseNumber(caseNo))) return issue('caseNo', '案号', '案件案号必须包含数字，如（2026）粤0305民初1234号；不得编造');
-  const parsed = parseCaseNumber(caseNo);
-  // 共享解析器可在长文中取号。M5 只接收整栏，保留其年份括号、缺尾“号”和代字兼容性。
-  const whole = parsed.raw.replace(/^\(?(\d{4})\)?/, '$1').replace(/号$/, '');
-  if (!parsed.year || !parsed.courtCode || !parsed.caseType || !parsed.serial ||
-      whole !== parsed.year + parsed.courtCode + parsed.caseType + parsed.serial ||
-      /待填|待补|待核|待确认|待定|未填|另案|本案|原审|案号/.test(whole)) {
+  if (!usableRetainerCaseNo(caseNo)) {
     return issue('caseNo', '案号', '案件案号格式无法识别，请按“（年份）法院代字＋案件类型＋流水号”填写，如（2026）粤0305民初1234号；不得编造');
   }
 }
@@ -194,6 +189,9 @@ export function collectRetainerFactIssues(request: Partial<RetainerGenerateReque
     const cause = text(request.cause);
     if (isPlaceholder(cause)) issues.push(issue('cause', '案由', '民事案由不能为空或使用占位内容，必须依据真实案件事实填写'));
     else if (cause === '案由' || cause === '民事案件') issues.push(issue('cause', '案由', '民事案由必须填写真实案由，不能使用占位文字'));
+  }
+  if (!validRetainerStage(text(request.stage), request.contentVersion)) {
+    issues.push(issue('stage', '代理阶段', '代理阶段不能为空或使用占位内容，请逐项核对真实代理阶段'));
   }
   const caseNoIssue = retainerCaseNoIssue(request.caseNo);
   if (caseNoIssue) issues.push(caseNoIssue);
@@ -401,13 +399,8 @@ export function collectRetainerFieldIssues(input: Partial<RetainerGenerateReques
     } else if (partyType !== 'individual' && partyType !== 'organization') {
       add(issue('partyType', '主体类型', '民事委托方主体类型必须明确选择 individual 或 organization'));
     }
-    const stage = text(request.stage);
-    // 与 3.4.2 民事生成器移除“阶段”、拆分并滤空的规则一致，在向导写档前反馈。
-    const noStage = request.contentVersion === '342' && !stage.replaceAll('阶段', '').split(/[、，,；;/]+/).some((item) => item.trim());
-    if (isPlaceholder(stage) || noStage) add(issue('stage', '代理阶段', '代理阶段不能为空或使用占位内容，必须依据真实案件事实填写'));
     if (!hasFee && !(letterOnly && !hasFee)) add(issue('feeAmount', '律师费', '固定律师费金额不能为空'));
   } else if (caseType === 'criminal') {
-    if (isPlaceholder(text(request.stage))) add(issue('stage', '代理阶段', '代理阶段不能为空或使用占位内容，必须依据真实案件事实填写'));
     if (!hasFee) add(issue('feeAmount', '律师费', '固定律师费金额不能为空'));
   } else if (caseType === 'legal_counsel') {
     const counselStartDate = text(request.counselStartDate);

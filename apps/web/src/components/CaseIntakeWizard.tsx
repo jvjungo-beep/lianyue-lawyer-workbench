@@ -421,7 +421,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
     if (created) { setStep(2); return; }
     if (caseId) return;
     const validation = intakeCaseError({
-      caseName: form.caseName, category: form.businessCategory, causeOfAction: form.causeOfAction,
+      caseName: form.caseName, caseNumber: form.caseNumber, category: form.businessCategory, causeOfAction: form.causeOfAction,
       stage: form.stage, opponentNames: form.oppPartyName
     });
     if (busy || validation) { if (validation) onNotify(validation); return; }

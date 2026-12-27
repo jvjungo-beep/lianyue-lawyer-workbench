@@ -1,4 +1,4 @@
-import { parseCaseNumber, type RetainerPartyFact } from '@litigation/shared';
+import { usableRetainerCaseNo, type RetainerPartyFact } from '@litigation/shared';
 
 /**
  * R-10：委托手续「当事人明细」的表单草稿与校验。
@@ -219,16 +219,7 @@ export interface RetainerPartyComposeResult {
  * 让服务端按旧规则回退到案件资料并在文书中留空占位，避免旧案件被新校验挡住。
  */
 export function usableCaseNo(value: string): string {
-  const text = value.trim();
-  if (!text || text.includes('______') || ['待填', '待补充', '待核实', '无'].includes(text)) return '';
-  if (text.length > 80 || /[\r\n\0]/.test(text)) return '';
-  const parsed = parseCaseNumber(text);
-  // 和服务端 retainerCaseNoIssue 一样按整栏核对。规范化仅用于比较，提交仍保留原文。
-  const whole = parsed.raw.replace(/^\(?(\d{4})\)?/, '$1').replace(/号$/, '');
-  if (!parsed.year || !parsed.courtCode || !parsed.caseType || !parsed.serial ||
-      whole !== parsed.year + parsed.courtCode + parsed.caseType + parsed.serial ||
-      /待填|待补|待核|待确认|待定|未填|另案|本案|原审|案号/.test(whole)) return '';
-  return text;
+  return usableRetainerCaseNo(value);
 }
 
 /**

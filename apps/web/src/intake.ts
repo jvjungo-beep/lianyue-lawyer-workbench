@@ -1,4 +1,4 @@
-import { resolveFilingFee } from '@litigation/shared';
+import { resolveFilingFee, usableRetainerCaseNo, validRetainerStage } from '@litigation/shared';
 import type {
   CaseBusinessCategory,
   CaseProfile,
@@ -112,12 +112,17 @@ export function confirmedIntakeProfilePatch(caseId: string, sent: Partial<Intake
 
 export function intakeCaseError(input: {
   caseName: string;
+  caseNumber?: string;
   category: CaseBusinessCategory;
   causeOfAction: string;
   stage: string;
   opponentNames: string;
 }): string {
   if (!input.caseName.trim()) return '请填写案件名称';
+  if (input.category === 'civil' || input.category === 'criminal') {
+    if (input.caseNumber?.trim() && !usableRetainerCaseNo(input.caseNumber)) return '请核对完整案号，立案前可留空';
+    if (input.stage.trim() && !validRetainerStage(input.stage, '342')) return '请逐项核对代理阶段，不能使用占位内容';
+  }
   if ((input.category === 'civil' || input.category === 'criminal') && !input.causeOfAction.trim()) {
     return input.category === 'criminal' ? '刑事辩护必须先填写罪名' : '民事 / 商事诉讼必须先填写案由';
   }

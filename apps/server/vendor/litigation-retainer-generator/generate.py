@@ -599,11 +599,18 @@ def ensure_templates(profile: str = None):
     return {name: validate_template_profile(name) for name in TEMPLATE_MANIFEST}
 
 
-def _normalize_stages(stage_text: str):
-    return [
-        part.strip().removesuffix("阶段").replace("申请再审", "再审")
-        for part in re.split(r"[、,，;；]+", stage_text or "") if part.strip()
-    ]
+def _normalize_stages(stage_text: str, version="legacy"):
+    parts = re.split(r"[、,，;；/]+" if version == "342" else r"[、,，;；]+", stage_text or "")
+    stages = []
+    for part in parts:
+        stage = part.strip().removesuffix("阶段").strip()
+        label = re.sub(r"(?:阶段)+$", "", re.sub(r"\s+", "", stage))
+        if _is_placeholder(label) or re.search(
+            r"(?:^|[／/|])(?:待填|待补充|待核实|待定|暂缺|占位)(?:阶段)*(?:$|[／/|])", label
+        ):
+            raise ValidationError("代理阶段不能为空或使用占位内容，请逐项核对真实代理阶段")
+        stages.append(stage.replace("申请再审", "再审") if version == "legacy" else stage)
+    return stages
 
 
 def _validate_criminal_stages(stages, allowed=CRIMINAL_STAGES):
@@ -1298,6 +1305,13 @@ def _validate_case_no(params: dict) -> None:
         raise ValidationError("案件案号包含无效内容或超长")
     if not re.search(r"[0-9]", unicodedata.normalize("NFKC", text)):
         raise ValidationError("案件案号必须包含数字，如（2026）粤0305民初1234号；不得编造")
+    compact = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text)).translate(str.maketrans("【〔】〕", "(())"))
+    compact = re.sub(r"[a-zA-Z0-9]+", lambda m: m[0].translate(str.maketrans("OolI", "0011"))
+                     if re.search("[0-9]", m[0]) else m[0], compact)
+    if not re.fullmatch(r"(?:\(\d{4}\)|\d{4})[\u4e00-\u9fa5]{1,6}\d{0,4}[\u4e00-\u9fa5]{1,4}\d{1,6}号?", compact) or re.search(
+        r"占位|暂缺|暂未|暂无|待填|待补|待核|待确认|待定|待查|未定|未填|未核|未明|未知|另案|本案|原审|案号", compact
+    ):
+        raise ValidationError("案件案号格式无法识别，请核对完整案号")
     params["case_no"] = text
 
 

@@ -197,7 +197,7 @@ def _party_detail_lines(inp, plaintiff, party_type, legal_rep, legal_rep_positio
 
 
 def _criminal_stages(value):
-    stages = [part.strip().removesuffix('阶段').strip() for part in re.split(r'[、，,；;/]+', value) if part.strip()]
+    stages = legacy._normalize_stages(value, '342')
     legacy._validate_criminal_stages(stages, CONFIG['criminalStages'])
     return stages
 
@@ -250,11 +250,8 @@ def normalize_342(inp):
             continue
         if not p[key]:
             fail(label + '不能为空')
-    stages = _criminal_stages(p['stage']) if case_type == 'criminal' else [
-        x.strip() for x in re.split(r'[、，,；;/]+', p['stage'].replace('阶段', '')) if x.strip()
-    ]
-    if not stages:
-        fail('代理阶段不能为空')
+    legacy._validate_case_no(p)
+    stages = _criminal_stages(p['stage']) if case_type == 'criminal' else legacy._normalize_stages(p['stage'], '342')
     if case_type == 'criminal':
         legacy._validate_criminal_relationship(p)
     if letter_only:
