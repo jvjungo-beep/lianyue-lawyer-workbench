@@ -52,7 +52,7 @@ export function isPortableCaseId(value: unknown): value is string {
   return typeof value === 'string' && /^case_[a-f0-9]{8,32}$/.test(value);
 }
 
-function readJsonObject(filePath: string): Record<string, unknown> | null {
+export function readCaseMetadataFile(filePath: string): Record<string, unknown> | null {
   try {
     const stat = fs.lstatSync(filePath);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.size <= 0 || stat.size > MAX_METADATA_BYTES) return null;
@@ -66,7 +66,7 @@ function readJsonObject(filePath: string): Record<string, unknown> | null {
 export function portableMetadataFileState(rootPath: string): PortableMetadataFileState {
   const filePath = portableMetadataPath(rootPath);
   if (!fs.existsSync(filePath)) return 'missing';
-  return readJsonObject(filePath) ? 'ok' : 'invalid';
+  return readCaseMetadataFile(filePath) ? 'ok' : 'invalid';
 }
 
 /**
@@ -78,7 +78,7 @@ export function readPortableCaseMetadata(rootPath: string): ReadPortableMetadata
     ['portable', portableMetadataPath(rootPath)],
     ['legacy', legacyProfilePath(rootPath)]
   ] as const) {
-    const raw = readJsonObject(filePath);
+    const raw = readCaseMetadataFile(filePath);
     if (!raw) continue;
     const profile = raw as Partial<CaseProfile> & { metadataVersion?: unknown };
     const updatedAt = typeof profile.updatedAt === 'string' ? profile.updatedAt : '';
@@ -245,7 +245,7 @@ export function clearPortableExclusion(rootPath: string): boolean {
   removeNotACaseMarker(rootPath);
   let cleared = hadMarker;
   for (const filePath of [portableMetadataPath(rootPath), legacyProfilePath(rootPath)]) {
-    const raw = readJsonObject(filePath);
+    const raw = readCaseMetadataFile(filePath);
     if (!raw) continue;
     const hadExcluded = raw.excluded === true || raw.excludedAt !== undefined;
     if (!hadExcluded) continue;

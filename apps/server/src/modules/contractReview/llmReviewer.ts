@@ -265,9 +265,9 @@ async function buildSynthesisPromptMessages(input: RunContractReviewModelInput, 
   return buildPythonPromptMessages(args, '合同全局合议消息', version);
 }
 
-async function validateSegmentDraftViaSkill(sourcePath: string, manifestPath: string, index: number, draftPath: string, version: ReviewVersion): Promise<Record<string, unknown> | null> {
+async function validateSegmentDraftViaSkill(input: RunContractReviewModelInput, manifestPath: string, index: number, draftPath: string, version: ReviewVersion): Promise<Record<string, unknown> | null> {
   const capture = await runPythonCapture([
-    '-B', LLM_REVIEW_SCRIPT, 'segment-validate', '--file', sourcePath, '--manifest', manifestPath,
+    '-B', LLM_REVIEW_SCRIPT, 'segment-validate', '--file', input.sourcePath, '--role', input.role, '--manifest', manifestPath,
     '--segment-index', String(index), '--draft', draftPath, '--expected-version', version.fileSha, version.textSha
   ], 60_000);
   return capture.parsed;
@@ -303,7 +303,7 @@ async function runSegmentMapStage(input: RunContractReviewModelInput, reviewScal
       raw = typeof response === 'string' ? response : '';
       const draftFile = path.join(segDir, segId + '.draft.json');
       fs.writeFileSync(draftFile, raw, 'utf8');
-      const verdict = await validateSegmentDraftViaSkill(input.sourcePath, manifestPath, idx, draftFile, version);
+      const verdict = await validateSegmentDraftViaSkill(input, manifestPath, idx, draftFile, version);
       if (verdict && verdict.success === true) {
         parsed = parseLooseJson(raw);
         if (parsed) break;

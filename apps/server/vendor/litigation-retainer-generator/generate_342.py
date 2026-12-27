@@ -78,13 +78,26 @@ class FeeDescriptionError(ValueError):
 
 
 # 旧接口没有结构化金额。只接受完整的一笔前期费和一个比例，不能跳过无法解释的字。
-_AMOUNT = (r'(?:前期(?:律师费|费用|费)?\s*)?(?P<amount>(?:人民币\s*)?[￥¥]?\s*'
+_AMOUNT = (r'(?:前期(?:律师费|费用|费)?[：:为]?\s*)?(?P<amount>(?:人民币\s*)?[￥¥]?\s*'
            r'(?:[0-9]{1,3}(?:[,，][0-9]{3})+|[0-9]+)(?:\.[0-9]{1,2})?\s*万?\s*元?)'
            r'\s*(?:人民币)?\s*整?')
-_JOIN = r'(?:[，,](?![0-9])|[、；;＋+]|(?:另|再)?加上?|并|另计|另收|及|与|和|(?=按|执行回款|回款|实际回款))'
-_RATE = (r'(?:按(?:照)?\s*)?(?:(?:执行|实际)?回款(?:总金额|金额|总额|额)?的?\s*)?'
-         r'(?:(?P<number>[0-9]+(?:\.[0-9]{1,2})?)\s*%|百分之(?P<written>[零〇一二两三四五六七八九十百点]+))'
-         r'\s*(?:收费|计取|收取|风险)?[。.]?')
+_JOIN = (r'(?:(?<=[元万整币])[，,]|[，,](?!\s*[0-9])|[、；;＋+]|(?:另|再)?加(?:上|收)?|并|另计|另收|及|与|和|'
+         r'(?=按|执行回款|回款|实际回款|另按|后期|风险|律师费))')
+_RATE_VALUE = r'(?:(?P<number>[0-9]+(?:\.[0-9]{1,2})?)\s*%|百分之(?P<written>[零〇一二两三四五六七八九十百点]+))'
+
+
+def _rate_pattern(pure):
+    # 半风险旧合同允许完整的收费句式。只扩展连接词，不在正文中搜索金额或比例。
+    label = r'(?:风险)?(?:代理)?(?:律师费|收费|费率|比例)?'
+    basis = r'(?:执行|实际)?回款'
+    suffix = r'收费|计取|收取|风险'
+    if not pure:
+        label = r'(?:风险代理费|' + label + ')'
+        basis = r'(?:实际到账|' + basis + ')'
+        suffix += r'|收取律师费|计收|支付'
+    return (r'(?:后期|另)?' + label + r'[：:为]?\s*(?:按(?:照)?|收取)?\s*'
+            r'(?:' + basis + r'(?:总金额|金额|总额|额)?的?\s*)?' + _RATE_VALUE +
+            r'\s*(?:' + suffix + r')?[。.]?')
 
 
 def parse_fee_342(desc, fee_type, *, contract=True):
@@ -92,7 +105,8 @@ def parse_fee_342(desc, fee_type, *, contract=True):
     if fee_type == 'fixed':
         return {**_money(s), 'risk_rate': '百分之___（___%）'}
     pure = fee_type == 'pure_risk'
-    match = re.fullmatch(_RATE if pure else _AMOUNT + r'\s*' + _JOIN + r'\s*' + _RATE, s)
+    prefix = r'(?:[纯全](?=风险))?' if pure else _AMOUNT + r'\s*' + _JOIN + r'\s*'
+    match = re.fullmatch(prefix + _rate_pattern(pure), s)
     if not match:
         raise FeeDescriptionError('费用描述无法完整识别，请核对金额、单位和风险比例，仅支持一笔前期金额和一个比例' if not pure
                                   else '全风险费用描述无法完整识别，请只填写一个明确的回款比例')
@@ -165,6 +179,7 @@ def _party_detail_lines(inp, plaintiff, party_type, legal_rep, legal_rep_positio
         name = _get_any(item, 'name')
         legacy._validate_party_name_line_breaks(name, index)
         pt = _get_any(item, 'partyType', 'party_type') or 'individual'
+        legacy._check_party_name(name, pt)
         parties.append({
             'name': name,
             'party_type': pt,
@@ -197,7 +212,7 @@ def _party_detail_lines(inp, plaintiff, party_type, legal_rep, legal_rep_positio
 
 
 def _criminal_stages(value):
-    stages = [part.strip().removesuffix('阶段').strip() for part in re.split(r'[、，,；;/]+', value) if part.strip()]
+    stages = legacy._normalize_stages(value, '342')
     legacy._validate_criminal_stages(stages, CONFIG['criminalStages'])
     return stages
 
@@ -221,6 +236,8 @@ def normalize_342(inp):
     case_type = {'民事': 'civil', '民商事': 'civil', '商事': 'civil', 'civil': 'civil', '刑事': 'criminal', 'criminal': 'criminal', '常年法律顾问': 'legal_counsel', 'legal_counsel': 'legal_counsel'}.get(p['case_type'])
     if not case_type:
         fail('案件类型只能是 civil、criminal 或 legal_counsel')
+    if p['plaintiff']:
+        legacy._check_party_list(p['plaintiff'])
     if case_type == 'legal_counsel':
         if p['fee_type'] not in ('', 'fixed', '固定'):
             fail('常年法律顾问合同只支持固定收费')
@@ -250,11 +267,9 @@ def normalize_342(inp):
             continue
         if not p[key]:
             fail(label + '不能为空')
-    stages = _criminal_stages(p['stage']) if case_type == 'criminal' else [
-        x.strip() for x in re.split(r'[、，,；;/]+', p['stage'].replace('阶段', '')) if x.strip()
-    ]
-    if not stages:
-        fail('代理阶段不能为空')
+    legacy._check_party_list(p['defendant'])
+    legacy._validate_case_no(p)
+    stages = _criminal_stages(p['stage']) if case_type == 'criminal' else legacy._normalize_stages(p['stage'], '342')
     if case_type == 'criminal':
         legacy._validate_criminal_relationship(p)
     if letter_only:
@@ -536,11 +551,14 @@ def generate_342(inp, out_dir):
 
 
 def main(argv=None):
-    # 预检仅从标准输入接收阶段或顾问期限，不生成文书或临时文件。
-    if (sys.argv[1:] if argv is None else argv) == ['--check-period']:
+    # 预检只通过标准输入接收所需字段，不生成文书或临时文件。
+    flags = sys.argv[1:] if argv is None else argv
+    if flags in (['--check-period'], ['--check-pure-risk']):
         inp = json.load(sys.stdin)
         try:
-            if inp['case_type'] == 'legal_counsel':
+            if flags == ['--check-pure-risk']:
+                parse_fee_342(inp['fee_desc'], 'pure_risk')
+            elif inp['case_type'] == 'legal_counsel':
                 _counsel_term_warning(inp)
             elif inp['version'] == '342':
                 _criminal_stages(inp['stage'])

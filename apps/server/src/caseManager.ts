@@ -4,6 +4,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
+import { isDeepStrictEqual } from 'node:util';
 import chokidar, { type FSWatcher } from 'chokidar';
 import {
   DEFAULT_COURT_FOLDER,
@@ -14,12 +15,14 @@ import {
   type CaseBusinessCategory,
   type CaseDocument,
   type CaseProfile,
+  type CaseProfileWriteCondition,
   type LitigationTemplateKey,
   type PartyInfo,
   type PartyPosition
 } from '@litigation/shared';
 import { ensureStorageRoot, runtimeConfig } from './config.js';
 import { readConfirmedAttorney } from './caseAttorney.js';
+import { directoryIdentity, verifyCaseDirectory } from './caseDirectoryGuard.js';
 import { isClosedCaseName, syncCaseProfileToSummary } from './caseSummary.js';
 import { applyBusinessCategoryRules } from './businessCategoryRules.js';
 import {
@@ -187,6 +190,12 @@ function createOperationConflict(message: string): never {
   throw Object.assign(new Error(message), { statusCode: 409 });
 }
 
+// 只在首次登记或明确指认时保存本机目录身份。重扫、预检和出件都不能刷新旧依据。
+function recordDirectoryRegistration(caseId: string, directoryId: string): void {
+  getDb().prepare(`INSERT INTO case_directory_registration(case_id, directory_id) VALUES (?, ?)
+    ON CONFLICT(case_id) DO UPDATE SET directory_id=excluded.directory_id`).run(caseId, directoryId);
+}
+
 export function createNewCase(input: {
   caseName: string;
   caseNumber?: string;
@@ -294,6 +303,7 @@ export function createNewCase(input: {
     syncCaseProfileToSummary(rootPath, profile);
     saveCaseRow(profile, rootPath, true);
     ensureCaseIdentityBinding(caseId, caseId);
+    recordDirectoryRegistration(caseId, directoryIdentity(rootPath));
     if (operationId) {
       db.prepare(`INSERT INTO case_create_operations(operation_id,request_hash,case_id,root_path,created_at)
         VALUES (?,?,?,?,?)`).run(operationId, requestHash, caseId, rootPath, new Date().toISOString());
@@ -309,14 +319,70 @@ export function createNewCase(input: {
   return { rootPath, profile };
 }
 
-export function updateCaseProfile(caseId: string, patch: Partial<CaseProfile>): CaseProfile | null {
-  const existing = getCaseRow(caseId);
+const profileLabels = {
+  caseId: '案件身份', caseName: '案件名称', caseNumber: '案号', court: '办案机关', causeOfAction: '案由或罪名',
+  stage: '阶段', ourPosition: '我方身份', businessCategory: '业务类别', attorney: '承办律师', closedDate: '结案日期',
+  ourParties: '委托方', opponentParties: '对方当事人', thirdParties: '第三人', templateKey: '模板',
+  autoArchiveThreshold: '归档阈值', notes: '备注'
+} satisfies Partial<Record<keyof CaseProfile, string>>;
+
+function invalidCondition(): never {
+  throw Object.assign(new Error('请重新核对案件资料和保存位置，写入条件不完整'), {
+    statusCode: 400, code: 'INVALID_PROFILE_CONDITION'
+  });
+}
+
+/** 逐字段比较，保留当事人顺序、别名和身份。另一个窗口已经完整写成同一值时允许重试。 */
+export function assertCaseProfileExpected(
+  current: CaseProfile, expected: Partial<CaseProfile>, patch: Partial<CaseProfile> = {}
+): void {
+  if (!expected || typeof expected !== 'object' || Array.isArray(expected) ||
+      Object.keys(patch).some(key => !Object.hasOwn(expected, key))) invalidCondition();
+  const keys = Object.keys(expected) as (keyof typeof profileLabels)[];
+  if (!keys.length || keys.some(key => !Object.hasOwn(profileLabels, key))) invalidCondition();
+  const fields = keys.filter(key => {
+    const actual = key === 'attorney' ? current.attorney ?? '' : current[key];
+    return !isDeepStrictEqual(actual, expected[key]) &&
+      !(Object.hasOwn(patch, key) && isDeepStrictEqual(actual, patch[key]));
+  });
+  if (fields.length) {
+    throw Object.assign(new Error(`案件资料已变更（${fields.map(key => profileLabels[key]).join('、')}），请重新核对后再保存`), {
+      statusCode: 409, code: 'CASE_PROFILE_CONFLICT', fields
+    });
+  }
+}
+
+export function updateCaseProfile(
+  caseId: string, patch: Partial<CaseProfile>, condition?: CaseProfileWriteCondition
+): CaseProfile | null {
+  if (condition === undefined) return writeCaseProfilePatch(caseId, patch);
+  if (!condition || !condition.expectedDirectory ||
+      ((condition.targetDir !== undefined || condition.expectedTarget !== undefined) &&
+        (!condition.targetDir || !condition.expectedTarget))) invalidCondition();
+  const db = getDb();
+  const own = !db.isTransaction;
+  if (own) db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = writeCaseProfilePatch(caseId, patch, condition);
+    if (own) db.exec('COMMIT');
+    return result;
+  } catch (error) {
+    if (own) db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+function writeCaseProfilePatch(caseId: string, patch: Partial<CaseProfile>, condition?: CaseProfileWriteCondition) {
+  const existing = condition ? verifyCaseDirectory(caseId, condition) : getCaseRow(caseId);
   if (!existing) return null;
-  const disk = readPortableCaseMetadata(existing.rootPath);
+  // 条件保存直接采用刚核对过目录实体和文件版本的合并结果，不能再打开未核对的路径。
+  const disk = condition ? undefined : readPortableCaseMetadata(existing.rootPath);
+  const merged = condition ? existing.profile : mergePortableProfile(existing.profile, disk?.profile);
+  if (condition) {
+    assertCaseProfileExpected(merged, condition.expectedProfile, patch);
+    if (Object.keys(patch).every(key => isDeepStrictEqual(merged[key as keyof CaseProfile], patch[key as keyof CaseProfile]))) return merged;
+  }
   const portableId = ensureCaseIdentityBinding(caseId, portableIdFromProfile(disk?.profile));
-  // Read-merge-write: keep fields written by the other machine instead of
-  // replacing the whole file with this machine's older SQLite snapshot.
-  const merged = mergePortableProfile(existing.profile, disk?.profile);
   const updated: CaseProfile = {
     ...merged,
     ...patch,
@@ -355,6 +421,7 @@ export function registerExistingCaseFolder(input: {
   const normalizedRoot = path.resolve(input.rootPath);
   const rootStat = fs.statSync(normalizedRoot);
   if (!rootStat.isDirectory()) throw new Error(`目录不存在或不可访问：${input.rootPath}`);
+  const directoryId = directoryIdentity(normalizedRoot);
 
   let overrodeExclusion = false;
   const pendingDismissal = input.manualOverride
@@ -406,6 +473,7 @@ export function registerExistingCaseFolder(input: {
       }
       if (pendingDismissal) deleteCaseDismissal(pendingDismissal.id);
       if (disk?.profile || overrodeExclusion) saveCaseRow(profile, rootPath, false);
+      if (input.manualOverride) recordDirectoryRegistration(bound.caseId, directoryId);
       return { existed: true, rootPath, profile, overrodeExclusion };
     }
   }
@@ -432,6 +500,7 @@ export function registerExistingCaseFolder(input: {
         }
         if (pendingDismissal) deleteCaseDismissal(pendingDismissal.id);
         if (disk?.profile || overrodeExclusion) saveCaseRow(profile, existingRow.rootPath, false);
+        if (input.manualOverride) recordDirectoryRegistration(existingSummary.id, directoryId);
         db.exec('RELEASE SAVEPOINT reg_case_existing');
       } catch (err) {
         db.exec('ROLLBACK TO SAVEPOINT reg_case_existing');
@@ -495,6 +564,7 @@ export function registerExistingCaseFolder(input: {
     if (pendingDismissal) deleteCaseDismissal(pendingDismissal.id);
     saveCaseRow(profile, normalizedRoot, true);
     ensureCaseIdentityBinding(caseId, effectivePortableId || caseId);
+    recordDirectoryRegistration(caseId, directoryId);
     db.exec('RELEASE SAVEPOINT reg_case_new');
   } catch (err) {
     db.exec('ROLLBACK TO SAVEPOINT reg_case_new');
@@ -1341,6 +1411,7 @@ export async function relocateCaseFolder(
   }
   if (!stat.isDirectory()) throw Object.assign(new Error('新路径不是目录'), { statusCode: 400 });
   const real = fs.realpathSync.native(target).normalize('NFC');
+  const directoryId = directoryIdentity(real);
   const currentReal = (() => {
     try { return fs.realpathSync.native(row.rootPath).normalize('NFC'); } catch { return path.resolve(row.rootPath).normalize('NFC'); }
   })();
@@ -1495,6 +1566,7 @@ export async function relocateCaseFolder(
       throw Object.assign(new Error('案件路径已被其他窗口修改，请重新核对'), { statusCode: 409, code: 'MAPPING_VERSION_CHANGED' });
     }
     if (!portableId && effectiveId) ensureCaseIdentityBinding(caseId, effectiveId);
+    recordDirectoryRegistration(caseId, directoryId);
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');

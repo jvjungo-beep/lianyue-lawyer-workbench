@@ -56,6 +56,14 @@ export interface CaseProfile {
   updatedAt: string;
 }
 
+/** 向导按所选目录和依赖字段原值保存。普通档案编辑仍使用无条件 PATCH。 */
+export interface CaseProfileWriteCondition {
+  expectedProfile: Partial<CaseProfile>;
+  expectedDirectory: string;
+  targetDir?: string;
+  expectedTarget?: string;
+}
+
 export interface CaseMetadataIssue {
   caseId?: string;
   rootPath?: string;
@@ -2302,6 +2310,8 @@ export interface TempProjectListResponse {
 export interface ContractReviewConversionRequest {
   mode: TempProjectConversionMode;
   caseId?: string;
+  /** 选案时读取的本机目录身份。直调未提供时仍须核对登记与磁盘。 */
+  expectedDirectory?: string;
   caseName?: string;
   /** 必须显式 true：转正二次确认由前端收集后提交；服务端不自动建案或关联。 */
   confirm: true;

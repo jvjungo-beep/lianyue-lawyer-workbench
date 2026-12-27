@@ -599,11 +599,18 @@ def ensure_templates(profile: str = None):
     return {name: validate_template_profile(name) for name in TEMPLATE_MANIFEST}
 
 
-def _normalize_stages(stage_text: str):
-    return [
-        part.strip().removesuffix("阶段").replace("申请再审", "再审")
-        for part in re.split(r"[、,，;；]+", stage_text or "") if part.strip()
-    ]
+def _normalize_stages(stage_text: str, version="legacy"):
+    parts = re.split(r"[、,，;；/]" if version == "342" else r"[、,，;；]", stage_text or "")
+    stages = []
+    for part in parts:
+        for segment in re.split(r"[\r\n／/|]+", part.strip()):
+            label = re.sub(r"^(?:代理)?阶段[:：]?", "", re.sub(r"\s+", "", segment))
+            label = re.sub(r"(?:阶段)+$", "", label)
+            if _is_placeholder(label) or label in {"待定", "暂缺", "占位"}:
+                raise ValidationError("代理阶段不能为空或使用占位内容，请逐项核对真实代理阶段")
+        stage = part.strip().removesuffix("阶段").strip()
+        stages.append(stage.replace("申请再审", "再审") if version == "legacy" else stage)
+    return stages
 
 
 def _validate_criminal_stages(stages, allowed=CRIMINAL_STAGES):
@@ -616,7 +623,7 @@ def _validate_criminal_stages(stages, allowed=CRIMINAL_STAGES):
 
 def _validate_criminal_relationship(params: dict) -> None:
     def names(key):
-        return [name.strip() for name in re.split(r"[、;；\n]", str(params[key])) if name.strip()]
+        return _party_names(str(params[key]))
 
     clients, defendants = names("plaintiff"), names("defendant")
     if len(clients) == len(defendants) == 1:
@@ -656,6 +663,47 @@ def _validate_party_name_line_breaks(name: str, index: int) -> None:
         raise ValidationError(f"第 {index} 位当事人姓名不能包含分隔符「换行」，请逐人结构化后再生成")
 
 
+def _party_names(value, separators="、;；\r\n"):
+    pairs = dict(zip("(（[【〔", ")）]】〕"))
+    stack, names, name = [], [], ""
+    for char in value:
+        if char in pairs:
+            stack.append(pairs[char])
+        elif stack and char == stack[-1]:
+            stack.pop()
+        if char in separators and (not stack or char in "\r\n"):
+            if name.strip():
+                names.append(name.strip())
+            name = ""
+        else:
+            name += char
+    if stack:
+        return [part.strip() for part in re.split("[" + re.escape(separators) + "]", value) if part.strip()]
+    return names + ([name.strip()] if name.strip() else [])
+
+
+def _check_party_name(name, party_type=None):
+    separators = "、,，;；/／\\|\r\n"
+    parts = _party_names(name, separators)
+    if not parts or any(_is_placeholder(item) or item in {"占位", "暂缺", "待定", "对方", "对方当事人"} for item in parts):
+        raise ValidationError("当事人姓名含占位内容，请逐人核对")
+    if not any(char in separators for char in name):
+        return
+    org_end = re.compile(r"(?:公司|集团|企业|商行|中心|事务所|合伙|银行|分行|支行|协会|医院|学校|厂|社|\b(?:ltd|inc|llc|corp|limited|plc)\.?)$", re.I)
+    if (party_type == "individual" or name[0] in separators or name[-1] in separators or "\n" in name or "\r" in name
+            or len(_party_names(name, "、;；\\|\r\n")) > 1
+            or (len(parts) > 1 and (not org_end.search(parts[-1]) or any(org_end.search(part) for part in parts[:-1])))):
+        raise ValidationError("当事人姓名包含不明确的分隔符，请逐人核对")
+
+
+def _check_party_list(value):
+    names = _party_names(value)
+    if not names:
+        raise ValidationError("当事人名单不能为空或只有分隔符")
+    for name in names:
+        _check_party_name(name)
+
+
 def _normalize_party_facts(values) -> list:
     """逐人校验并规范化当事人事实；姓名逐人保留，用分隔符合并姓名一律报错。"""
     if values in (None, "", []):
@@ -671,11 +719,7 @@ def _normalize_party_facts(values) -> list:
         if _is_placeholder(name):
             raise ValidationError(f"第 {index} 位当事人姓名不能为空或使用占位内容")
         _validate_party_name_line_breaks(name, index)
-        for separator in ("、", "，", ",", "；", ";", "/", "\\"):
-            if separator in name:
-                raise ValidationError(
-                    f"第 {index} 位当事人姓名不能包含分隔符「{separator}」，请逐人结构化后再生成"
-                )
+        _check_party_name(name, item.get("party_type") or item.get("partyType"))
         if name in seen:
             raise ValidationError(f"当事人姓名重复：{name}，请核对后重试")
         seen.add(name)
@@ -1090,6 +1134,9 @@ def _validate_params(params: dict, *, letter_only=False):
         params.pop("parties", None)
     if _is_placeholder(params.get("plaintiff")):
         raise ValidationError("委托方必须填写真实名称")
+    _check_party_list(params["plaintiff"])
+    if case_type != "legal_counsel" and params.get("defendant"):
+        _check_party_list(params["defendant"])
     if case_type != "legal_counsel" and (_is_placeholder(params.get("stage")) or not _normalize_stages(params["stage"])):
         raise ValidationError("代理阶段必须明确填写")
     for index in (1, 2):
@@ -1298,6 +1345,13 @@ def _validate_case_no(params: dict) -> None:
         raise ValidationError("案件案号包含无效内容或超长")
     if not re.search(r"[0-9]", unicodedata.normalize("NFKC", text)):
         raise ValidationError("案件案号必须包含数字，如（2026）粤0305民初1234号；不得编造")
+    compact = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text)).translate(str.maketrans("【〔】〕", "(())"))
+    compact = re.sub(r"[a-zA-Z0-9]+", lambda m: m[0].translate(str.maketrans("OolI", "0011"))
+                     if re.search("[0-9]", m[0]) else m[0], compact)
+    if not re.fullmatch(r"(?:\(\d{4}\)|\d{4})[\u4e00-\u9fa5]{1,6}\d{0,4}[\u4e00-\u9fa5]{1,4}\d{1,6}号?", compact) or re.search(
+        r"占位|暂缺|暂未|暂无|待填|待补|待核|待确认|待定|待查|未定|未填|未核|未明|未知|另案|本案|原审|案号", compact
+    ):
+        raise ValidationError("案件案号格式无法识别，请核对完整案号")
     params["case_no"] = text
 
 
@@ -1624,7 +1678,7 @@ def _params_from_intake(intake: dict, output_base, options=None) -> tuple:
 def validate_certificate_parties(params: dict) -> None:
     """只在本批出具证明时检查名单，避免把未分列的多位委托方写进同一份证明。"""
     if not params.get("parties"):
-        names = re.split(r"[、;；\n]", str(params.get("plaintiff") or ""))
+        names = _party_names(str(params.get("plaintiff") or ""))
         if sum(bool(name.strip()) for name in names) > 1:
             raise ValidationError("多位委托方出具法定代表人身份证明，请填写当事人明细并逐人核对主体类型")
 

@@ -170,11 +170,27 @@ function readableOutput(item: unknown): Output | undefined {
 
 function mergeOutputs(first: CheckedRecord | undefined, next: CheckedRecord): CheckedRecord {
   if (!first) return next;
-  if (!first.partial) return first;
+  const files = first.record.outputFiles;
+  const incomplete = first.partial || !files.length || files.some((file) => file.relPath && !file.sha256);
+  if (!incomplete) return first;
+  // 旧版允许空清单和缺摘要。保留本机条目及已登记的新稿，仅在同案、同批、同一路径上补确切摘要。
   const key = (file: Output) => (file.relPath.replaceAll('\\', '/') || '/' + file.fileName).normalize('NFC');
-  const existing = new Set(first.record.outputFiles.map(key));
-  const extra = next.record.outputFiles.filter((file) => !existing.has(key(file)));
-  return { partial: true, record: { ...first.record, outputFiles: [...first.record.outputFiles, ...extra] } };
+  const existing = new Set(files.map(key));
+  const complete = new Set(files.filter((file) => file.sha256).map(key));
+  const fallback = new Map<string, string | undefined>();
+  for (const file of next.record.outputFiles) {
+    if (!file.relPath || !file.sha256) continue;
+    const pathKey = key(file);
+    // 同一旧批的两个摘要互相冲突，不能任选一个填入缺项。
+    if (!fallback.has(pathKey)) fallback.set(pathKey, file.sha256);
+    else if (fallback.get(pathKey)?.toLowerCase() !== file.sha256.toLowerCase()) fallback.set(pathKey, undefined);
+  }
+  const outputFiles = files.map((file) => {
+    const digest = file.relPath && !complete.has(key(file)) && fallback.get(key(file));
+    return digest ? { ...file, sha256: digest } : file;
+  });
+  outputFiles.push(...next.record.outputFiles.filter((file) => !existing.has(key(file))));
+  return { partial: first.partial || next.partial, record: { ...first.record, outputFiles } };
 }
 
 /** 两种来源都先核对必要结构再按 ID 去重，不限制旧时间格式或快照内部字段。 */
@@ -308,9 +324,9 @@ export function listTemplateGenerationRecords(
   caseId: string,
   caseRootPath: string,
   warnings: string[] = [],
-  options: { backfill?: boolean } = {}
+  options: { backfill?: boolean; localOnly?: boolean } = {}
 ): RetainerTemplateGenerationRecord[] {
-  const legacy = readLegacyTemplateGenerationRecords(caseId, caseRootPath, warnings);
+  const legacy = options.localOnly ? [] : readLegacyTemplateGenerationRecords(caseId, caseRootPath, warnings);
   let local: RetainerTemplateGenerationRecord[];
   try {
     const rows = getDb()

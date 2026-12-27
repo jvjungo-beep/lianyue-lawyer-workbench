@@ -265,6 +265,36 @@ class LlmReviewTests(unittest.TestCase):
         d['edits'][0].update(block_id=ref['block_id'], target_quote=ref['quote'])
         self.assertIn('复杂格式', str(lr.compile_draft(self.source, d, '乙方')[1]))
 
+    def test_visible_run_separators_do_not_join_numbers(self):
+        for name, separator in (('ptab', '\t'), ('tab', '\t'), ('br', '\n'), ('cr', '\n')):
+            with self.subTest(name=name):
+                doc = Document(self.source)
+                para = doc.paragraphs[3].clear()
+                tabs = OxmlElement('w:tabs')
+                tabs.append(OxmlElement('w:tab'))
+                para._p.get_or_add_pPr().append(tabs)
+                para.add_run('交货期为3')
+                hidden = para.add_run('隐藏')
+                hidden.font.hidden = True
+                hidden._r.append(OxmlElement('w:' + name))
+                deleted = OxmlElement('w:del')
+                deleted.append(para.add_run('旧值')._r)
+                deleted[0].append(OxmlElement('w:' + name))
+                para._p.append(deleted)
+                para.add_run()._r.append(OxmlElement('w:' + name))
+                para.add_run('5日。')
+                doc.save(self.source)
+                quote = '交货期为3' + separator + '5日。'
+                self.assertEqual(lr.load_docx(self.source)[1][3]['text'], quote)
+                self.assertIn(json.dumps(quote, ensure_ascii=False), lr.build_prompt(self.source, '乙方')['messages'][1]['content'])
+                draft = self.base_draft()
+                ref = {'block_id': self.bid[PARAS[3]], 'quote': quote}
+                draft['findings'][0]['related_quotes'] = [ref]
+                evidence = self.compile_ok(draft)['findings'][0]['evidence'][-1]
+                self.assertEqual(quote[evidence['start']:evidence['end']], quote)
+                ref['quote'] = '交货期为35日。'
+                self.assert_invalid(draft, '逐字原文')
+
     def test_published_ids_and_references_must_survive_masking(self):
         d = self.base_draft()
         d['questions'] = [dict(d['questions'][0], id=qid) for qid in ('Q10011110000', 'Q10022220000')]
@@ -546,6 +576,13 @@ class LlmReviewTests(unittest.TestCase):
         draft['questions'].append({'id': 'Q_STANCE', 'related_finding_ids': [], 'issue': '审查立场确认',
                                    'ask': '你代表甲方、乙方，还是只需中立双视角？',
                                    'why_it_matters': '不同立场的风险与修订方向不同。'})
+        self.assert_invalid(draft, '我方', role='通用')
+        draft['contract_understanding']['summary'] = '甲方出售设备，乙方购买设备。'
+        for finding in draft['findings']:
+            finding['options'] = {k: v.replace('若对方', '若任何一方') for k, v in finding['options'].items()}
+        draft['findings'][1]['analysis'] += '甲乙双方都难以预估违约成本。'
+        draft['findings'][2]['analysis'] += '双方均可能遭受泄密损失。'
+        draft['findings'][4]['analysis'] += '甲方也难以证明已按约交付。'
         result, errors = lr.compile_draft(self.source, draft, '通用', 'full-fix')
         self.assertEqual(errors, [], errors)
         self.assertIsNotNone(result)
@@ -562,7 +599,27 @@ class LlmReviewTests(unittest.TestCase):
         d['findings'] = [dict(d['findings'][3], quote=quote, analysis='甲乙双方都需要明确送达安排。')]
         d['questions'] = [dict(d['questions'][0], issue='审查立场确认', related_finding_ids=[],
                                ask='你代表甲方、乙方，还是只需中立双视角？')]
+        self.assert_invalid(d, 'contract_understanding', role='通用')
+        d['contract_understanding']['summary'] = '甲方出售设备，乙方购买设备。'
         self.assertEqual(self.compile_ok(d, role='通用')['findings'][0]['quote'], quote)
+        for ask in ('您代表哪一方？', '是否保持通用审查？', '您代表甲方还是乙方？'):
+            d['questions'][0]['ask'] = ask
+            self.compile_ok(d, role='通用')
+        for ask in ('付款期多少天？', '撇开审查立场，甲方与乙方哪天付款？', '您代表甲方、乙方的付款期为多少天？'):
+            bad = copy.deepcopy(d)
+            bad['questions'][0]['ask'] = ask
+            self.assert_invalid(bad, '实际询问立场', role='通用')
+        common = copy.deepcopy(d)
+        common['findings'][0]['analysis'] = '签收时间不明将导致双方的付款期限均难以确定。'
+        self.compile_ok(common, role='通用')
+        common['findings'][0]['options']['primary'] = '我\n司无责'
+        self.assert_invalid(common, '站边', role='通用')
+        for key, value in [('analysis', '甲方应坚持付款条件。'), ('category', '我方利益最大化'),
+                           ('title', '对方必须付款，我司概不负责'), ('title', '我 司概不负责'),
+                           ('recommendation', '不写回原因：对方必须让步。')]:
+            bad = copy.deepcopy(d)
+            bad['findings'][0][key] = value
+            self.assert_invalid(bad, '双方' if key == 'analysis' else '站边', role='通用')
         for field in ('title', 'primary', 'fallback', 'bottom_line'):
             with self.subTest(field=field):
                 bad = copy.deepcopy(d)

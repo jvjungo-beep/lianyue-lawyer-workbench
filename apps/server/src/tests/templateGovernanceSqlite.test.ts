@@ -302,7 +302,9 @@ test('M5-33 逐件验证旧留痕与本机行，混合批补缺，坏路径和�
   assert.deepEqual(read([external, null], true), [external, file]);
   assert.deepEqual(read([newer, {}], true), [newer]);
   assert.deepEqual(read([newer], false), [newer]);
-  assert.deepEqual(read([], false), []);
+  // 本机空清单本身合法，本机独读仍为空。合并读取时同号旧件不能被空清单遮住。
+  assert.deepEqual(read([], false), [file]);
+  assert.deepEqual(listTemplateGenerationRecords(caseId, rootPath, [], { localOnly: true })[0].outputFiles, []);
   assert.equal(fs.readFileSync(json, 'utf8'), bytes);
   const other = { ...old, id: 'legacy-mixed', outputFiles: [...bad, external, file] };
   fs.writeFileSync(path.join(dir, 'mixed.json'), JSON.stringify(other));
@@ -311,4 +313,48 @@ test('M5-33 逐件验证旧留痕与本机行，混合批补缺，坏路径和�
   assert.equal(first.find((r) => r.id === other.id)?.outputFiles.length, 2);
   assert.match(warnings.join(''), /部分输出/);
   assert.deepEqual(listTemplateGenerationRecords(caseId, rootPath), first);
+});
+
+test('M5-33 同号空清单或缺摘要补取完整旧依据，已登记不同稿、案外和不同路径不串摘要', () => {
+  const { rootPath, profile: { caseId } } = createNewCase({ caseName: '合成同号缺摘要' });
+  const db = getDb();
+  const old = legacyRecord(caseId);
+  const [known] = old.outputFiles;
+  const local = writeTemplateGenerationRecord(caseId, rootPath, { ...old, registryVersion: 'local', outputFiles: [] });
+  const folder = templateGenerationRecordsDir(rootPath);
+  fs.mkdirSync(folder, { recursive: true });
+  const json = path.join(folder, 'old.json');
+  let before = JSON.stringify({ ...old, id: local.id });
+  fs.writeFileSync(json, before);
+  const read = (items: unknown[], backfill = false) => {
+    const original = JSON.stringify(items);
+    db.prepare('UPDATE template_generation_records SET output_files_json=? WHERE id=?').run(original, local.id);
+    const [merged] = listTemplateGenerationRecords(caseId, rootPath, [], { backfill });
+    assert.equal(merged.registryVersion, 'local');
+    assert.equal(db.prepare('SELECT output_files_json FROM template_generation_records WHERE id=?').get(local.id)?.output_files_json, original);
+    assert.equal(fs.readFileSync(json, 'utf8'), before);
+    return merged.outputFiles;
+  };
+  const incomplete = { ...known, sha256: undefined, role: '本机手续' };
+  const distinct = { ...incomplete, relPath: '其他目录/' + known.fileName };
+  const newer = { ...known, sha256: 'c'.repeat(64) };
+  const outside = { ...known, relPath: '' };
+  assert.deepEqual(read([]), [known]);
+  assert.deepEqual(read([incomplete]), [{ ...incomplete, sha256: known.sha256 }]);
+  assert.deepEqual(read([incomplete, null], true), [{ ...incomplete, sha256: known.sha256 }]);
+  assert.deepEqual(read([newer, null]), [newer]);
+  assert.deepEqual(read([newer]), [newer]);
+  assert.deepEqual(read([outside]), [outside]);
+  const pair = read([distinct, null]);
+  assert.equal(pair[0].relPath, distinct.relPath);
+  assert.equal(pair[0].sha256, undefined);
+  assert.deepEqual(pair[1], known);
+  assert.deepEqual(listTemplateGenerationRecords(caseId, rootPath, [], { localOnly: true })[0].outputFiles.map(x => x.sha256), [undefined]);
+  before = JSON.stringify({ ...old, id: local.id, outputFiles: [known, newer] });
+  fs.writeFileSync(json, before);
+  assert.equal(read([incomplete])[0].sha256, undefined);
+  assert.deepEqual(read([newer]), [newer]);
+  before = JSON.stringify({ ...old, id: local.id, outputFiles: [] });
+  fs.writeFileSync(json, before);
+  assert.deepEqual(read([]), []);
 });

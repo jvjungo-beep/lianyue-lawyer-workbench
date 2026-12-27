@@ -1,9 +1,12 @@
 import type { FastifyInstance } from 'fastify';
-import type { RetainerGenerateRequest } from '@litigation/shared';
+import { retainerProfileSnapshot, type RetainerChecks, type RetainerGenerateRequest } from '@litigation/shared';
+import { checkRetainerTarget } from '../retainerService.js';
+import { verifyCaseDirectory } from '../caseDirectoryGuard.js';
+import { replyRetainerError } from './shared.js';
 import { getCaseRow } from '../db.js';
 import { getRetainerTemplateRegistryReport, listTemplateGenerationRecords, selectRetainerTemplates } from '../templateRegistry.js';
 import { collectRetainerFieldIssues } from '../retainerValidation.js';
-import { checkRetainerPeriod, getRetainer342TemplateCatalog, selectRetainer342Templates } from '../retainer342Service.js';
+import { checkRetainerGeneratorFields, getRetainer342TemplateCatalog, selectRetainer342Templates } from '../retainer342Service.js';
 
 /**
  * 程序性材料模板治理路由（B0-模块 5）：
@@ -19,16 +22,35 @@ export function registerTemplateRoutes(app: FastifyInstance) {
     const row = getCaseRow(req.params.caseId);
     if (!row) return reply.code(404).send({ error: '案件不存在' });
     const warnings: string[] = [];
-    const records = listTemplateGenerationRecords(req.params.caseId, row.rootPath, warnings);
+    let localOnly = false;
+    try {
+      verifyCaseDirectory(req.params.caseId);
+    } catch (error) {
+      localOnly = true;
+      warnings.push('仅展示本机留痕。' + (error as Error).message);
+    }
+    const records = listTemplateGenerationRecords(req.params.caseId, row.rootPath, warnings, { localOnly });
     return { caseId: req.params.caseId, records, ...(warnings.length ? { degraded: true, warnings } : {}) };
   });
 
-  app.post<{ Params: { caseId: string }; Body: Partial<RetainerGenerateRequest> & { includeIntakeProfile?: boolean } }>(
+  app.post<{ Params: { caseId: string }; Body: { expectedDirectory: string; targetDir?: string } }>(
+    '/api/cases/:caseId/retainer/target', async (req, reply) => {
+      if (!req.body?.expectedDirectory || (req.body.targetDir !== undefined && typeof req.body.targetDir !== 'string')) {
+        return reply.code(400).send({ error: '请重新选择案件和保存位置' });
+      }
+      try {
+        return checkRetainerTarget(req.params.caseId, req.body.targetDir?.trim(), req.body).target;
+      } catch (error) {
+        return replyRetainerError(reply, error);
+      }
+    }
+  );
+
+  app.post<{ Params: { caseId: string }; Body: Partial<RetainerGenerateRequest> & RetainerChecks & { includeIntakeProfile?: boolean } }>(
     '/api/cases/:caseId/retainer/validate',
     async (req, reply) => {
-      const row = getCaseRow(req.params.caseId);
-      if (!row) return reply.code(404).send({ error: '案件不存在' });
       const input = req.body || {};
+      const row = verifyCaseDirectory(req.params.caseId, { expectedDirectory: input.expectedDirectory });
       const { issues } = collectRetainerFieldIssues({ ...input, court: input.court ?? row.profile.court });
       const { caseType, documentKinds, proceduralTemplateIds } = input;
       const invalidSelection = issues.some(({ field }) =>
@@ -46,16 +68,26 @@ export function registerTemplateRoutes(app: FastifyInstance) {
           if (unknown?.length) issues.push({ field: 'documentKinds', label: '文书种类', message: '当前模板组不支持的文书种类：' + unknown.join('、') });
         }
       }
-      if (!issues.length && (caseType === 'criminal' || caseType === 'legal_counsel')) {
-        const problem = await checkRetainerPeriod(input);
-        if (problem) issues.push(problem);
-      }
-      // 向导用预检完成时的资料核对旧表单，无需再取整份案件、文档及无关字段。
-      if (input.includeIntakeProfile === true && !issues.length) {
-        const current = caseType === 'civil' ? row : getCaseRow(req.params.caseId);
-        if (!current) return reply.code(404).send({ error: '案件不存在' });
-        const { businessCategory, stage, causeOfAction, caseNumber, court, attorney, ourParties, opponentParties } = current.profile;
-        return { ok: true, issues, intakeProfile: { businessCategory, stage, causeOfAction, caseNumber, court, attorney, ourParties, opponentParties } };
+      if (!issues.length) {
+        try {
+          const first = checkRetainerTarget(req.params.caseId, input.targetDir?.trim(), {
+            expectedDirectory: row.directoryToken, expectedTarget: input.expectedTarget, expectedProfile: input.expectedProfile
+          });
+          let current = first;
+          const check = checkRetainerGeneratorFields(input);
+          if (check) {
+            const problem = await check;
+            if (problem) issues.push(problem);
+            current = checkRetainerTarget(req.params.caseId, input.targetDir?.trim(), {
+              ...first.target, expectedProfile: retainerProfileSnapshot(first.checked.profile)
+            });
+          }
+          if (input.includeIntakeProfile === true && !issues.length) {
+            return { ok: true, issues, target: current.target, intakeProfile: retainerProfileSnapshot(current.checked.profile) };
+          }
+        } catch (error) {
+          return replyRetainerError(reply, error);
+        }
       }
       return { ok: issues.length === 0, issues };
     }

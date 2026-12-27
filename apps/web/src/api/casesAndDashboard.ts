@@ -10,6 +10,7 @@ import type {
   RelocateCaseResult,
   CaseDocument,
   CaseProfile,
+  CaseProfileWriteCondition,
   CaseWorkStatus,
   CaseCommandRoute,
   ContractReviewCandidate,
@@ -114,11 +115,13 @@ export const casesAndDashboardApi = {
   createDemoCase: () => req<{ profile: CaseProfile; rootPath: string }>('/api/cases/demo', { method: 'POST' }),
   getCase: (caseId: string) =>
     req<{ profile: CaseProfile; rootPath: string; documents: CaseDocument[] }>(`/api/cases/${encodeURIComponent(caseId)}`),
-  updateCaseProfile: (caseId: string, patch: Partial<CaseProfile>) =>
+  getCaseDirectory: (caseId: string) =>
+    req<{ profile: CaseProfile; rootPath: string; directoryToken: string }>(`/api/cases/${encodeURIComponent(caseId)}/directory`),
+  updateCaseProfile: (caseId: string, patch: Partial<CaseProfile>, condition?: CaseProfileWriteCondition) =>
     req<{ profile: CaseProfile }>(`/api/cases/${encodeURIComponent(caseId)}/profile`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(patch)
+      body: JSON.stringify({ ...patch, ...condition })
     }),
   updateCaseWorkStatus: (caseId: string, workStatus: CaseWorkStatus) =>
     req<{ profile: CaseProfile; rootPath: string }>(`/api/cases/${encodeURIComponent(caseId)}/status`, {

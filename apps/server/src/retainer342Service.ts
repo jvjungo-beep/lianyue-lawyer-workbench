@@ -4,7 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { RetainerFieldIssue, RetainerGenerateRequest, RetainerGenerateResult, RetainerTemplateGenerationRecord, RetainerTemplateSnapshot } from '@litigation/shared';
-import { getCaseRow } from './db.js';
+import { verifyCaseDirectory } from './caseDirectoryGuard.js';
+import { assertCaseProfileExpected } from './caseManager.js';
+import { retainerProfileSnapshot } from '@litigation/shared';
 import {
   collectRetainerFactIssues, collectRetainerSelectionIssues, hasRetainerFeeInput, resolveRetainerFixedFees,
   resolveRetainerPartyNames, resolveRetainerPureRiskFee, resolveRetainerRiskFee
@@ -109,7 +111,8 @@ function normalizeFeeType(value: unknown, caseType: string): 'fixed' | 'semi_ris
 function feeDescForRequest(request: RetainerGenerateRequest, feeType: 'fixed' | 'semi_risk' | 'pure_risk'): string {
   const amount = text(request.feeAmount);
   const upfront = text(request.upfrontFee);
-  const risk = text(request.riskRate);
+  // 非合同选件也会由生成器读取费用，补单位前只剥掉一个已有百分号。
+  const risk = text(request.riskRate).replace(/[%％]$/, '').trim();
   const description = text(request.feeDesc);
   if (feeType === 'fixed') return amount || description;
   if (feeType === 'semi_risk') {
@@ -124,21 +127,26 @@ function feeDescForRequest(request: RetainerGenerateRequest, feeType: 'fixed' | 
   throw new RetainerInputError('全风险收费必须填写风险比例');
 }
 
-/** 只读预检复用生成器的阶段顺序和顾问期限互核，避免两端分别解释自然月和中文期限。 */
-export function checkRetainerPeriod(input: Partial<RetainerGenerateRequest>): Promise<RetainerFieldIssue | undefined> {
+/** 只读复用出件解析，避免重复实现旧比例语法、阶段顺序和顾问期限。 */
+export function checkRetainerGeneratorFields(input: Partial<RetainerGenerateRequest>): Promise<RetainerFieldIssue | undefined> | undefined {
   const criminal = input.caseType === 'criminal';
-  const facts = criminal
+  const oldPureRisk = input.caseType === 'civil' && input.contentVersion === '342' && input.feeType === 'pure-risk' &&
+    !text(input.riskRate) && Boolean(text(input.feeDesc));
+  if (!criminal && input.caseType !== 'legal_counsel' && !oldPureRisk) return;
+  const field = oldPureRisk ? 'feeDesc' : criminal ? 'stage' : 'counselTerm';
+  const label = oldPureRisk ? '费用描述' : criminal ? '代理阶段' : '顾问期限';
+  const facts = oldPureRisk ? { fee_desc: text(input.feeDesc) } : criminal
     ? { case_type: input.caseType, version: input.contentVersion ?? 'legacy', stage: text(input.stage) }
     : { case_type: input.caseType, counsel_start_date: text(input.counselStartDate), counsel_end_date: text(input.counselEndDate), counsel_term: text(input.counselTerm) };
   return new Promise((resolve, reject) => {
-    const child = execFilePython([SCRIPT, '--check-period'], { env: sanitizedPythonEnv(), timeout: 15000 }, (error, stdout) => {
-      if (error) return reject(new Error('委托手续阶段或期限预检失败，请检查本机 Python 环境后重试'));
+    const child = execFilePython([SCRIPT, oldPureRisk ? '--check-pure-risk' : '--check-period'], { env: sanitizedPythonEnv(), timeout: 15000 }, (error, stdout) => {
+      if (error) return reject(new Error(label + '预检失败，请检查本机 Python 环境后重试'));
       try {
         const { message } = JSON.parse(stdout);
         if (typeof message !== 'string') throw new Error();
-        resolve(message ? { field: criminal ? 'stage' : 'counselTerm', label: criminal ? '代理阶段' : '顾问期限', message } : undefined);
+        resolve(message ? { field, label, message } : undefined);
       } catch {
-        reject(new Error('未取得阶段或期限核对结果，请重试'));
+        reject(new Error('未取得' + label + '核对结果，请重试'));
       }
     });
     child.stdin?.on('error', reject);
@@ -172,8 +180,8 @@ function runGenerate342(inputFile: string, outDir: string, cwd: string, timeoutM
  * → 回读无占位符 → 案件文档登记 → template_generation_records 留痕。旧 /retainer/generate 的 legacy 27 模板路径不变。
  */
 export async function generateRetainer342Documents(request: RetainerGenerationRequest): Promise<RetainerGenerateResult> {
-  const row = getCaseRow(request.caseId);
-  if (!row) throw new RetainerInputError('案件不存在');
+  const row = verifyCaseDirectory(request.caseId, { expectedDirectory: request.expectedDirectory });
+  if (request.expectedProfile !== undefined) assertCaseProfileExpected(row.profile, request.expectedProfile);
   if (!fs.existsSync(SCRIPT)) throw new Error('3.4.2 委托文书生成器缺失（vendor/litigation-retainer-generator/generate_342.py）');
   const caseType = request.caseType;
   const input = request.contentVersion === undefined ? { ...request, contentVersion: '342' as const } : request;
@@ -248,12 +256,14 @@ export async function generateRetainer342Documents(request: RetainerGenerationRe
   const structuredSemiRisk = feeType === 'semi_risk' && includesContract &&
     [request.feeAmount, request.upfrontFee, request.riskRate].some((value) => value != null && (typeof value !== 'string' || value.trim()));
   const risk = structuredSemiRisk ? resolveRetainerRiskFee(input)
-    : feeType === 'pure_risk' && includesContract ? resolveRetainerPureRiskFee(input) : undefined;
+    : feeType === 'pure_risk' ? resolveRetainerPureRiskFee(input) : undefined;
   if (risk?.issues.length) throw new RetainerInputError(risk.issues[0].message, { fieldPaths: risk.issues });
   const feeDesc = withoutFee ? '' : risk?.feeDesc ?? feeDescForRequest(request, feeType);
   const targetDirInput = text(request.targetDir);
   if (targetDirInput && !path.isAbsolute(targetDirInput)) throw new RetainerInputError('保存位置必须是绝对目录路径，不能按服务进程目录解析相对路径');
-  const target = resolveRetainerTarget(request.caseId, row.rootPath, targetDirInput);
+  const target = resolveRetainerTarget(request.caseId, row.rootPath, targetDirInput, {
+    expectedDirectory: row.directoryToken, expectedTarget: request.expectedTarget, expectedProfile: retainerProfileSnapshot(row.profile)
+  });
   const normalizedParties = parties.map((party) => ({
     name: party.name, partyType: party.partyType, idNo: party.idNo ?? '', creditCode: party.creditCode ?? '',
     legalRep: party.legalRep ?? '', legalRepPosition: party.legalRepPosition ?? '', relationship: party.relationship ?? ''
