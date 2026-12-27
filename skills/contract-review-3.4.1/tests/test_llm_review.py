@@ -265,6 +265,36 @@ class LlmReviewTests(unittest.TestCase):
         d['edits'][0].update(block_id=ref['block_id'], target_quote=ref['quote'])
         self.assertIn('复杂格式', str(lr.compile_draft(self.source, d, '乙方')[1]))
 
+    def test_visible_run_separators_do_not_join_numbers(self):
+        for name, separator in (('ptab', '\t'), ('tab', '\t'), ('br', '\n'), ('cr', '\n')):
+            with self.subTest(name=name):
+                doc = Document(self.source)
+                para = doc.paragraphs[3].clear()
+                tabs = OxmlElement('w:tabs')
+                tabs.append(OxmlElement('w:tab'))
+                para._p.get_or_add_pPr().append(tabs)
+                para.add_run('交货期为3')
+                hidden = para.add_run('隐藏')
+                hidden.font.hidden = True
+                hidden._r.append(OxmlElement('w:' + name))
+                deleted = OxmlElement('w:del')
+                deleted.append(para.add_run('旧值')._r)
+                deleted[0].append(OxmlElement('w:' + name))
+                para._p.append(deleted)
+                para.add_run()._r.append(OxmlElement('w:' + name))
+                para.add_run('5日。')
+                doc.save(self.source)
+                quote = '交货期为3' + separator + '5日。'
+                self.assertEqual(lr.load_docx(self.source)[1][3]['text'], quote)
+                self.assertIn(json.dumps(quote, ensure_ascii=False), lr.build_prompt(self.source, '乙方')['messages'][1]['content'])
+                draft = self.base_draft()
+                ref = {'block_id': self.bid[PARAS[3]], 'quote': quote}
+                draft['findings'][0]['related_quotes'] = [ref]
+                evidence = self.compile_ok(draft)['findings'][0]['evidence'][-1]
+                self.assertEqual(quote[evidence['start']:evidence['end']], quote)
+                ref['quote'] = '交货期为35日。'
+                self.assert_invalid(draft, '逐字原文')
+
     def test_published_ids_and_references_must_survive_masking(self):
         d = self.base_draft()
         d['questions'] = [dict(d['questions'][0], id=qid) for qid in ('Q10011110000', 'Q10022220000')]

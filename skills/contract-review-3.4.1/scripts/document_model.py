@@ -76,12 +76,11 @@ def run_hidden(run):
 
 
 def visible_text(element, view='final'):
-    from docx.oxml.ns import qn
     if view not in ('final', 'original'):
         raise ValueError('view 必须为 final 或 original')
     excluded = {'del', 'moveFrom'} if view == 'final' else {'ins', 'moveTo'}
-    def walk(node):
-        local = node.tag.rsplit('}', 1)[-1]
+    def walk(node, in_run=False):
+        local = word_local(node)
         # A paragraph tab stop (pPr/tabs/tab) is not a body tab (r/tab).
         if local in excluded or local in {'pPr', 'rPr', 'txbxContent', 'instrText'}:
             return ''
@@ -89,15 +88,17 @@ def visible_text(element, view='final'):
             return ''
         if view == 'final' and local in ('tr', 'tc') and deleted_table_item(node):
             return ''
-        if node.tag == qn('w:t') or (view == 'original' and node.tag == qn('w:delText')):
+        if local == 't' or (view == 'original' and local == 'delText'):
             return node.text or ''
-        if node.tag == qn('w:tab'):
+        # Positional and ordinary tabs both separate visible characters. Only
+        # count run content, never tab stops or other formatting metadata.
+        if in_run and local in {'tab', 'ptab'}:
             return '\t'
-        if node.tag == qn('w:noBreakHyphen'):
+        if in_run and local == 'noBreakHyphen':
             return '-'
-        if local in {'br', 'cr'}:
+        if in_run and local in {'br', 'cr'}:
             return '\n'
-        return ''.join(walk(child) for child in node)
+        return ''.join(walk(child, local == 'r') for child in node)
     return walk(element)
 
 
