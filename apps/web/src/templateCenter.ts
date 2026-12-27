@@ -6,7 +6,7 @@ import {
 } from '@litigation/shared';
 import type { Item } from './api/templateCenter';
 import { category } from './personalStyle';
-import { isPartyNameLabel, roleBefore } from './templateEvidence';
+import { isPartyNameLabel, joinsPartyNames, roleBefore } from './templateEvidence';
 
 /** @deprecated 新组件应使用 docTypeOf(item)，名称推断仅保留给尚未接线的旧组件。 */
 export function kindOf(name: string) {
@@ -155,18 +155,22 @@ function currentCaseSlot(before: string, after: string, label: string) {
 export function fieldsFor(lines: string[], profile?: { caseNumber: string; court: string } | null) {
   const roleCounts = new Map<string, number>();
   const fields = lines.flatMap((line, row) => {
-    let previousNameRole = '';
+    let previousNameRole = '', previousEnd = 0, previousCurrent = true;
     const wholeRole = draftingWholePartyRole(line);
     return [...line.matchAll(/【[^【】\n]*】/g)].map((m) => {
       const label = m[0].slice(1, -1).trim();
       const after = line.slice(m.index! + m[0].length);
       const before = line.slice(0, m.index);
-      // 仅允许明确的主体类型短注夹在并列名称之间，代理人等其他说明仍隔断角色继承。
-      const isName = isPartyNameLabel(label);
-      const parallel = isName && /】\s*(?:[（(]\s*(?:自然人|法人|非法人组织)\s*[）)]\s*)?[、，,和与及]\s*$/.test(before);
-      const partyRole = roleBefore(line, m.index) || (parallel ? previousNameRole : '');
+      const isName = isPartyNameLabel(label) || (!label && !/^[年月日]/.test(after));
+      const directRole = roleBefore(line, m.index);
+      const parallel = isName && previousNameRole && joinsPartyNames(line.slice(previousEnd, m.index), directRole);
+      const partyRole = directRole || (parallel ? previousNameRole : '');
+      // 并列姓名之间的逗号是人员分隔，不能单独恢复本案作用域。
+      const currentCase: boolean = (!parallel || previousCurrent) && currentCaseSlot(before, after, label);
       previousNameRole = isName ? partyRole : '';
-      if (partyRole) roleCounts.set(partyRole, (roleCounts.get(partyRole) || 0) + 1);
+      previousEnd = m.index + m[0].length;
+      previousCurrent = currentCase;
+      if (currentCase && partyRole) roleCounts.set(partyRole, (roleCounts.get(partyRole) || 0) + 1);
       // 住所仅在明确的单主体身份段内继承角色，代理人等后续姓名不得继承行首角色。
       const role = partyRole || (label === '住所地' ? wholeRole : '');
       const proseHint = /(事实与理由|事实|理由|依据|经过|请求事项|事项|财产线索|财产|说明)[：:]\s*$/.exec(before)?.[1];
@@ -181,7 +185,6 @@ export function fieldsFor(lines: string[], profile?: { caseNumber: string; court
               : role
                 ? role + '姓名'
                 : '待填写');
-      const currentCase = currentCaseSlot(before, after, label);
       const profileLabel = label === '案号' || label === '法院全称';
       const caseField = profileLabel && currentCase;
       let value = caseField ? (label === '法院全称' ? profile?.court : profile?.caseNumber) : '';
@@ -196,7 +199,10 @@ export function fieldsFor(lines: string[], profile?: { caseNumber: string; court
     });
   });
   for (const field of fields) {
-    if (field.role && roleCounts.get(field.role) !== 1) field.reuseKey = '';
+    if (field.role && roleCounts.get(field.role) !== 1) {
+      field.reuseKey = '';
+      if (!field.reuseNote) field.reuseNote = '有同角色的多个主体栏，请逐人核对，不按单人复用。';
+    }
   }
   return fields;
 }

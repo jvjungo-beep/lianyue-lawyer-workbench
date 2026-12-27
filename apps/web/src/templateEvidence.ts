@@ -3,8 +3,19 @@ import { DRAFTING_PARTY_ROLES, DRAFTING_PARTY_ROLE_PATTERN, draftingRoleText, dr
 export type Source = { name: string; text: string; docId?: string };
 export type Hit = { index: number; value: string; quote: string; location: string; source: number };
 export const TEMPLATE_PARTY_ROLES = DRAFTING_PARTY_ROLES;
-const leadingRole = new RegExp('^(' + DRAFTING_PARTY_ROLE_PATTERN + ')\\s*[：:]\\s*【');
-const adjacentRole = new RegExp('(' + DRAFTING_PARTY_ROLE_PATTERN + ')\\s*[：:]\\s*$');
+const partyNote = String.raw`(?:[（(]\s*(?:自然人|法人|非法人组织)\s*[）)]\s*)?`;
+const roleHead = '(' + DRAFTING_PARTY_ROLE_PATTERN + ')\\s*' + partyNote + '[：:]\\s*' + partyNote;
+const leadingRole = new RegExp('^' + roleHead + '【');
+const adjacentRole = new RegExp(roleHead + '$');
+const connector = '(?:[、，,]?(?:以及|及|与|和)|[、，,])';
+const afterParty = new RegExp('】' + partyNote + connector + '?' + partyNote + '$');
+const parallelName = new RegExp('^' + partyNote + connector + partyNote + '$');
+
+// 只检查两个相邻占位之间的连接词和身份短注，代理人、一般说明和独立栏位均会中断。
+export function joinsPartyNames(between: string, nextRole: string) {
+  const gap = nextRole ? between.replace(adjacentRole, '') : between;
+  return parallelName.test(gap.replace(/\s/g, ''));
+}
 export function roleAt(line: string) {
   return draftingRoleText(leadingRole.exec(line)?.[1] ?? '');
 }
@@ -14,8 +25,9 @@ export function roleBefore(line: string, offset: number) {
   const before = line.slice(0, offset);
   // 先匹配完整角色再检查左侧边界，不能在“被”后的软换行处退回匹配另一方。
   const match = adjacentRole.exec(before);
-  if (!match || (match.index && !/(?:[\s，,。；;、：:]|】(?:及|与|和)?)$/.test(before.slice(0, match.index))))
-    return '';
+  if (!match) return '';
+  const left = before.slice(0, match.index);
+  if (left && !/[\s，,。；;、：:]$/.test(left) && !afterParty.test(left.replace(/\s/g, ''))) return '';
   return draftingRoleText(match[1]);
 }
 

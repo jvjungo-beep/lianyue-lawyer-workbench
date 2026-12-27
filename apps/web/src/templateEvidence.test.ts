@@ -48,6 +48,16 @@ test('整段身份不按姓名记忆，逐栏确认的姓名和同次填入的�
   assert.equal(confirmedFieldKey(fields, 0, {}, '甲'), '原告/姓名');
 });
 
+test('M7-22 空着第二人也不把首人记为唯一主体，其他角色、案号和机构名称不受影响', () => {
+  for (const sep of ['以及', '（自然人）、（法人）', ' (自然人) 以及 ( 法人 ) ']) {
+    const fields = fieldsFor(['原告：【姓名】' + sep + '【单位名称】，被告：【姓名】', '【案号】']);
+    assert.deepEqual(fields.map(f => f.role), ['原告', '原告', '被告', '']);
+    assert.equal(confirmedFieldKey(fields, 0, {}, '甲'), '');
+    assert.equal(confirmedFieldKey(fields, 2, {}, '乙（设备、材料）公司'), '被告/姓名');
+    assert.equal(confirmedFieldKey(fields, 3, {}, '本号'), '案号');
+  }
+});
+
 test('姓名夹带独立栏位不能按姓名记忆，带标点的完整单位名和其他栏位不受影响', () => {
   const fields = fieldsFor(['原告：【姓名】，住所地：【住所地】，金额：【金额】元。']);
   for (const value of ['甲，住所地：虚拟街', '甲; 住所地 : 虚拟街', '甲\n电话：123', '甲，金额：888元'])
