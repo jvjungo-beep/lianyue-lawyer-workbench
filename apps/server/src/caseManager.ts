@@ -338,20 +338,36 @@ function invalidCondition(): never {
 export function assertCaseProfileExpected(
   current: CaseProfile, expected: Partial<CaseProfile>, patch: Partial<CaseProfile> = {}
 ): void {
+  checkProfileValues(current, expected, patch);
+}
+
+function checkProfileValues(
+  current: CaseProfile, expected: Partial<CaseProfile>, patch: Partial<CaseProfile>, secondary?: CaseProfile
+) {
   if (!expected || typeof expected !== 'object' || Array.isArray(expected) ||
       Object.keys(patch).some(key => !Object.hasOwn(expected, key))) invalidCondition();
   const keys = Object.keys(expected) as (keyof typeof profileLabels)[];
   if (!keys.length || keys.some(key => !Object.hasOwn(profileLabels, key))) invalidCondition();
-  const fields = keys.filter(key => {
-    const actual = key === 'attorney' ? current.attorney ?? '' : current[key];
+  const differs = (profile: CaseProfile, key: keyof typeof profileLabels) => {
+    const actual = key === 'attorney' ? profile.attorney ?? '' : profile[key];
     return !isDeepStrictEqual(actual, expected[key]) &&
       !(Object.hasOwn(patch, key) && isDeepStrictEqual(actual, patch[key]));
-  });
+  };
+  const fields = keys.filter(key => differs(current, key) || (secondary && differs(secondary, key)));
   if (fields.length) {
-    throw Object.assign(new Error(`案件资料已变更（${fields.map(key => profileLabels[key]).join('、')}），请重新核对后再保存`), {
+    const help = secondary ? '请核对根目录元数据与旧档案，保留需要的修改并重新加载后再保存' : '请重新核对后再保存';
+    throw Object.assign(new Error(`案件资料已变更（${fields.map(key => profileLabels[key]).join('、')}），${help}`), {
       statusCode: 409, code: 'CASE_PROFILE_CONFLICT', fields
     });
   }
+}
+
+// 只有双档均经身份核对时才有副本。旧档的独立变化也可能与本次依赖冲突，不能被根档遮住。
+function legacyChanges(legacy: Partial<CaseProfile> | undefined, base: Partial<CaseProfile> | undefined) {
+  if (!legacy) return;
+  return Object.fromEntries(Object.entries(legacy).filter(([key, value]) =>
+    Object.hasOwn(profileLabels, key) && key !== 'caseId' && !isDeepStrictEqual(value, base?.[key as keyof CaseProfile])
+  ));
 }
 
 export function updateCaseProfile(
@@ -366,13 +382,16 @@ export function updateCaseProfile(
   db.exec(own ? 'BEGIN IMMEDIATE' : 'SAVEPOINT conditional_profile');
   const commit = () => db.exec(own ? 'COMMIT' : 'RELEASE conditional_profile');
   try {
-    const verify = () => {
-      const checked = verifyCaseDirectory(caseId, condition);
-      assertCaseProfileExpected(checked.profile, condition.expectedProfile, patch);
-      return checked;
-    };
-    const checked = verify();
+    const checked = verifyCaseDirectory(caseId, condition);
     const merged = checked.profile;
+    assertCaseProfileExpected(merged, condition.expectedProfile, patch);
+    const verify = () => {
+      const next = verifyCaseDirectory(caseId, condition);
+      const changed = legacyChanges(next.secondary, checked.secondary);
+      checkProfileValues(next.profile, condition.expectedProfile, patch,
+        changed && mergePortableProfile(next.profile, changed));
+      return next;
+    };
     if (Object.keys(patch).every(key => isDeepStrictEqual(merged[key as keyof CaseProfile], patch[key as keyof CaseProfile]))) {
       commit();
       return merged;

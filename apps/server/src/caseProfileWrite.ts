@@ -187,9 +187,18 @@ export function persistCheckedProfile(
         for (const restore of undo.reverse()) {
           try { restore(); } catch { incomplete = true; }
         }
-        if (incomplete) changed('档案保存失败，无法确认全部撤回，请核对原案两份资料、摘要及隐藏备份后再保存');
-        // 被换入临时名的并发修改已原样复位，按实际冲突字段反馈。
-        verify();
+        // 补偿不完整也要尝试核实冲突字段，不能因目录换主或文件不可读而漏掉恢复警告。
+        const warning = '档案保存失败，无法确认全部撤回，请核对原案两份资料、摘要及隐藏备份后再保存';
+        try {
+          verify();
+        } catch (conflict) {
+          if (!incomplete) throw conflict;
+          if (conflict instanceof Error && 'fields' in conflict) {
+            conflict.message += '。' + warning;
+            throw conflict;
+          }
+        }
+        if (incomplete) changed(warning);
         throw error;
       } finally {
         for (const clean of cleanup) {

@@ -216,31 +216,35 @@ test('M5-38 打开临时件前换主，原目录和接手目录的双档与摘�
 
 test('M5-38 双档间换主、同目录并发和交换后异常，核对实际替换的文件并保留人工改动', async t => {
   const exec = childProcess.execFileSync;
-  for (const phase of ['swap', 'edit', 'replace', 'throw']) {
+  for (const phase of ['swap', 'edit', 'replace', 'throw', 'during-old', 'after-meta', 'summary']) {
     const a = fixture(), b = fixture();
     const before = a.state(), other = b.state(), moved = a.rootPath + '-原甲';
     const body = { expectedDirectory: a.expectedDirectory, expectedProfile: { court: a.profile.court }, court: '甲院' };
-    const concurrent = JSON.stringify({ ...JSON.parse(before.files[0]), court: '另一窗', notes: '保留原文' });
+    const concurrent = JSON.stringify({ ...JSON.parse(before.files[phase === 'during-old' ? 1 : 0]), court: '另一窗', notes: '保留原文' });
+    const target = phase === 'summary' ? path.join(a.rootPath, '_案件摘要.md')
+      : ['replace', 'after-meta'].includes(phase) ? a.disk : legacyProfilePath(a.rootPath);
     let hit = false;
     const hook = t.mock.method(childProcess, 'execFileSync', (file: string, args: string[], options: { stdio: number[] }) => {
       const name = args.at(-1);
       const run = () => Reflect.apply(exec, childProcess, [file, args, options]);
-      if (hit || !args.includes('-IS') || name !== (phase === 'replace' ? path.basename(a.disk) : 'case_profile.json')) return run();
+      if (hit || !args.includes('-IS') || name !== path.basename(target)) return run();
       hit = true;
       const actual = fs.fstatSync(options.stdio[3], { bigint: true });
-      const expected = fs.statSync(phase === 'replace' ? a.rootPath : path.dirname(legacyProfilePath(a.rootPath)), { bigint: true });
+      const expected = fs.statSync(path.dirname(target), { bigint: true });
       assert.deepEqual([actual.dev, actual.ino], [expected.dev, expected.ino]);
       if (phase === 'replace') {
         fs.writeFileSync(a.disk + '.tmp', concurrent);
         fs.renameSync(a.disk + '.tmp', a.disk);
       }
+      if (phase === 'during-old') fs.writeFileSync(target, concurrent);
+      if (phase === 'summary') fs.appendFileSync(target, '并发笔记');
       const result = run();
       if (phase === 'throw') throw new Error('交换后失去回执');
       if (phase === 'swap') {
         fs.renameSync(a.rootPath, moved);
         fs.renameSync(b.rootPath, a.rootPath);
       }
-      if (phase === 'edit') fs.writeFileSync(a.disk, concurrent);
+      if (phase === 'edit' || phase === 'after-meta') fs.writeFileSync(a.disk, concurrent);
       return result;
     });
     const res = await a.patch(body);
@@ -252,16 +256,33 @@ test('M5-38 双档间换主、同目录并发和交换后异常，核对实际�
       fs.renameSync(a.rootPath, b.rootPath);
       fs.renameSync(moved, a.rootPath);
     }
-    if (phase === 'edit' || phase === 'replace') {
+    if (['edit', 'replace', 'after-meta', 'during-old'].includes(phase)) {
       assert.deepEqual(res.json().fields, ['court']);
-      before.files[0] = concurrent;
-      body.expectedProfile.court = '另一窗';
+      assert.match(res.json().error, /办案机关.*核对/);
+      if (phase === 'after-meta') {
+        assert.match(res.json().error, /无法确认全部撤回.*隐藏备份/);
+        const backups = fs.readdirSync(a.rootPath).filter(name => name.endsWith('.tmp'));
+        assert.equal(backups.length, 1);
+        assert.equal(fs.readFileSync(path.join(a.rootPath, backups[0]), 'utf8'), before.files[0]);
+      }
+      before.files[phase === 'during-old' ? 1 : 0] = concurrent;
+      if (phase !== 'during-old') body.expectedProfile.court = '另一窗';
+    } else if (phase === 'summary') {
+      assert.equal(res.json().fields, undefined);
+      before.files[2] += '并发笔记';
     }
     assert.deepEqual(a.state(), before);
     assert.deepEqual(b.state(), other);
+    if (phase === 'during-old') {
+      assert.match(res.json().error, /旧档案/);
+      // 人工核对后选择以外部版本为准。
+      fs.writeFileSync(a.disk, concurrent);
+      body.expectedProfile.court = '另一窗';
+    }
     assert.equal((await a.patch(body)).statusCode, 200);
     assert.equal(a.state().manual.court?.value, '甲院');
-    if (phase === 'edit' || phase === 'replace') assert.equal(getCaseRow(a.id)?.profile.notes, '保留原文');
+    if (['edit', 'replace', 'after-meta', 'during-old'].includes(phase)) assert.equal(getCaseRow(a.id)?.profile.notes, '保留原文');
+    if (phase === 'summary') assert.match(a.state().files[2], /并发笔记/);
   }
 });
 

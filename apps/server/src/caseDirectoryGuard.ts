@@ -67,6 +67,7 @@ function readVerifiedMetadata(root: string, portableId: string | null) {
   const files = [portableMetadataPath(root), legacyProfilePath(root)];
   const versions = files.map(profileFileVersion);
   let preferred: Partial<CaseProfile> | undefined;
+  let secondary: Partial<CaseProfile> | undefined;
   for (const [i, file] of files.entries()) {
     if (!versions[i]) continue;
     const metadata = readCaseMetadataFile(file);
@@ -74,10 +75,11 @@ function readVerifiedMetadata(root: string, portableId: string | null) {
     if (metadata.caseId !== undefined && (!isPortableCaseId(metadata.caseId) || metadata.caseId !== portableId)) {
       conflict('案卷元数据与本机绑定不一致');
     }
-    preferred ??= metadata;
+    if (preferred) secondary = metadata;
+    else preferred = metadata;
   }
   if (files.some((file, i) => versions[i] !== profileFileVersion(file))) conflict('案卷元数据在核对期间已变更');
-  return { preferred, portable: versions[0], legacy: versions[1] };
+  return { preferred, secondary, portable: versions[0], legacy: versions[1] };
 }
 
 function pathKey(dir: string): string {
@@ -170,7 +172,7 @@ export function verifyCaseDirectory(caseId: string, options: CaseDirectoryCheck 
     checkOwners(rows.filter(row => row.id !== caseId), parents, rootReal);
     const row = getCaseRow(caseId);
     if (!row || row.rootPath !== rootPath) conflict('案件目录在核对期间已变更');
-    const { preferred, portable, legacy } = readVerifiedMetadata(rootReal, portableId);
+    const { preferred, secondary, portable, legacy } = readVerifiedMetadata(rootReal, portableId);
     const profile = mergePortableProfile(row.profile, preferred);
     if (profile.excluded) conflict('该案件已排除');
     let targetToken = digest(directoryToken, normalizeSyncPathNFC(targetPath));
@@ -181,7 +183,7 @@ export function verifyCaseDirectory(caseId: string, options: CaseDirectoryCheck 
     }
     if (!matched) conflict('保存位置或上级目录已变更');
     if (directoryIdentity(rootPath) !== identity) conflict('案件目录在核对期间已变更');
-    return { rootPath, rootReal, profile, directoryToken, targetPath, targetToken, targetInsideCase,
+    return { rootPath, rootReal, profile, secondary, directoryToken, targetPath, targetToken, targetInsideCase,
       fileVersions: { portable, legacy, summary: profileFileVersion(path.join(rootReal, '_案件摘要.md')) } };
   } catch (error) {
     if ((error as { statusCode?: number }).statusCode === 409) throw error;
