@@ -352,6 +352,31 @@ class Redline(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '不能安全拆分'):
             dr.emit_versions(src, self.result(src, 'notice_delivery'), self.root)
 
+    def test_full_signing_rows_precede_no_new_clause_in_either_word(self):
+        body = '本合同为服务合同。双方按约履行。'
+        left, right = '甲方（盖章）', '乙方（盖章）'
+        date = '签署日期：____年__月__日'
+        tails = [[left + '　' + right + '　' + date], [left + '；' + right],
+                 [left + '、' + right + '。'], [left + '\n' + right + '\n' + date],
+                 [left, right, '2026年12月27日。'], [left + '　' + right + '　法定代表人：____'],
+                 [left + '　' + right + '　签署地点：合成市'], ['签署地点：合成市', left, date, right],
+                 [date + '；' + left + '；签署地点：合成市；' + right]]
+        for i, tail in enumerate(tails):
+            with self.subTest(tail=tail):
+                src = self.root / f'fields-{i}.docx'
+                doc = Document()
+                for line in [body] + tail:
+                    doc.add_paragraph(line)
+                doc.save(src)
+                result = self.result(src, 'notice_delivery')
+                notice = next(r['revised'] for r in result['risks'] if r['id'] == 'notice_delivery')
+                for info in dr.emit_versions(src, result, self.root).values():
+                    with zipfile.ZipFile(info['path']) as archive:
+                        xml = ElementTree.fromstring(archive.read('word/document.xml'))
+                    rows = [''.join(n.text if n.tag == qn('w:t') else '\n' if n.tag == qn('w:br') else ''
+                                    for n in p.iter()) for p in xml.iter(qn('w:p'))]
+                    self.assertEqual(rows, [body, notice] + tail)
+
     def test_complex_signature_can_be_preceded_but_not_split(self):
         for index, separator in enumerate(('\t', '\n')):
             seal = '甲方（盖章）：' + separator + '乙方（盖章）：'
