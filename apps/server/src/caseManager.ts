@@ -392,7 +392,11 @@ export function updateCaseProfile(
   const db = getDb();
   const own = !db.isTransaction;
   db.exec(own ? 'BEGIN IMMEDIATE' : 'SAVEPOINT conditional_profile');
-  const commit = () => db.exec(own ? 'COMMIT' : 'RELEASE conditional_profile');
+  let committed = false;
+  const commit = () => {
+    db.exec(own ? 'COMMIT' : 'RELEASE conditional_profile');
+    committed = true;
+  };
   try {
     const checked = verifyCaseDirectory(caseId, condition);
     const merged = checked.profile;
@@ -419,7 +423,7 @@ export function updateCaseProfile(
     }, commit);
     return updated;
   } catch (error) {
-    if (db.isTransaction) db.exec(own ? 'ROLLBACK' : 'ROLLBACK TO conditional_profile; RELEASE conditional_profile');
+    if (!committed && db.isTransaction) db.exec(own ? 'ROLLBACK' : 'ROLLBACK TO conditional_profile; RELEASE conditional_profile');
     throw error;
   }
 }

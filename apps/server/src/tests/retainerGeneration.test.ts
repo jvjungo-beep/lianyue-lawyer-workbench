@@ -589,10 +589,10 @@ test('M5-33 两版留痕复用已登记的实际摘要，登记后不再读取�
 });
 
 test('M5-27 N5 刷盘后、硬链接后或发布异常时换主，不沿旧路径发布和清理，不当同名重试', async (t) => {
-  const { openSync, fsyncSync, linkSync, unlinkSync } = fs;
+  const { openSync, fsyncSync, linkSync, renameSync, unlinkSync } = fs;
   const source = path.join(root, '合成换案源稿');
   fs.writeFileSync(source, '本批原稿');
-  for (const phase of ['fsync', 'link', 'linkError', 'unlinkError']) {
+  for (const phase of ['fsync', 'link', 'linkError', 'moveError', 'unlinkError']) {
     const a = newCase(), b = newCase();
     const selected = resolveRetainerTarget(a.profile.caseId, a.rootPath, a.rootPath);
     const moved = a.rootPath + '-原';
@@ -627,8 +627,17 @@ test('M5-27 N5 刷盘后、硬链接后或发布异常时换主，不沿旧路�
       linkSync(from, to);
       if (phase === 'link') swap();
     });
+    let claimed = '';
+    t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+      if (String(from) === temp) {
+        if (swapped) { wrong.push('move'); throw new Error('禁止在乙案移走原稿'); }
+        claimed = String(to);
+        if (phase === 'moveError') { swap(); throw new Error('合成移动失败'); }
+      }
+      renameSync(from, to);
+    });
     t.mock.method(fs, 'unlinkSync', (file: fs.PathLike) => {
-      if (String(file) === temp) {
+      if (String(file) === temp || String(file) === claimed) {
         if (swapped) { wrong.push('unlink'); throw new Error('禁止在乙案清理'); }
         if (phase === 'unlinkError') { swap(); throw new Error('合成清理失败'); }
       }
@@ -646,7 +655,8 @@ test('M5-27 N5 刷盘后、硬链接后或发布异常时换主，不沿旧路�
         return true;
       });
       assert.equal(fs.readFileSync(path.join(moved, path.basename(temp)), 'utf8'), '本批原稿');
-      assert.equal(fs.existsSync(path.join(moved, '本批.docx')), phase === 'link' || phase === 'unlinkError');
+      if (phase === 'moveError' || phase === 'unlinkError') assert.ok(claimed && claimed !== temp);
+      assert.equal(fs.existsSync(path.join(moved, '本批.docx')), phase === 'link' || phase === 'moveError' || phase === 'unlinkError');
       assert.equal(fs.readdirSync(a.rootPath).some((file) => /\.(tmp|docx)$/.test(file)), false);
       assert.deepEqual(listDocuments(a.profile.caseId), []);
       assert.deepEqual(listDocuments(b.profile.caseId), []);

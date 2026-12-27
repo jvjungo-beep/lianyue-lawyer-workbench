@@ -381,6 +381,40 @@ test('M5-38 交换回执前备份名被接手，不把接手稿恢复为正式�
   assert.equal(fs.readFileSync(backup + '.displaced', 'utf8'), before.files[0]);
 });
 
+test('M5-38 已提交清理前备份名被接手，明确提示保存结果，重试不影响接手件', async t => {
+  const a = fixture(), before = a.state();
+  const external = path.join(temp, '第三方原稿');
+  fs.writeFileSync(external, '接手稿', { flag: 'wx' });
+  const rename = fs.renameSync;
+  let backup = '';
+  t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+    const name = path.basename(String(from));
+    if (name.startsWith('._案件元数据.json.') && name.endsWith('.tmp')) {
+      backup = path.join(a.rootPath, name);
+      assert.equal(fs.readFileSync(backup, 'utf8'), before.files[0]);
+      rename(backup, backup + '.displaced');
+      fs.linkSync(external, backup);
+    }
+    rename(from, to);
+  });
+  const body = { expectedDirectory: a.expectedDirectory, expectedProfile: { court: a.profile.court }, court: '已存法院' };
+  const result = await a.patch(body);
+  assert.ok(backup);
+  assert.equal(result.statusCode, 409);
+  assert.match(result.json().error, /已保存.*清理.*核对.*隐藏备份/);
+  assert.equal(result.json().fields, undefined);
+  const saved = a.state();
+  assert.equal(saved.db!.court, body.court);
+  assert.equal(saved.manual.court?.value, body.court);
+  for (const file of saved.files.slice(0, 2)) assert.equal(JSON.parse(file).court, body.court);
+  assert.match(saved.files[2], /办案机关: 已存法院/);
+  assert.equal((await a.patch(body)).statusCode, 200);
+  assert.deepEqual(a.state(), saved);
+  assert.equal(fs.statSync(backup).ino, fs.statSync(external).ino);
+  assert.equal(fs.readFileSync(backup, 'utf8'), '接手稿');
+  assert.equal(fs.readFileSync(backup + '.displaced', 'utf8'), before.files[0]);
+});
+
 test('M5-38 手填登记异常时回滚原始行与三份文件，失败条件可重试', async () => {
   const a = fixture(), before = a.state();
   const body = { expectedDirectory: a.expectedDirectory, expectedProfile: { court: a.profile.court }, court: '甲院' };

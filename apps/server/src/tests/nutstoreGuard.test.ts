@@ -1,16 +1,20 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
   assertSafeLocalSqliteRoot,
   atomicPublishImmutableFile,
+  discardVerifiedSyncFile,
   isIgnoredSyncNoiseFile,
   isInsideNutstoreSyncRoot,
   isNutstoreConflictFileName,
   normalizeSyncPathNFC,
   parseMarkdownFrontmatter,
+  syncFileIdentity,
+  withVerifiedSyncDirectory,
   writeMarkdownFrontmatter
 } from '../nutstoreGuard.js';
 import { localPath } from '../modules/teamCollab/logFiles.js';
@@ -207,4 +211,50 @@ test('N5 稳定目录不可访问时拒绝带归属校验的写入，普通调�
   assert.deepEqual(fs.readdirSync(dir), []);
   atomicPublishImmutableFile(dest, '普通写入');
   assert.equal(fs.readFileSync(dest, 'utf8'), '普通写入');
+});
+
+test('N5 只撤回本批正式件，移动瞬间换主或补回时再次接手均不得删除或覆盖他件', t => {
+  const data = Buffer.from('本批原文');
+  const digest = createHash('sha256').update(data).digest('hex');
+  const rename = fs.renameSync;
+  for (const mode of ['normal', 'before', 'move', 'same-bytes', 'taken-again']) {
+    const dir = fs.mkdtempSync(path.join(tmpDir, '清理-'));
+    const file = path.join(dir, '原件.docx');
+    const original = file + '.batch';
+    fs.writeFileSync(file, data);
+    const version = syncFileIdentity(fs.lstatSync(file, { bigint: true }));
+    const replace = () => {
+      rename(file, original);
+      fs.writeFileSync(file, mode === 'same-bytes' ? data : Buffer.from('接手稿'), { flag: 'wx' });
+      return fs.statSync(file).ino;
+    };
+    let other = mode === 'before' ? replace() : 0;
+    let moved = 0;
+    const hook = t.mock.method(fs, 'renameSync', (source: fs.PathLike, target: fs.PathLike) => {
+      assert.equal(path.basename(String(source)), '原件.docx');
+      assert.equal(fs.statSync(path.dirname(String(source))).ino, fs.statSync(dir).ino);
+      moved++;
+      if (mode !== 'normal') other = replace();
+      rename(source, target);
+      if (mode === 'taken-again') fs.writeFileSync(file, '第三稿', { flag: 'wx' });
+    });
+    const remove = () => withVerifiedSyncDirectory(dir, () => {}, stable =>
+      discardVerifiedSyncFile(path.join(stable, '原件.docx'), version, digest));
+    if (mode === 'normal') {
+      remove();
+      assert.deepEqual(fs.readdirSync(dir), []);
+    } else {
+      assert.throws(remove, { statusCode: 409, code: 'IMMUTABLE_PUBLISH_UNCERTAIN', message: /核对.*隔离件/ });
+      assert.deepEqual(fs.readFileSync(original), data);
+      if (mode === 'taken-again') {
+        assert.equal(fs.readFileSync(file, 'utf8'), '第三稿');
+        const kept = fs.readdirSync(dir, { recursive: true, encoding: 'utf8' }).filter(entry => entry.endsWith('.tmp'));
+        assert.equal(kept.length, 1);
+        assert.equal(fs.statSync(path.join(dir, kept[0])).ino, other);
+        assert.equal(fs.readFileSync(path.join(dir, kept[0]), 'utf8'), '接手稿');
+      } else assert.equal(fs.statSync(file).ino, other);
+    }
+    assert.equal(moved, mode === 'before' ? 0 : 1);
+    hook.mock.restore();
+  }
 });

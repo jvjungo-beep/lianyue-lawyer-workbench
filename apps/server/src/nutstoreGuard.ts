@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { discoverNutstoreSyncRoots } from './nutstoreRoots.js';
@@ -225,6 +225,55 @@ export function withVerifiedSyncDirectory<T>(dir: string, recheck: () => void, r
   }
 }
 
+export function syncFileIdentity(stat: fs.BigIntStats) {
+  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}`;
+}
+
+/**
+ * 仅在 withVerifiedSyncDirectory 内对固定目录的直接子项使用。版本应在发布时取自本批文件，
+ * 不得临删除时从路径重新认领。expected 为原字节或十六进制 SHA-256。
+ * 共享名称可能在最后一次检查后换主，先移入独占空目录，再核实实际移入的实体与内容。
+ */
+export function discardVerifiedSyncFile(file: string, version: string, expected: Buffer | string): void {
+  const matches = (candidate: string) => {
+    const stat = fs.lstatSync(candidate, { bigint: true, throwIfNoEntry: false });
+    return stat?.isFile() && stat.ino && syncFileIdentity(stat) === version;
+  };
+  try {
+    if (!matches(file)) throw new Error('文件已变更');
+    const dir = fs.mkdtempSync(path.join(path.dirname(file), '.cleanup-'));
+    const created = fs.lstatSync(dir, { bigint: true });
+    const check = () => {
+      const stat = fs.lstatSync(dir, { bigint: true });
+      if (!stat.isDirectory() || stat.dev !== created.dev || stat.ino !== created.ino) throw new Error('隔离目录已变更');
+    };
+    try {
+      withVerifiedSyncDirectory(dir, check, stable => {
+        const claimed = path.join(stable, randomUUID() + '.tmp');
+        fs.renameSync(file, claimed);
+        try {
+          if (!matches(claimed)) throw new Error('移入的文件已换主');
+          const bytes = fs.readFileSync(claimed);
+          const same = Buffer.isBuffer(expected) ? bytes.equals(expected) : createHash('sha256').update(bytes).digest('hex') === expected;
+          if (!same || !matches(claimed)) throw new Error('移入的文件内容已变更');
+          fs.unlinkSync(claimed);
+        } catch (error) {
+          // 只能以排他链接补回原名。有人接手时不覆盖，保留隔离件供人工核对。
+          try { fs.linkSync(claimed, file); } catch { /* 同目录隐藏隔离件保留 */ }
+          throw error;
+        }
+      });
+    } finally {
+      check();
+      if (!fs.readdirSync(dir).length) fs.rmdirSync(dir);
+    }
+  } catch (cause) {
+    throw Object.assign(new Error('文件清理未完成，请核对原文件及同目录 .cleanup- 隐藏隔离件', { cause }), {
+      code: 'IMMUTABLE_PUBLISH_UNCERTAIN', statusCode: 409
+    });
+  }
+}
+
 /**
  * 坚果云安全的不可变文件排他发布（红线 N4/N5）：
  * 1) 写入同目录隐藏临时文件（.tmp，坚果云及扫描器忽略）；
@@ -260,6 +309,12 @@ function publishInDirectory(dir: string, resolved: string, data: Buffer | string
   const payload = typeof data === 'string' ? Buffer.from(data, 'utf-8') : data;
   let fd: number | undefined;
   let written: fs.BigIntStats | undefined;
+  let cleaning = false;
+  function discardTemp() {
+    if (!recheckDirectory) return fs.unlinkSync(tempPath);
+    cleaning = true;
+    discardVerifiedSyncFile(tempPath, syncFileIdentity(written!), payload);
+  }
   function checkTemp() {
     if (!recheckDirectory) return;
     recheckDirectory();
@@ -287,7 +342,7 @@ function publishInDirectory(dir: string, resolved: string, data: Buffer | string
     checkTemp();
     fs.linkSync(tempPath, resolved);
     checkTemp();
-    fs.unlinkSync(tempPath);
+    discardTemp();
     fsyncDirBestEffort(dir);
   } catch (error) {
     if (fd !== undefined) {
@@ -299,9 +354,9 @@ function publishInDirectory(dir: string, resolved: string, data: Buffer | string
         fs.closeSync(fd);
       }
     }
-    if (!recheckDirectory || written) {
+    if (!cleaning && (!recheckDirectory || written)) {
       checkTemp();
-      try { fs.unlinkSync(tempPath); }
+      try { discardTemp(); }
       catch {
         if (recheckDirectory) throw Object.assign(new Error('临时文件未能撤回，请人工核对'), { code: 'IMMUTABLE_PUBLISH_UNCERTAIN' });
       }

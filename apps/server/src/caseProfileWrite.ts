@@ -6,7 +6,7 @@ import type { CaseProfile } from '@litigation/shared';
 import { profileFileVersion, type verifyCaseDirectory } from './caseDirectoryGuard.js';
 import { legacyProfilePath, portableMetadataPath, portableProfileForWrite } from './casePortableMetadata.js';
 import { caseSummaryFields, formatCaseSummary } from './caseSummary.js';
-import { withVerifiedSyncDirectory } from './nutstoreGuard.js';
+import { discardVerifiedSyncFile, syncFileIdentity as identity, withVerifiedSyncDirectory } from './nutstoreGuard.js';
 import { resolvePythonCommand } from './pythonRuntime.js';
 import { windowsProtectedFiles } from './windowsProtectedFiles.js';
 
@@ -15,10 +15,6 @@ type Kind = keyof Checked['fileVersions'];
 
 function changed(reason = '保存时案件资料已变更，请重新核对'): never {
   throw Object.assign(new Error(reason), { statusCode: 409, code: 'CASE_PROFILE_CONFLICT' });
-}
-
-function identity(stat: fs.BigIntStats) {
-  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}`;
 }
 
 function owned(file: string, id: string) {
@@ -129,7 +125,9 @@ export function persistCheckedProfile(
           try { open = fs.fstatSync(fd, { bigint: true }); }
           finally { fs.closeSync(fd); }
           fresh = identity(synced && process.platform === 'win32' ? windowsProtectedFiles.closedTemp(tmp, open, output) : open);
-          cleanup.push(() => { if (owned(tmp, fresh)) fs.unlinkSync(tmp); });
+          // 目录复核或写入中断时只可能已写入前缀，不能按完整内容误判空临时件已换主。
+          const written = output.subarray(0, Number(open.size));
+          cleanup.push(() => { if (owned(tmp, fresh)) discardVerifiedSyncFile(tmp, fresh, written); });
         }
         validate();
         if (!owned(tmp, fresh)) changed();
@@ -168,24 +166,21 @@ export function persistCheckedProfile(
               }
               changed();
             }
-            if (restored.old !== tmp) cleanup.push(() => { if (owned(restored.old, fresh)) fs.unlinkSync(restored.old); });
+            if (restored.old !== tmp) cleanup.push(() => discardVerifiedSyncFile(restored.old, fresh, output));
             if (!trusted || restored.failure || !owned(file, source.fresh)) changed();
           });
           if (failure) throw failure;
           const intact = () => owned(old, previous) && fs.readFileSync(old).equals(before);
           if (previous !== displaced || !intact()) changed();
           backups.push(intact);
-          cleanup.push(() => { if (committed && intact() && owned(old, previous)) fs.unlinkSync(old); });
+          cleanup.push(() => { if (committed) discardVerifiedSyncFile(old, previous, before); });
         } else {
           try { fs.linkSync(tmp, file); }
           catch (error) {
             if ((error as NodeJS.ErrnoException).code === 'EEXIST') changed();
             throw error;
           }
-          undo.push(() => {
-            if (!owned(file, fresh)) changed();
-            fs.unlinkSync(file);
-          });
+          undo.push(() => discardVerifiedSyncFile(file, fresh, output));
         }
         versions[kind] = profileFileVersion(file);
         if (!owned(file, fresh)) changed();
@@ -221,9 +216,14 @@ export function persistCheckedProfile(
         if (incomplete) changed(warning);
         throw error;
       } finally {
+        let incomplete = false;
         for (const clean of cleanup) {
-          try { clean(); } catch { console.warn('[profile] 案件资料临时文件清理失败，请核对'); }
+          try { clean(); } catch {
+            incomplete = true;
+            console.warn('[profile] 案件资料临时文件清理失败，请核对同目录隐藏备份和隔离文件');
+          }
         }
+        if (committed && incomplete) changed('案件资料已保存，但清理未完成，请核对同目录隐藏备份和隔离文件后重新加载');
       }
     };
     if (versions.legacy) withVerifiedSyncDirectory(path.dirname(legacy), check, publish);
