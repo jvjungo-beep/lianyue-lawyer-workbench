@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { discoverNutstoreSyncRoots } from './nutstoreRoots.js';
+import { windowsProtectedFiles } from './windowsProtectedFiles.js';
 
 export interface NutstoreCheckOptions {
   /** 测试或调用方可显式注入已知坚果云同步根列表；缺省时自动读取本机坚果云同步根。 */
@@ -183,33 +184,43 @@ function fsyncDirBestEffort(dirPath: string): void {
 
 /**
  * 将一次同步操作固定在已核对的目录实体。回调只可拼接其直接子项，不能保存或异步复用路径。
- * macOS 以卷号和文件号寻址，Linux 以持有的目录描述符寻址。不可用时不回退到可能已换主的原路径。
+ * macOS 以卷号和文件号寻址，Linux 以持有的目录描述符寻址，Windows 固定卷及每一级父目录。
+ * 不可用时不回退到可能已换主的原路径。
  */
 export function withVerifiedSyncDirectory<T>(dir: string, recheck: () => void, run: (stableDir: string) => T): T {
   recheck();
   let fd: number | undefined;
+  let release: (() => void) | undefined;
   try {
     let stableDir: string;
     try {
-      fd = fs.openSync(dir, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
-      const held = fs.fstatSync(fd, { bigint: true });
+      let held: fs.BigIntStats;
+      if (process.platform === 'win32') {
+        held = fs.lstatSync(dir, { bigint: true });
+        ({ stableDir, close: release } = windowsProtectedFiles.pin(dir));
+      } else {
+        fd = fs.openSync(dir, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
+        held = fs.fstatSync(fd, { bigint: true });
+        if (process.platform === 'darwin') stableDir = '/.vol/' + held.dev + '/' + held.ino;
+        else if (process.platform === 'linux') stableDir = '/proc/self/fd/' + fd;
+        else throw new Error('平台不支持目录实体寻址');
+      }
       if (!held.isDirectory() || !held.ino) throw new Error('目录没有稳定文件号');
-      if (process.platform === 'darwin') stableDir = '/.vol/' + held.dev + '/' + held.ino;
-      else if (process.platform === 'linux') stableDir = '/proc/self/fd/' + fd;
-      else throw new Error('平台不支持目录实体寻址');
       for (const location of [stableDir, dir]) {
         const stat = fs.statSync(location, { bigint: true });
         if (!stat.isDirectory() || stat.dev !== held.dev || stat.ino !== held.ino) throw new Error('目录实体不一致');
       }
     } catch (cause) {
       recheck();
-      throw Object.assign(new Error('保存目录不可用或不支持稳定目录寻址，请核对并选择支持的本机目录', { cause }), {
+      const hint = process.platform === 'win32' ? '，请检查程序原生依赖并选择无重解析点的本机固定 NTFS 目录' : '，请核对并选择支持的本机目录';
+      throw Object.assign(new Error('保存目录不可用或不支持稳定目录寻址' + hint, { cause }), {
         code: 'IMMUTABLE_PUBLISH_UNCERTAIN', statusCode: 409
       });
     }
     recheck();
     return run(stableDir);
   } finally {
+    release?.();
     if (fd !== undefined) fs.closeSync(fd);
   }
 }
@@ -268,6 +279,11 @@ function publishInDirectory(dir: string, resolved: string, data: Buffer | string
     if (recheckDirectory) written = fs.fstatSync(fd, { bigint: true });
     fs.closeSync(fd);
     fd = undefined;
+    if (written && process.platform === 'win32') {
+      const open = written;
+      written = undefined; // 未能证明关闭后的归属时，不按临时名清理。
+      written = windowsProtectedFiles.closedTemp(tempPath, open, payload);
+    }
     checkTemp();
     fs.linkSync(tempPath, resolved);
     checkTemp();

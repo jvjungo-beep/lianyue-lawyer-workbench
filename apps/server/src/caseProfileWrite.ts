@@ -8,6 +8,7 @@ import { legacyProfilePath, portableMetadataPath, portableProfileForWrite } from
 import { caseSummaryFields, formatCaseSummary } from './caseSummary.js';
 import { withVerifiedSyncDirectory } from './nutstoreGuard.js';
 import { resolvePythonCommand } from './pythonRuntime.js';
+import { windowsProtectedFiles } from './windowsProtectedFiles.js';
 
 type Checked = ReturnType<typeof verifyCaseDirectory>;
 type Kind = keyof Checked['fileVersions'];
@@ -22,7 +23,7 @@ function identity(stat: fs.BigIntStats) {
 
 function owned(file: string, id: string) {
   const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
-  return stat?.isFile() && identity(stat) === id;
+  return !!stat?.isFile() && identity(stat) === id;
 }
 
 // Node 的 rename 无条件覆盖目标，最后一次 lstat 和改名之间仍可能有别的写入。
@@ -35,7 +36,7 @@ swap = lib.renameatx_np if sys.platform == 'darwin' else lib.renameat2
 if swap(3, os.fsencode(sys.argv[1]), 3, os.fsencode(sys.argv[2]), 2):
     raise OSError(ctypes.get_errno(), 'atomic exchange failed')
 `;
-function exchange(tmp: string, file: string) {
+function exchangePosix(tmp: string, file: string) {
   let python;
   try { python = resolvePythonCommand(); }
   catch (cause) {
@@ -57,6 +58,37 @@ function exchange(tmp: string, file: string) {
   }
 }
 
+// POSIX 原位交换，Windows 将实际被替换的文件保留在另一个隐藏名下。
+// 两者都可能在系统调用完成后才报错，交由同一撤回逻辑处理。
+function exchange(tmp: string, file: string, fresh: string, previous: string) {
+  const windows = process.platform === 'win32';
+  const old = windows ? path.join(path.dirname(file), `.profile-${randomUUID()}.tmp`) : tmp;
+  if (windows && fs.lstatSync(old, { throwIfNoEntry: false })) changed();
+  try {
+    if (windows) windowsProtectedFiles.replace(file, tmp, old);
+    else exchangePosix(tmp, file);
+    return { old };
+  } catch (cause) {
+    if (!windows) {
+      if (owned(tmp, fresh)) throw cause;
+      return { old, failure: cause };
+    }
+    const failure = Object.assign(new Error('无法替换案件资料，请核对本机 NTFS 目录和文件占用情况', { cause }), {
+      statusCode: 503, code: 'CASE_PROFILE_EXCHANGE_FAILED'
+    });
+    if (!fs.lstatSync(old, { throwIfNoEntry: false })) {
+      if (!owned(tmp, fresh)) changed('替换结果不明，请核对原案资料及隐藏备份');
+      throw failure;
+    }
+    if (owned(file, fresh)) return { old, failure };
+    // ReplaceFileW 可能仅移出了旧件。只用排他链接补回确定的旧版，保留备份供核对。
+    if (owned(old, previous) && !fs.lstatSync(file, { throwIfNoEntry: false })) {
+      try { fs.linkSync(old, file); } catch { /* 可能已有并发新稿，禁止覆盖 */ }
+    }
+    changed('替换案件资料未完成，请核对原案文件及同目录隐藏备份 ' + path.basename(old));
+  }
+}
+
 /** 同时保护旧档、可移植档和摘要。每次发布前后检查整批版本，提交失败按相反顺序补偿。 */
 export function persistCheckedProfile(
   initial: Checked, profile: CaseProfile, verify: () => Checked, save: () => void, commit: () => void
@@ -73,6 +105,7 @@ export function persistCheckedProfile(
     const publish = (legacyDir?: string) => {
       const undo: Array<() => void> = [];
       const cleanup: Array<() => void> = [];
+      const backups: Array<() => boolean> = [];
       let committed = false;
       function write(kind: Kind, file: string, render: (before: string) => string) {
         check();
@@ -87,38 +120,43 @@ export function persistCheckedProfile(
         const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${randomUUID()}.tmp`);
         const fd = fs.openSync(tmp, 'wx', 0o600);
         let fresh: string;
+        let synced = false;
         try {
           validate();
           fs.writeFileSync(fd, output);
           fs.fsyncSync(fd);
+          synced = true;
         } finally {
-          try { fresh = identity(fs.fstatSync(fd, { bigint: true })); }
+          let open: fs.BigIntStats;
+          try { open = fs.fstatSync(fd, { bigint: true }); }
           finally { fs.closeSync(fd); }
+          fresh = identity(synced && process.platform === 'win32' ? windowsProtectedFiles.closedTemp(tmp, open, output) : open);
           cleanup.push(() => { if (owned(tmp, fresh)) fs.unlinkSync(tmp); });
         }
         validate();
         if (!owned(tmp, fresh)) changed();
         if (previous) {
-          // 异常退出也可能发生在系统调用完成之后，按实际文件身份判断是否需要补偿。
-          let failure: unknown;
-          try { exchange(tmp, file); }
-          catch (error) {
-            if (owned(tmp, fresh)) throw error;
-            failure = error;
-          }
-          const displaced = identity(fs.lstatSync(tmp, { bigint: true }));
+          const { old, failure } = exchange(tmp, file, fresh, previous);
+          const stat = fs.lstatSync(old, { bigint: true, throwIfNoEntry: false });
+          if (!stat) changed('替换后找不到旧版，请核对原案资料及隐藏备份');
+          const displaced = identity(stat);
           undo.push(() => {
-            if (!owned(file, fresh) || identity(fs.lstatSync(tmp, { bigint: true })) !== displaced) changed();
-            exchange(tmp, file);
-            if (!owned(tmp, fresh)) {
+            if (!owned(file, fresh) || !owned(old, displaced)) changed();
+            const restored = exchange(old, file, displaced, fresh);
+            if (!owned(restored.old, fresh)) {
               // 撤回瞬间又有人接手，换回其版本，不以旧值覆盖。
-              if (owned(file, displaced)) exchange(tmp, file);
+              const incoming = fs.lstatSync(restored.old, { bigint: true });
+              if (incoming.isFile() && owned(file, displaced)) exchange(restored.old, file, identity(incoming), displaced);
               changed();
             }
+            if (restored.old !== tmp) cleanup.push(() => { if (owned(restored.old, fresh)) fs.unlinkSync(restored.old); });
+            if (restored.failure || !owned(file, displaced)) changed();
           });
           if (failure) throw failure;
-          if (previous !== displaced || !fs.readFileSync(tmp).equals(before)) changed();
-          cleanup.push(() => { if (committed && owned(tmp, previous)) fs.unlinkSync(tmp); });
+          const intact = () => owned(old, previous) && fs.readFileSync(old).equals(before);
+          if (previous !== displaced || !intact()) changed();
+          backups.push(intact);
+          cleanup.push(() => { if (committed && intact() && owned(old, previous)) fs.unlinkSync(old); });
         } else {
           try { fs.linkSync(tmp, file); }
           catch (error) {
@@ -140,6 +178,8 @@ export function persistCheckedProfile(
         write('summary', path.join(root, '_案件摘要.md'), previous => formatCaseSummary(previous, caseSummaryFields(profile)));
         save();
         check();
+        // 移出旧件之前已打开的写句柄仍可能在后续文件发布期间修改它。
+        if (!backups.every(intact => intact())) changed();
         commit();
         committed = true;
       } catch (error) {
@@ -147,7 +187,7 @@ export function persistCheckedProfile(
         for (const restore of undo.reverse()) {
           try { restore(); } catch { incomplete = true; }
         }
-        if (incomplete) changed('档案保存失败，无法确认全部撤回，请核对原案两份资料及摘要后再保存');
+        if (incomplete) changed('档案保存失败，无法确认全部撤回，请核对原案两份资料、摘要及隐藏备份后再保存');
         // 被换入临时名的并发修改已原样复位，按实际冲突字段反馈。
         verify();
         throw error;
