@@ -299,23 +299,33 @@ export function resolveRetainerRiskFee(request: Partial<RetainerGenerateRequest>
 function writtenRiskPercent(percent: number): string {
   const digits = '零一二三四五六七八九';
   const n = Math.trunc(percent);
-  const whole = n === 100 ? '一百' : n < 10 ? digits[n]
-    : (n < 20 ? '' : digits[Math.floor(n / 10)]) + '十' + (n % 10 ? digits[n % 10] : '');
+  // 百分数至多 100，等值基点数至多 10000。只从结构化值生成读法，不从自由文字推算金额。
+  function integer(value: number, leading = true): string {
+    if (value < 10) return digits[value];
+    const power = Math.floor(Math.log10(value));
+    const unit = 10 ** power;
+    const high = Math.floor(value / unit), rest = value % unit;
+    const prefix = leading && power === 1 && high === 1 ? '' : digits[high];
+    return prefix + ' 十百千万'[power] + (rest ? (rest < unit / 10 ? '零' : '') + integer(rest, false) : '');
+  }
+  const whole = integer(n);
   const fraction = String(percent).split('.')[1];
   return whole + (fraction ? '点' + [...fraction].map((d) => digits[Number(d)]).join('') : '');
 }
 
 const riskNumerals: Record<string, string> = {
   〇: '零', 两: '二', 兩: '二', 壹: '一', 贰: '二', 貳: '二', 叁: '三', 參: '三',
-  肆: '四', 伍: '五', 陆: '六', 陸: '六', 柒: '七', 捌: '八', 玖: '九', 拾: '十', 佰: '百', 點: '点'
+  肆: '四', 伍: '五', 陆: '六', 陸: '六', 柒: '七', 捌: '八', 玖: '九', 拾: '十', 佰: '百', 仟: '千', 萬: '万', 個: '个', 點: '点'
 };
 // 每个标记都必须被完整消费。保留括号边界，避免把相邻两次表述拼成同一个数字。
-const riskNumber = /(?:\d+(?:\.\d{1,2})?|[零一二三四五六七八九十百]+(?:点[零一二三四五六七八九]{1,2})?)/;
+const riskNumber = /(?:\d+(?:\.\d{1,2})?|[零一二三四五六七八九十百千万]+(?:点[零一二三四五六七八九]{1,2})?)/;
 const riskValue = '(?:' + riskNumber.source + '|\\(' + riskNumber.source + '\\))';
+// 后缀单位与百分号同属比例表达，逐个消费后再区分计量区间和费率区间。
+const rateUnit = /(?:%|个?百分点|个?基点|个点(?!位))/;
 const explicitPercent = new RegExp(
   '百分之:?(' + riskValue + ')(?![\\d零一二三四五六七八九十百千万萬亿億点]|[.,/~～至到—–-][\\d零一二三四五六七八九十百]|[eE][+-]?\\d)' +
   // “统一5%”的“一”属于前词。消费完整前词后仍须从头核完整数字，不能放宽相邻数字限制。
-  '|(?:[统統]一|(?<![+\\-负\\d./零一二三四五六七八九十百千万萬亿億点]|\\d,|\\d[eE]))(' + riskValue + ')%', 'g');
+  '|(?:[统統]一|(?<![+\\-负\\d./零一二三四五六七八九十百千万萬亿億点]|\\d,|\\d[eE]))(' + riskValue + ')(' + rateUnit.source + ')', 'g');
 
 // 显式比例经逐项核对后用 % 占位。区间可共用单位，但独立的期数、金额会在比例前另有数字。
 // 到账、到款是收款条件。比例后还有区间连接符时，即使上界缺失也不能取下界出件。
@@ -387,19 +397,20 @@ function pureRiskDescriptionMatches(description: string, percent: number): boole
     .normalize('NFKC');
   const normalized = Array.from(compact, (c) => riskNumerals[c] ?? c).join('');
   let matches = true;
-  const remaining = normalized.replace(explicitPercent, (_match: string, after: string, before: string) => {
+  const rates = normalized.replace(explicitPercent, (_match: string, after: string, before: string, unit?: string) => {
+    const expected = unit?.endsWith('基点') ? Math.round(percent * 100) : percent;
     const value = String(after || before).replace(/[()]/g, '');
     if (/^\d/.test(value)) {
-      matches &&= Number(value) === percent;
+      matches &&= Number(value) === expected;
     } else {
       let written = value.replace(/^一十/, '十');
       if (written.includes('点')) written = written.replace(/零+$/, '').replace(/点$/, '');
-      matches &&= (written === '百' ? '一百' : written) === writtenRiskPercent(percent);
+      matches &&= (written === '百' ? '一百' : written) === writtenRiskPercent(expected);
     }
-    return ' ';
+    return '%';
   });
-  return matches && !/[百千万萬]分之|[%‰‱]/.test(remaining) &&
-    !hasRiskRange(normalized.replace(explicitPercent, '%'));
+  const remaining = normalized.replace(explicitPercent, ' ');
+  return matches && !/[百千万]分之|[‰‱]/.test(remaining) && !rateUnit.test(remaining) && !hasRiskRange(rates);
 }
 
 /** 342 全风险的结构化值在此核对。旧描述的完整比例由预检和出件共同调用原生成器解析。 */
