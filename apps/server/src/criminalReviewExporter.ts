@@ -250,6 +250,53 @@ export function assertCriminalReviewSourceRefs(
   }
 }
 
+export class FrozenSourceChanged extends Error {}
+export class ReviewSourcesUnavailable extends Error {}
+
+export function readFrozenSource(rootPath: string, file: CriminalReviewRunFile): Buffer | undefined {
+  if (!file.sha256) throw new Error('冻结文件缺少 SHA');
+  const pdf = readReviewCaseFile(rootPath, file.path);
+  if (sha256(pdf.buffer) !== file.sha256) throw new FrozenSourceChanged('PDF SHA 与冻结快照不一致');
+  if (file.textSource === 'ocr_markdown') {
+    if (!file.ocrPath || !file.ocrSha256) throw new Error('OCR 文本快照不完整');
+    const output = readReviewCaseFile(rootPath, file.ocrPath);
+    if (sha256(output.buffer) !== file.ocrSha256) throw new FrozenSourceChanged('OCR MD 已变化');
+    return output.buffer;
+  }
+  return undefined;
+}
+
+export function recordFrozenSourceFailure(run: CriminalReviewRunRecord, file: CriminalReviewRunFile, error: unknown) {
+  file.state = 'failed';
+  file.reason = error instanceof Error ? error.message : String(error);
+  if (error instanceof FrozenSourceChanged) {
+    file.sourceInvalidated = true;
+    file.reason += '，旧检查点已失效，请重新预检并新建批次';
+    run.checkpoints = run.checkpoints.filter(checkpoint => checkpoint.path !== file.path);
+  }
+  // 仅断开本次成果。保留历史路径的摘要和磁盘文件，之后的稿件须另存。
+  run.artifacts = [];
+  run.artifactFiles = {};
+  for (const kind of Object.keys(CRIMINAL_REVIEW_ARTIFACT_FILE_NAMES)) delete run.generatedFilePaths[kind];
+}
+
+/** 汇总或备用稿只能使用核对过的文件。一次处理全部变更，暂不可读时保留检查点。 */
+export function verifyReviewSources(rootPath: string, run: CriminalReviewRunRecord): void {
+  const failures: string[] = [];
+  const used = new Set(run.checkpoints.map(item => item.path));
+  for (const file of run.files) {
+    if (!file.included || file.sourceInvalidated ||
+        (file.state !== 'completed' && file.state !== 'reading' && !used.has(file.path))) continue;
+    try {
+      readFrozenSource(rootPath, file);
+    } catch (error) {
+      recordFrozenSourceFailure(run, file, error);
+      failures.push(`${file.path}（${file.reason}）`);
+    }
+  }
+  if (failures.length) throw new ReviewSourcesUnavailable('冻结依据核对失败：' + failures.join('；'));
+}
+
 function completedFiles(run: CriminalReviewRunRecord) {
   return run.files.filter((file) => file.included && file.state === 'completed');
 }
@@ -349,10 +396,11 @@ export function exportCriminalReviewArtifacts(
   if (drafts.length !== kinds.length || byKind.size !== drafts.length || kinds.some(kind => !byKind.get(kind)?.sections.length)) {
     throw new Error('最终成果必须恰好包含四种非空 MD 类型，每种只能出现一次');
   }
+  const rendered = kinds.map(kind => ({ kind, markdown: renderArtifact(rootPath, run, byKind.get(kind)!) }));
+  // 正式和备用稿共用最后一道检查。在任何成品写盘前先核完四稿和全部来源。
+  verifyReviewSources(rootPath, run);
   const records: CriminalReviewArtifactRecord[] = [];
-  for (const kind of kinds) {
-    const draft = byKind.get(kind)!;
-    const markdown = renderArtifact(rootPath, run, draft);
+  for (const { kind, markdown } of rendered) {
     const written = writeProtectedMarkdown(rootPath, run, kind, CRIMINAL_REVIEW_ARTIFACT_FILE_NAMES[kind], markdown);
     run.artifactFiles[kind] = written.relPath;
     records.push({ kind, relPath: written.relPath, sha256: written.sha256, generatedAt: new Date().toISOString() });
