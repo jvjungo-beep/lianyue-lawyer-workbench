@@ -58,6 +58,47 @@ test('撤销只回指对应庭期，改期只采用明确给出的新日期和�
   assert.equal(hearing('开庭时间：2027年3月1日9时（传票已于上周发出）。')?.eventTime, '09:00');
 });
 
+test('同项撤销允许标点和折行，别项撤销及延期申请不影响原到庭安排', () => {
+  const scheduled = '本院定于2027年4月3日9时开庭审理';
+  for (const clause of ['因故，取消本次开庭', '本次开庭，因故取消', '本次开庭\n已取消', '本次开庭审理\n已取消', '取消\n本次开庭']) {
+    assert.equal(hearing(scheduled + '。' + clause + '。'), undefined);
+    const next = hearing(scheduled + '。' + clause + '。现改期至2027年4月8日10时开庭审理。');
+    assert.equal(next?.eventDate, '2027-04-08');
+    assert.equal(next?.eventTime, '10:00');
+    assert.doesNotMatch(next?.quote || '', /4月3日/);
+  }
+  for (const clause of ['取消本次庭前会议', '取消\n本次庭前会议', '因故，取消本次听证', '本次庭前会议，因故取消',
+    '取消提前提交材料的要求', '请勿提交延期申请', '本次开庭延期申请已收到']) {
+    for (const separator of ['。', '，']) {
+      const first = hearing(scheduled + separator + clause + '。');
+      assert.equal(first?.eventDate, '2027-04-03', clause);
+      assert.equal(first?.title, '开庭');
+    }
+  }
+  for (const change of ['现改期至', '本次开庭延期至']) {
+    assert.equal(hearing(scheduled + '。' + change + '2027年4月8日9时。')?.eventDate, '2027-04-08');
+    assert.equal(hearing(scheduled + '。' + change + '4月8日9时。'), undefined);
+  }
+  assert.equal(hearing('现改期至2027年4月8日9时。'), undefined);
+  const across = extractHearing([
+    { pageNumber: 1, text: scheduled + '。' },
+    { pageNumber: 2, text: '本次开庭已取消。现改期至2027年4月8日9时开庭审理。' }
+  ]);
+  assert.equal(across?.sourcePage, 2);
+  assert.equal(across?.eventDate, '2027-04-08');
+});
+
+test('接收申请、提交材料的日期不生成到庭候选，实际举行安排保留', () => {
+  for (const kind of ['听证', '庭前会议', '法庭调查', '开庭', '庭询']) {
+    for (const paperwork of ['提交' + kind + '证据材料', '收到' + kind + '申请', '接收申请' + kind + '的函件']) {
+      assert.equal(hearing('本院于2027年4月3日' + paperwork + '。'), undefined);
+    }
+    const scheduled = hearing('本院定于2027年4月3日9时举行' + kind + '，请提交听证材料。');
+    assert.equal(scheduled?.eventDate, '2027-04-03');
+    assert.equal(scheduled?.title, kind);
+  }
+});
+
 test('同页完整项和换行项均保留，表格按各自财产取明示到期日', () => {
   const a = '冻结银行存款，期限至2027年1月1日。';
   const b = '查封房屋，期限至\n2027年1月1日。';
