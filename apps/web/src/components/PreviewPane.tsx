@@ -147,6 +147,9 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     if (!doc || (!isDocx && !isText) || viewMode !== 'word') return;
     let cancelled = false;
     setLoadingWord(true);
+    setWordDraft('');
+    setLoadedWordDraft('');
+    setWordNotice('');
     setSourceSha('');
     setRenderError(null);
     const request = isText ? api.getTextContent(doc.id) : api.getWordContent(doc.id);
@@ -179,7 +182,6 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     const fetchController = new AbortController();
     setRenderError(null);
     setDocxRendering(true);
-    container.replaceChildren();
     let sourceBlob: Blob | null = null;
 
     void (async () => {
@@ -212,6 +214,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       } catch (error) {
         if (!cancelled) {
           const prefix = sourceBlob ? await readBlobPrefix(sourceBlob, 8).catch(() => new Uint8Array()) : new Uint8Array();
+          if (cancelled) return;
           console.warn('[docx-preview] render failed', {
             size: sourceBlob?.size || 0,
             prefixHex: bytesToHex(prefix),
@@ -229,7 +232,6 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     return () => {
       cancelled = true;
       fetchController.abort();
-      container.replaceChildren();
     };
   }, [doc?.id, doc?.updatedAt, doc?.sha256, isDocx, viewMode]);
 
@@ -304,7 +306,10 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
 
   const handleViewModeChange = (mode: 'native' | 'word' | 'office') => {
     if (mode === viewMode) return;
-    if (isEditorDirty && !window.confirm('当前文档还有未保存的编辑内容，确定切换视图吗？')) return;
+    if (isEditorDirty && !window.confirm('当前文档还有未保存的编辑内容，确定切换视图吗？')) {
+      setOpenAction(viewMode === 'office' ? 'office' : 'editor');
+      return;
+    }
     if (viewMode === 'office') setOfficeDirty(false);
     setViewMode(mode);
     setOpenAction(mode === 'office' ? 'office' : mode === 'word' ? 'editor' : 'preview');
@@ -559,6 +564,8 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
 
             {isDocx && (
               <div
+                // React 按文档和版本独占预览节点。旧 renderAsync 即使迟到也只会写入已卸载的节点。
+                key={JSON.stringify([doc.id, doc.sha256, doc.updatedAt])}
                 ref={docxContainerRef}
                 className={`word-preview-host min-h-[300px] ${flashActive ? 'cite-highlight-flash rounded-lg' : ''}`}
               />
