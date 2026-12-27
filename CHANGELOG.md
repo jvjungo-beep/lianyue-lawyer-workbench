@@ -6,6 +6,10 @@
 
 ---
 
+## v0.187（2026-12-27）— 最终复审整改（启动器 macOS P1-1 + P2-1/2/3/4）
+
+针对 Antigravity 对 v0.186 的最终复审：P1-1 修复 `启动工作台.command` 在 macOS BSD mktemp 下生成的跳转页无 .html 扩展名导致无法打开浏览器的阻断回归，改为 0700 临时目录 + 0600 `bootstrap.html`，open 仍只传页面路径且票据不进命令行参数/stdout；P2-3 后台清理由 2 秒放宽为 10 秒并保留 EXIT/INT/TERM 兜底；P2-1 `TeamTodoPanel` 快速切换当前操作人成功后广播 `TEAM_TODO_SETTINGS_CHANGED_EVENT`；P2-2 `TeamSchedulePage` 按 `reassigned/accepted/completed/comment` 精确映射失败提示并在改派弹窗内展示 `operationError`；P2-4 `TeamLogControls` 残留「团队待办/当前记录人」同步为「团队任务/当前操作人」，右侧待分配池的未分配团队任务卡新增显式「改派」按钮复用同一改派弹窗与 `reassigned` 事件。测试：`ST/workbenchLauncher.test.ts` 真实执行脚本片段校验 .html 路径/0700 目录/0600 文件与 bash -n；前端新增失败映射、弹窗错误、术语与未分配卡片改派断言。验证：`pnpm build` 通过（首页 `index-CpRcjBxR.js`），`pnpm test:all` 服务端 957、前端 350、协作 69、MCP 5、vendor 141、执行计算 1 全通过（1,523 项），module7 PASS；隔离 Chrome 冒烟 20/20；四开关保持默认关闭，真实桌面启动器人工目检/dsh/双机/主备/IdP/V2 .lhb 仍列未测/未实施。见[交接](docs/handover/HANDOVER_v0.187.md)。
+
 ## v0.186（2026-12-27）— 安全复审整改（P1-1/P2-1/2/3）与任务安排 UX 简化
 
 针对 Antigravity 对 v0.185 的 REQUEST_CHANGES 复审与协调者真实浏览器 UX 实测：安全侧 P1-1 `authorizeLog` 在解析真实 `portable_case_id` 与 `policy.channel_id` 后复检案件/通道级 `log_denies`，修复仅传 `logId` 的单条接口与增量 `/events` 绕过，`/events` 遇显式拒绝返回 410 `HISTORY_HIDDEN_BY_DENY`，补齐 GET/PATCH/DELETE/versions/confirmations/回查/`watermarkPinned` 与增量隔离 PostgreSQL 回归；P2-1 `client_report` 快照续页返回前校验本页对象最新策略仍 `client_visible=true` 且未删除，撤回立即 410 `SNAPSHOT_EXPIRED` 且零旧切片；P2-2 `lockAndClearCursorV2` 改为 upsert，从未同步分区首轮 401/自吊销立即 `locked=true`；P2-3 `启动工作台.command` 不再把启动票据放入 open 参数，改为等待 `/api/health` 后打开 0600 临时跳转页并在打开后删除，服务端 stdout 提示不得写入共享/低权限日志。UX 侧完成：排期卡显示待接手/已接手/待核对徽标与直接「确认接手」、非负责人「代为办结」轻确认、团队任务面板顶部快速切换当前操作人并保存刷新、设置页日志备份/微信署名折叠为高级设置、卡片显式「改派」弹窗并保留拖拽、统一任务/负责人/派活人/当前操作人/团队任务术语与创建表单、关键节点改为「开庭与保全关键节点」并提示团队任务见下方、来源「工作台」改「派活」、新增隔离 Chrome 冒烟 `scripts/smoke-task-assignment-v0186.mjs` 20/20 通过。验证：`pnpm build` 通过（首页 `index-jlvMxLE2.js`），`pnpm test:all` 服务端 956、前端 347、协作 69、MCP 5、vendor 141、执行计算 1 全通过（1,519 项），module7 PASS；四开关仍默认关闭，真实桌面启动器/dsh/双设备/主备/IdP/V2 `.lhb` 备份仍列未测/未实施。见[交接](docs/handover/HANDOVER_v0.186.md)。

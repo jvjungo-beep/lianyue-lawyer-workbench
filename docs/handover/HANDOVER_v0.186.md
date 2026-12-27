@@ -1,5 +1,7 @@
 # v0.186　按 Antigravity 复审整改 v0.185（P1-1 + P2-1/2/3）与任务安排功能 UX 简化
 
+> **v0.187 最终复审整改更正**：Antigravity 最终复审指出 v0.186 启动器使用 `mktemp -t ...html` 在 macOS 上生成非 `.html` 扩展名导致无法打开浏览器（P1-1），另有快速切换操作人未广播设置事件（P2-1）、失败提示误报与改派弹窗错误不可见（P2-2）、2 秒清理竞态（P2-3）、TeamLogControls 术语与未分配卡片缺显式改派（P2-4）。以上均已在 [HANDOVER_v0.187.md](HANDOVER_v0.187.md) 修复；本文件保留为 v0.186 当时状态记录。
+
 2026-12-27 · 基线 v0.185（`cd9aed6`） · 安全审计：`/Users/jujun/orca/projects/Home/.agent-loop/harness-log-system/13-antigravity-audit-v0.185.md`（VERDICT: REQUEST_CHANGES） · UX 实测：`/Users/jujun/orca/projects/Home/.agent-loop/ux-tests/task-assignment-ux-findings.md`
 
 ## 背景与思路

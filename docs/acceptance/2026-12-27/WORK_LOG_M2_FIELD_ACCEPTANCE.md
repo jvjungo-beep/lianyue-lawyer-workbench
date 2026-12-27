@@ -90,6 +90,14 @@ Antigravity v0.184 REQUEST_CHANGES 复审整改后新增：
 - 全量结果：`pnpm build` 通过（首页资源 `assets/index-jlvMxLE2.js`）；`pnpm test:all` 合计 **1,519 项**（服务端 956、前端 347、协作 69、MCP 5、vendor 141、执行计算 1），module7 PASS。
 - 仍未测/缺环境：真实桌面双击启动器人工目检、真实双设备/100 笔延迟、真实桌面全页面与 Word/JPG 目检、真实 dsh 回环现场渗透、真实异机 PostgreSQL 主备与故障切换、真实受信 IdP；V2 `.lhb` 新格式打包与到期处置、中央 KMS/钥匙串仍未实施，均不得宣称通过。
 
-## 七、证据记录空白表
+## 七、v0.187 最终复审整改补充证据
+
+- 启动器 P1-1/P2-3：`bash -n 启动工作台.command` 通过；`ST/workbenchLauncher.test.ts` **3 / 3 通过**（含真实执行脚本片段：0700 临时目录、0600 `bootstrap.html`、路径以 .html 结尾、HTML 本地跳转地址与 `bash -n`）。
+- 前端 P2-1/2/4：`W` **350 / 350 通过**（新增快速切换操作人事件广播、失败动作精确映射、改派弹窗内 `operationError`、TeamLogControls 术语统一与未分配任务卡显式改派断言）。
+- 隔离 Chrome 冒烟：`scripts/smoke-task-assignment-v0186.mjs` **20 / 20 检查通过**（截图同 `/Users/jujun/orca/projects/Home/.agent-loop/ux-tests/shots/v0186-*.png`，本轮重新运行覆盖）。
+- 全量结果：`pnpm build` 通过（首页资源 `assets/index-CpRcjBxR.js`）；`pnpm test:all` 合计 **1,523 项**（服务端 957、前端 350、协作 69、MCP 5、vendor 141、执行计算 1），module7 PASS。
+- 仍未测/缺环境：真实桌面人工双击启动器目检、真实双设备/100 笔延迟、真实桌面全页面与 Word/JPG 目检、真实 dsh 回环现场渗透、真实异机 PostgreSQL 主备与故障切换、真实受信 IdP；V2 `.lhb` 新格式打包与到期处置、中央 KMS/钥匙串仍未实施，均不得宣称通过。
+
+## 八、证据记录空白表
 
 见同目录 `WORK_LOG_M2_FIELD_ACCEPTANCE_BLANK.csv`。真实双机/桌面/灾备/人员验收由验收人现场填写环境、版本、操作者、次数、失败、修复与复测证据。
