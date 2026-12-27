@@ -58,7 +58,7 @@ export const retainerApi = {
     }),
   getRetainerTemplateRegistry: () => req<RetainerTemplateRegistryReport>('/api/retainer-templates'),
   getRetainer342TemplateCatalog: () => req<Retainer342TemplateCatalog>('/api/retainer-templates/342'),
-  validateRetainerRequest: (caseId: string, payload: Partial<RetainerGenerateRequest> & RetainerChecks & { includeIntakeProfile?: boolean }) =>
+  validateRetainerRequest: (caseId: string, payload: Partial<RetainerGenerateRequest> & RetainerChecks & { includeIntakeProfile?: boolean; proposedPatch?: Partial<IntakeProfile> }) =>
     req<RetainerFieldValidationResult & { intakeProfile?: IntakeProfile; target?: RetainerTargetSnapshot }>(`/api/cases/${encodeURIComponent(caseId)}/retainer/validate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

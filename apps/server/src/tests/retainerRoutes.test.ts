@@ -69,6 +69,38 @@ test('向导预检按需回读案件出件字段，不采信表单覆盖值，�
   ctx.untouched();
 });
 
+test('M5-38 两版预检及生成核对旧档独改，返回冲突字段，同值待保存和独立备注可重试', async () => {
+  const { legacyProfilePath } = await import('../casePortableMetadata.js');
+  for (const contentVersion of ['342', 'legacy']) {
+    const ctx = fixture();
+    const input = { ...letter, contentVersion, includeIntakeProfile: true };
+    const before = (await ctx.validate(input)).json();
+    const file = legacyProfilePath(ctx.rootPath);
+    const current = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const pending = { ...current, court: '旧档独改法院', notes: '另窗备注' };
+    fs.writeFileSync(file, JSON.stringify(pending));
+    const checked = { ...input, ...before.target, expectedProfile: before.intakeProfile };
+    for (const result of [await ctx.validate(input), await ctx.validate(checked), await ctx.generate(checked), await ctx.generate(input)]) {
+      assert.equal(result.statusCode, 409, result.body);
+      assert.equal(result.json().code, 'CASE_PROFILE_CONFLICT');
+      assert.deepEqual(result.json().fields, ['court']);
+      assert.match(result.json().message, /旧档案/);
+    }
+    const retry = { ...input, court: pending.court, proposedPatch: { court: pending.court } };
+    assert.equal((await ctx.validate(retry)).json().ok, true);
+    assert.equal((await ctx.generate(retry)).statusCode, 409);
+    ctx.untouched();
+    assert.equal(fs.readFileSync(file, 'utf8'), JSON.stringify(pending));
+    const note = JSON.stringify({ ...current, notes: pending.notes });
+    fs.writeFileSync(file, note);
+    assert.equal((await ctx.validate(checked)).json().ok, true);
+    const result = await ctx.generate(checked);
+    assert.equal(result.statusCode, 200, result.body);
+    assert.equal(fs.readFileSync(file, 'utf8'), note);
+    assert.equal(ctx.records().length, 1);
+  }
+});
+
 test('默认主办仅接受布尔值，错误创建和更新都保留原名册，合法切换仍唯一', async () => {
   const before = listLawyers();
   for (const isDefault of ['false', 1, null]) {

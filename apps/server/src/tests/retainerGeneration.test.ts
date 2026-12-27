@@ -568,6 +568,40 @@ test('M5-38 无 PATCH、异步生成中及逐件登记时仍核对本次依赖�
   }
 });
 
+test('M5-38 异步出件或分批登记时旧档独改，保留已确认的保存和外部字节', async () => {
+  const { updateCaseProfile } = await import('../caseManager.js');
+  const { legacyProfilePath, portableMetadataPath } = await import('../casePortableMetadata.js');
+  for (const generate of [generateRetainerDocuments, generateRetainer342Documents]) {
+    const { rootPath, profile: { caseId } } = newCase();
+    const court = '已确认法院';
+    updateCaseProfile(caseId, { court });
+    const meta = portableMetadataPath(rootPath), old = legacyProfilePath(rootPath);
+    const saved = fs.readFileSync(meta, 'utf8'), initial = fs.readFileSync(old, 'utf8');
+    const changed = JSON.stringify({ ...JSON.parse(initial), court: '另一窗口改法院', notes: '保留旧档备注' });
+    const conflict = { code: 'CASE_PROFILE_CONFLICT', fields: ['court'], statusCode: 409 };
+    const request = { ...civilRequest(caseId), court, expectedProfile: { court } };
+    const job = generate(request);
+    fs.writeFileSync(old, changed);
+    await assert.rejects(job, conflict);
+    assert.equal(fs.readFileSync(old, 'utf8'), changed);
+    fs.writeFileSync(old, initial);
+    const target = resolveRetainerTarget(caseId, rootPath, rootPath);
+    const check = target.checkTarget;
+    target.checkTarget = () => {
+      if (listDocuments(caseId).length === 1) fs.writeFileSync(old, changed);
+      check();
+    };
+    const source = path.join(root, '旧档-' + caseId);
+    fs.writeFileSync(source, '合成');
+    assert.throws(() => registerGeneratedDocs(target, { success: true, files: { '甲.docx': source, '乙.docx': source } }), conflict);
+    assert.equal(fs.readFileSync(meta, 'utf8'), saved);
+    assert.equal(fs.readFileSync(old, 'utf8'), changed);
+    assert.deepEqual(listDocuments(caseId), []);
+    assert.deepEqual(listTemplateGenerationRecords(caseId, rootPath), []);
+    assert.equal(fs.readdirSync(rootPath, { recursive: true }).some(name => String(name).endsWith('.docx')), false);
+  }
+});
+
 test('M5-33 两版留痕复用已登记的实际摘要，登记后不再读取成品', async (t) => {
   const { createHash } = await import('node:crypto');
   const read = fs.readFileSync.bind(fs);

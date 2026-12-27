@@ -8,7 +8,7 @@ import type { RetainerChecks, CaseDocument, RetainerFieldIssue, RetainerGenerate
 import { INBOX_FOLDER_PATH, parseMoneyToCents, resolveFilingFee } from '@litigation/shared';
 import { isDeepStrictEqual } from 'node:util';
 import { deleteDocumentRow, getDb, upsertDocument, withDocumentTransaction } from './db.js';
-import { assertCaseProfileExpected, caseEvents } from './caseManager.js';
+import { assertCheckedProfileExpected, caseEvents } from './caseManager.js';
 import { verifyCaseDirectory } from './caseDirectoryGuard.js';
 import { retainerProfileSnapshot, type RetainerTargetSnapshot } from '@litigation/shared';
 import { listLawyers, resolveLawyersByIds } from './lawyerService.js';
@@ -309,7 +309,7 @@ export function checkRetainerTarget(caseId: string, targetDirInput = '', checks:
     throw new RetainerInputError('保存位置不存在或不可访问，请重新选择');
   }
   if (!targetDirInput && !checked.targetInsideCase) throw new RetainerInputError('默认保存目录必须在本案内');
-  if (checks.expectedProfile !== undefined) assertCaseProfileExpected(checked.profile, checks.expectedProfile);
+  if (checks.expectedProfile !== undefined) assertCheckedProfileExpected(checked, checks.expectedProfile);
   const target: RetainerTargetSnapshot = {
     targetDir, expectedDirectory: checked.directoryToken, expectedTarget: checked.targetToken
   };
@@ -320,11 +320,12 @@ export function resolveRetainerTarget(caseId: string, caseRootPath: string, targ
   const { target, checked } = checkRetainerTarget(caseId, targetDirInput, checks);
   if (checked.rootPath !== caseRootPath) throw new RetainerInputError('案件目录已变更，请重新选择');
   const expected = retainerProfileSnapshot(checked.profile);
+  assertCheckedProfileExpected(checked, expected);
   // 只在通过核验后建立案内默认目录。每次新建后将快照推进到刚确认的祖先。
   if (!targetDirInput) {
     for (const dir of [path.dirname(target.targetDir), target.targetDir]) {
       if (fs.existsSync(dir)) continue;
-      const check = () => assertCaseProfileExpected(verifyCaseDirectory(caseId, target).profile, expected);
+      const check = () => assertCheckedProfileExpected(verifyCaseDirectory(caseId, target), expected);
       withVerifiedSyncDirectory(path.dirname(dir), check, (parent) => fs.mkdirSync(path.join(parent, path.basename(dir))));
       target.expectedTarget = verifyCaseDirectory(caseId, target).targetToken;
     }
@@ -351,7 +352,7 @@ export function resolveRetainerTarget(caseId: string, caseRootPath: string, targ
     return current;
   }
   function checkTarget() {
-    assertCaseProfileExpected(checkDirectory().profile, expected);
+    assertCheckedProfileExpected(checkDirectory(), expected);
   }
   checkTarget();
   return { caseId, targetDirAbs, targetInsideCase, targetRelDir, checkDirectory, checkTarget };
@@ -538,7 +539,7 @@ export function registerGeneratedDocs(target: RetainerTarget, result: GenerateJs
 
 export async function generateRetainerDocuments(request: RetainerGenerationRequest): Promise<RetainerGenerateResult> {
   const row = verifyCaseDirectory(request.caseId, { expectedDirectory: request.expectedDirectory });
-  if (request.expectedProfile !== undefined) assertCaseProfileExpected(row.profile, request.expectedProfile);
+  assertCheckedProfileExpected(row, request.expectedProfile === undefined ? retainerProfileSnapshot(row.profile) : request.expectedProfile);
   if (!fs.existsSync(GENERATE_SCRIPT)) throw new Error('委托手续生成器缺失（vendor/litigation-retainer-generator）');
   if (request.contentVersion === '342') throw new RetainerInputError('旧模板路径不支持内容版本 342，请使用 342 生成入口');
   if (request.feeType === 'pure-risk') throw new RetainerInputError('全风险收费仅适用于 contentVersion=342；旧模板路径不支持');
