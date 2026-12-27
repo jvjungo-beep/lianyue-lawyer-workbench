@@ -167,7 +167,7 @@ export const ProfileCandidateReview: React.FC<{
                         <Quote className="mt-1 h-3 w-3 shrink-0 text-slate-300" />
                         <span className="break-all">{entry.quote ? entryQuote(entry) : '（抽取层未给出原文引用）'}</span>
                       </blockquote>
-                      {!entry.quoteVerified && <p className="mt-1 text-[11px] text-amber-700">引文未逐字命中原文，请人工核对</p>}
+                      {!entry.sourceChanged && !entry.quoteVerified && <p className="mt-1 text-[11px] text-amber-700">引文未逐字命中原文，请人工核对</p>}
                       <p data-testid="candidate-locator" className="mt-1 break-all text-[11px] text-slate-400">出处：{entry.locator}</p>
                       {entry.reason && <p className="mt-1 break-all text-[11px] text-slate-500">待确认原因：{entry.reason}</p>}
 
@@ -183,7 +183,7 @@ export const ProfileCandidateReview: React.FC<{
                             <button
                               type="button"
                               data-testid="candidate-overwrite-confirm"
-                              disabled={busy}
+                              disabled={busy || entry.sourceChanged}
                               onClick={() => onConfirmOverwrite(entry.id)}
                               className={OVERWRITE_BUTTON}
                             >
@@ -205,7 +205,7 @@ export const ProfileCandidateReview: React.FC<{
                           <button
                             type="button"
                             data-testid={`candidate-accept-${entry.id}`}
-                            disabled={busy}
+                            disabled={busy || entry.sourceChanged}
                             onClick={() => onAccept(entry.id)}
                             className={ACCEPT_BUTTON}
                           >

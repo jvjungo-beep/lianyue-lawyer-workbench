@@ -455,3 +455,14 @@ test('无候选/无冲突时确认区不渲染；独立组件保留恢复入口�
   assert.match(review, /RejectedCandidatesToggle/, '已忽略候选必须有恢复入口');
   // 组件暂不接入案件工作区；接入待 B1 候选表/API 就绪后另行对齐。
 });
+
+test('M6-46 失效来源可以核对或忽略，不与仍有效的待确认项构成冲突', () => {
+  const stale = candidateFixture({ id: 'old', sourceChanged: true, quoteVerified: false, reason: '原件已变更' });
+  const current = candidateFixture({ id: 'new', value: '（2026）沪01民初1号' });
+  const groups = groupCandidatesForReview([stale, current], [conflictFixture([stale, current])]);
+  assert.equal(groups[0].conflictId, undefined);
+  const html = renderReview(groups);
+  assert.match(html, /原件已变更/);
+  assert.match(html, /candidate-accept-old"[^>]*\sdisabled=/);
+  assert.doesNotMatch(html, /candidate-accept-new"[^>]*\sdisabled=|candidate-reject-old"[^>]*\sdisabled=|side-by-side/);
+});

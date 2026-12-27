@@ -33,6 +33,7 @@ export interface CandidateReviewEntry {
   /** 逐字引用原文；空串表示抽取层没给引用。 */
   quote: string;
   quoteVerified: boolean;
+  sourceChanged?: boolean;
   /** 引文所在物理页码（0 表示未定位）。 */
   page: number;
   /** 来源材料（案卷内相对路径或文件名）。 */
@@ -87,6 +88,7 @@ function toReviewEntry(
     fieldLabel: PROFILE_FIELD_LABELS[candidate.field] ?? candidate.field,
     value: candidate.value,
     quote: candidate.quote || '',
+    sourceChanged: candidate.sourceChanged,
     quoteVerified: candidate.quoteVerified !== false && Boolean((candidate.quote || '').trim()),
     page: Number.isFinite(candidate.page) ? candidate.page : 0,
     source: candidate.source || '',
@@ -121,11 +123,11 @@ export function pendingCandidateSnapshot(
   return {
     candidates: pending,
     conflicts: conflicts.filter(conflict =>
-      conflict.candidates.length === pending.filter(item => item.field === conflict.field).length &&
+      conflict.candidates.length === pending.filter(item => !item.sourceChanged && item.field === conflict.field).length &&
       new Set(conflict.candidates.map(item => item.id)).size === conflict.candidates.length &&
       conflict.candidates.every(previous => {
         const current = byId.get(previous.id);
-        return current?.field === conflict.field && current.value === previous.value && current.source === previous.source;
+        return !current?.sourceChanged && current?.field === conflict.field && current.value === previous.value && current.source === previous.source;
       }))
   };
 }
@@ -161,7 +163,7 @@ export function groupCandidatesForReview(
   const current = pendingCandidateSnapshot(candidates, conflicts);
   const scalarFields: readonly ProfileExtractionField[] = ['caseNumber', 'court', 'causeOfAction'];
   for (const field of scalarFields) {
-    const pending = current.candidates.filter(candidate => candidate.field === field);
+    const pending = current.candidates.filter(candidate => !candidate.sourceChanged && candidate.field === field);
     // 与服务端 detectConflicts 一致，多个来源可以指向同一取值。
     const values = new Set(pending.map(candidate => candidate.value.normalize('NFKC').replace(/\s+/g, '').toLowerCase()).filter(Boolean));
     if (values.size < 2) continue;
@@ -178,8 +180,9 @@ export function groupCandidatesForReview(
   const groups = new Map<ProfileExtractionField, CandidateReviewGroup>();
   for (const candidate of current.candidates) {
     const conflict = conflictByField.get(candidate.field);
-    const entry = toReviewEntry(candidate, conflict, Boolean(conflict));
-    if (!conflict && scalarFields.includes(candidate.field)) {
+    const active = candidate.sourceChanged ? undefined : conflict;
+    const entry = toReviewEntry(candidate, active, Boolean(active));
+    if (!active && scalarFields.includes(candidate.field)) {
       entry.reason = entry.reason?.split('；').filter(item => item !== '不同材料/来源取值不一致，需人工确认').join('；') || undefined;
     }
     let group = groups.get(entry.field);

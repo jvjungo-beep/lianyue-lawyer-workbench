@@ -432,6 +432,7 @@ export function toProfileCandidateView(candidate: StoredProfileCandidate, cache:
     confidence: candidate.confidence,
     quote: candidate.quote,
     quoteVerified,
+    ...(issue ? { sourceChanged: true } : {}),
     page: candidate.pageNumber,
     source: candidate.source,
     reason: issue ? [issue, candidate.note].filter(Boolean).join('；') : candidate.note,

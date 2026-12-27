@@ -272,10 +272,11 @@ export const CaseInfoPanel: React.FC<{
       if (sameDecision()) {
         onProfileUpdatedRef.current(result.profile);
         setOverwritePrompt(null);
+        setConflicts([]);
       }
       const changed = result.updatedFields.map((field) => FIELD_LABELS[field] || field).join('、');
       setExtractionMessage(`${result.message}${changed ? `：${changed}` : ''}（读取 ${result.sourceDocumentCount} 份，本地补读 ${result.diskReadCount} 份）`);
-      // 抽取只返回本轮增量，不能替代仍待律师决定的其他来源。
+      // 冲突说明对应抽取时的有效来源。重读当前全集，同时展示已失效、只能忽略的记录。
       await loadPendingCandidates(requestCaseId, result.conflicts);
     } catch (err) {
       if (isActive()) setExtractionMessage(`自动提取失败：${err instanceof Error ? err.message : String(err)}`);
