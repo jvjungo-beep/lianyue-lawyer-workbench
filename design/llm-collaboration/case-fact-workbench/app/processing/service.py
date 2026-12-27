@@ -134,7 +134,8 @@ def _citation_page_number(token):
 
 def _without_citation_name(position, name):
     # 文件名前可有中文说明，文件名后可紧接页号。两侧分别识别原有页码格式。
-    return "\n".join(part.lstrip(' \t\r\n　:：,，、;；|｜”"》」') for part in position.split(name))
+    # 开头的文件名不留分隔换行，否则再去掉另件名时会吞掉它，页码与后文的偏移错开。
+    return "\n".join(part.lstrip(' \t\r\n　:：,，、;；|｜”"》」') for part in position.split(name)).lstrip("\n")
 
 
 # 仅对去掉材料名的检测副本做等长替换，避免影响原引文及后续说明的偏移。

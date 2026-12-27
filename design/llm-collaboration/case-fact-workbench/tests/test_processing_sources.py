@@ -297,6 +297,19 @@ class ProcessingSources(unittest.TestCase):
                 self.service.review_revision(tables["revision_id"], "合成复核", True)
                 self.assertEqual(self.service.get_export(CASE)["markdown"], markdown)
 
+    def test_quoted_mention_after_unlabelled_name_keeps_its_position_in_either_name_order(self):
+        self.provider.add("送达回证", ["2025年7月6日，乙签收。"])
+        for index, name in enumerate(("收款凭证附件.txt", "收款凭证.txt", "凭证.txt")):
+            with self.subTest(name=name):
+                self.provider.add("A", ["2025年4月3日，甲收款十元。附件提及送达回证.txt。"], "v%d" % index)
+                self.provider._materials["A"]["name"] = name
+                locator = name + " 第1 页（附件提及送达回证.txt）"
+                self.assertEqual(self.sync_with_locator(locator)["job"]["state"], "completed")
+                tables, markdown = self.tables_and_markdown()
+                self.assertIn(locator, markdown)
+                self.service.review_revision(tables["revision_id"], "合成复核", True)
+                self.assertEqual(self.service.get_export(CASE)["markdown"], markdown)
+
     def test_repeated_quote_needs_a_page_and_explicit_page_disambiguates(self):
         self.provider.add("A", ["重复摘录", "重复摘录"])
         failed = self.sync_with_locator("A.txt 签收段")
