@@ -62,6 +62,16 @@ pnpm --filter @litigation/collab-server flag <workspaceId> personalSync=off
 | V2 备份新格式 `.lhb` 实际打包/验包与保留期限自动处置 | **未实施（本切片仅完成备份清单预览/权限门禁/洁净清单）** | 需下一轮在既有 `.lhb` 基础上升级格式版本并实现到期处置；当前旧备份入口对 V2 案件已封闭，避免绕过策略。 |
 | 中央信封加密/KMS、中央明文静态加密、系统钥匙串存储本地凭据 | **未实施（本轮本机侧用 AES-256-GCM + 0600 私有文件，中央沿用现有 PostgreSQL 明文模型）** | 需按设计 §9.2 接入 KMS/钥匙串；注意本轮假设律所批准受控服务端可解密。 |
 
+## 四、v0.184 审计整改补充证据（真实中央+本机集成）
+
+Antigravity v0.183 REQUEST_CHANGES 整改后新增：
+
+- 真实中央 collab-server（隔离嵌入式 PostgreSQL）+ 本机 server 联合集成：`ST/logRealCentralV2.test.ts` **9 / 9 通过**（P0-1 分页并发编辑 verify、P0-2 删除后 410 重建、P0-3 本机代理丢机吊销、P0-4 工作台会话/预览凭证、P1-1 隐藏尾事件、P1-4 恢复权限、P1-5/P1-6 操作回查与已删分页、P1-7 同步探针、P1-8 字段归一化）。
+- 旧入口与陷阱守卫：`ST/logGuardsV2.test.ts` **4 / 4 通过**（P1-2/P1-3 仅 `log_case_links_v2` 映射的旧写/恢复/删除确认/导出执行/备份启动/Agent 批量删除拒绝、P1-5 错 epoch 不重发、P1-8 冲突 current 加密保存、P2-3 坚果云目的地拒绝）。
+- 中央补充回归：`CT/logSyncV2.test.ts` 新增 1000 行跨边界事务补齐；`CT/logPolicyV2.test.ts` 新增 frozen/archived 仅禁写；`CT/logDurability.test.ts` 新增 fsync 校验；`CT/logIdentityV2.test.ts` 新增非法 URI 400；设备吊销测试改用会话令牌哈希签名，不再依赖 `TEST_CONFIRMATION_SECRET`。
+- 全量结果：`pnpm test:all` 合计 **1,497 项**（服务端 947、前端 341、协作 62、MCP 5、vendor 141、执行计算 1），module7 PASS；`pnpm build` 通过。
+- 仍未测/缺环境：真实双设备与 100 笔延迟采集、真实桌面 1366×768/1440×900 与真实 Word/JPG 目检、真实异机 PostgreSQL 主备与故障切换演练、真实受信 IdP；V2 `.lhb` 新格式打包与到期处置、中央 KMS/钥匙串仍未实施，均不得宣称通过。
+
 ## 四、证据记录空白表
 
 见同目录 `WORK_LOG_M2_FIELD_ACCEPTANCE_BLANK.csv`。真实双机/桌面/灾备/人员验收由验收人现场填写环境、版本、操作者、次数、失败、修复与复测证据。
