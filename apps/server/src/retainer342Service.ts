@@ -4,7 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { RetainerFieldIssue, RetainerGenerateRequest, RetainerGenerateResult, RetainerTemplateGenerationRecord, RetainerTemplateSnapshot } from '@litigation/shared';
-import { getCaseRow } from './db.js';
+import { verifyCaseDirectory } from './caseDirectoryGuard.js';
+import { assertCaseProfileExpected } from './caseManager.js';
+import { retainerProfileSnapshot } from '@litigation/shared';
 import {
   collectRetainerFactIssues, collectRetainerSelectionIssues, hasRetainerFeeInput, resolveRetainerFixedFees,
   resolveRetainerPartyNames, resolveRetainerPureRiskFee, resolveRetainerRiskFee
@@ -172,8 +174,8 @@ function runGenerate342(inputFile: string, outDir: string, cwd: string, timeoutM
  * → 回读无占位符 → 案件文档登记 → template_generation_records 留痕。旧 /retainer/generate 的 legacy 27 模板路径不变。
  */
 export async function generateRetainer342Documents(request: RetainerGenerationRequest): Promise<RetainerGenerateResult> {
-  const row = getCaseRow(request.caseId);
-  if (!row) throw new RetainerInputError('案件不存在');
+  const row = verifyCaseDirectory(request.caseId, { expectedDirectory: request.expectedDirectory });
+  if (request.expectedProfile !== undefined) assertCaseProfileExpected(row.profile, request.expectedProfile);
   if (!fs.existsSync(SCRIPT)) throw new Error('3.4.2 委托文书生成器缺失（vendor/litigation-retainer-generator/generate_342.py）');
   const caseType = request.caseType;
   const input = request.contentVersion === undefined ? { ...request, contentVersion: '342' as const } : request;
@@ -253,7 +255,9 @@ export async function generateRetainer342Documents(request: RetainerGenerationRe
   const feeDesc = withoutFee ? '' : risk?.feeDesc ?? feeDescForRequest(request, feeType);
   const targetDirInput = text(request.targetDir);
   if (targetDirInput && !path.isAbsolute(targetDirInput)) throw new RetainerInputError('保存位置必须是绝对目录路径，不能按服务进程目录解析相对路径');
-  const target = resolveRetainerTarget(request.caseId, row.rootPath, targetDirInput);
+  const target = resolveRetainerTarget(request.caseId, row.rootPath, targetDirInput, {
+    expectedDirectory: row.directoryToken, expectedTarget: request.expectedTarget, expectedProfile: retainerProfileSnapshot(row.profile)
+  });
   const normalizedParties = parties.map((party) => ({
     name: party.name, partyType: party.partyType, idNo: party.idNo ?? '', creditCode: party.creditCode ?? '',
     legalRep: party.legalRep ?? '', legalRepPosition: party.legalRepPosition ?? '', relationship: party.relationship ?? ''
