@@ -409,6 +409,30 @@ class LlmReviewTests(unittest.TestCase):
         self.assertIn('删除目标', rw.render_markdown(data))
         self.assertIn('替换/删除 2 处、新增 1 处', rw.render_markdown(data))
 
+    def test_markdown_exports_complete_masked_evidence_and_targets(self):
+        doc = Document(self.source)
+        draft = self.base_draft()
+        for i, paragraph in enumerate((8, 10)):
+            quote = '　' + ('应留存签收记录，' * 120) + f'第{i+1}批另行通知10000000000，但通知不视为收货凭证。'
+            doc.paragraphs[paragraph].text = quote
+            draft['findings'][i]['quote'] = draft['edits'][i]['target_quote'] = quote
+        doc.save(self.source)
+        draft['findings'][1]['related_quotes'][0]['quote'] = draft['findings'][0]['quote']
+        draft['findings'][1]['action'] = draft['edits'][1]['action'] = 'delete'
+        del draft['edits'][1]['revised']
+        out = self.root / 'export' / 'report.json'
+        summary = lr.review_contract(self.source, draft, '乙方', out_path=out, emit_docx=True)
+        self.assertTrue(summary['success'], summary)
+        data = json.loads(out.read_text(encoding='utf8'))['data']
+        markdown = out.with_name('审查底稿.md').read_text(encoding='utf8')
+        self.assertNotIn('10000000000', markdown)
+        for i, action in enumerate(('替换', '删除')):
+            edit = data['edits'][i]
+            text = edit['target_quote']
+            self.assertEqual(text, draft['edits'][i]['target_quote'].replace('10000000000', '100****0000'))
+            self.assertIn(f"{action}目标（block_id={edit['block_id']}）：「{text}」", markdown)
+            self.assertEqual(markdown.count('「' + text + '」'), 3 if i == 0 else 2)
+
     def test_role_generic_must_ask_stance_and_not_edit(self):
         draft = self.base_draft()
         draft['contract_understanding']['our_role'] = '通用'

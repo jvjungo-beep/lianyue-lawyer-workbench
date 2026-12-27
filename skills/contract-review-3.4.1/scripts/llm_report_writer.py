@@ -21,11 +21,9 @@ ROLE_LABEL = {'primary': '主证据', 'related': '关联条款'}
 SELF_REVIEW_LABEL = {'counterparty_perspective': '换成对方', 'adjudicator_perspective': '换成裁判者', 'executor_perspective': '换成履行人员', 'consistency_check': '一致性与形式复核'}
 
 
-def _one_line(value, limit=None):
-    text = str(value or '').replace('\r', ' ').replace('\n', ' ').strip()
-    if limit and len(text) > limit:
-        return text[:limit] + '…'
-    return text
+def _one_line(value, *, trim=True):
+    text = str(value or '').replace('\r', ' ').replace('\n', ' ')
+    return text.strip() if trim else text
 
 
 def _bool_label(value):
@@ -124,7 +122,7 @@ def report_lines(result):
         evidence = finding.get('evidence') or []
         if evidence:
             for item in evidence:
-                lines.append(f"- {ROLE_LABEL.get(item.get('role'), '证据')}（{item.get('location', '')}，block_id={item.get('block_id', '')}）：「{_one_line(item.get('quote'), 600)}」")
+                lines.append(f"- {ROLE_LABEL.get(item.get('role'), '证据')}（{item.get('location', '')}，block_id={item.get('block_id', '')}）：「{_one_line(item.get('quote'), trim=False)}」")
         else:
             lines.append('- 原文证据：无直接引文（缺条款类、整体结构或需补充资料；待律师结合正文核对）')
         lines += [f"- 问题分析：{finding.get('analysis', '')}",
@@ -150,11 +148,11 @@ def report_lines(result):
         fid = edit.get('finding_id', '')
         if edit.get('action') == 'replace':
             lines.append(f"### 修订 {index} · 对应 {fid} · 替换条款")
-            lines += [f"- 替换目标（block_id={edit.get('block_id', '')}）：「{_one_line(edit.get('target_quote'), 800)}」",
+            lines += [f"- 替换目标（block_id={edit.get('block_id', '')}）：「{_one_line(edit.get('target_quote'), trim=False)}」",
                       f"- 拟替换为：{edit.get('revised', '')}"]
         elif edit.get('action') == 'delete':
             lines.append(f"### 修订 {index} · 对应 {fid} · 删除条款")
-            lines.append(f"- 删除目标（block_id={edit.get('block_id', '')}）：「{_one_line(edit.get('target_quote'), 800)}」")
+            lines.append(f"- 删除目标（block_id={edit.get('block_id', '')}）：「{_one_line(edit.get('target_quote'), trim=False)}」")
         else:
             lines.append(f"### 修订 {index} · 对应 {fid} · 新增条款")
             hint = _one_line(edit.get('anchor_hint'))
