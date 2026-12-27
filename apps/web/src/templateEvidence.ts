@@ -1,10 +1,9 @@
 import { DRAFTING_PARTY_ROLES, DRAFTING_PARTY_ROLE_PATTERN, draftingRoleText, draftingWholePartyRole } from '@litigation/shared';
-import { caseValueConflict, otherCase } from './templateCaseScope';
+import { caseValueConflict, caseWord } from './templateCaseScope';
 
 export type Source = { name: string; text: string; docId?: string };
 export type Hit = { index: number; value: string; quote: string; location: string; source: number };
 export const TEMPLATE_PARTY_ROLES = DRAFTING_PARTY_ROLES;
-const caseWord = '(?:本案|当前案|' + otherCase.source + ')';
 const casePrefix = '(?:' + caseWord + '|[（(]\\s*' + caseWord + '\\s*[）)])\\s*';
 const caseNote = new RegExp('[（(]' + caseWord + '[）)]', 'g');
 const numeral = '[一二三四五六七八九十百零〇0-9０-９]{1,6}';

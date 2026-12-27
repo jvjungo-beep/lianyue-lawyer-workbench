@@ -236,6 +236,24 @@ test('M7-21 括注之间的标点和直接案别判断不因截取范围改变�
   }
 });
 
+test('M7-21 当前案和前案按完整案别判断，整值、截取与旧来源保持一致', () => {
+  const lines = ['案号：【案号】'], fields = fieldsFor(lines);
+  const number = '（2025）合成民初78号';
+  for (const [suffix, ok] of [
+    ['为当前案案号', true], ['系当前案的案号', true], ['（当前案，非前案）', true], ['为本案案号', true],
+    ['为前案案号', false], ['系非当前案的案号', false], ['（当前案原审案号）', false],
+  ] as const) {
+    const text = '案号：' + number + suffix;
+    assert.equal(fieldsFor([lines[0] + suffix])[0].caseField, ok, suffix);
+    for (const value of [number, number + suffix]) {
+      const old = { key: '案号', value, text, quote: text, docId: '旧', location: '页' };
+      assert.equal(sourceScopeMatches(fields[0], text, old), ok, text);
+      for (const origin of [undefined, { lines, index: 0 }])
+        assert.equal(confirmedSourceMatches({ ...old, origin }, text, fields, 0), ok, text);
+    }
+  }
+});
+
 test('M7-21/24 紧邻角色的案别限定不能丢失，材料中的角色标签也不属于姓名', () => {
   const lines = ['申请人：【姓名】'];
   const fields = fieldsFor(lines);

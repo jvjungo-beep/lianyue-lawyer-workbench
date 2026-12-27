@@ -1,11 +1,26 @@
-export const otherCase = /原审|一审|二审|另案|他案|前案|原案|关联案|其他案/;
+const otherCase = /原审|一审|二审|另案|他案|前案|原案|关联案|其他案/;
 const noteSeparator = /[，,、；;。．.／/]/;
-const scopeWord = '(?:本案|当前案|' + otherCase.source + ')';
-const bareScope = new RegExp('^' + scopeWord + '$');
+export const caseWord = '(?:本案|当前案|' + otherCase.source + ')';
+const scopeTokens = new RegExp(caseWord, 'g');
+const bareScope = new RegExp('^' + caseWord + '$');
 const assertion = /(?:本栏|此处|该栏|所填|该|此)?(?:案号|法院全称|法院)?(?:即为|即是|即指|即|为|是|系|属于)/;
 const startsAssertion = new RegExp('^' + assertion.source);
 // 值内没有占位符指明分界。只从紧接案别的判断句起读，不按“另案”字样截断名称。
-const embeddedAssertion = new RegExp(assertion.source + '(?=[：:]?(?:非|不是|不属|不属于)?' + scopeWord + ')');
+const embeddedAssertion = new RegExp(assertion.source + '(?=[：:]?(?:非|不是|不属|不属于)?' + caseWord + ')');
+
+// 逐个读取完整案别，避免在“当前案”内再命中“前案”。后接原审等限定仍须核对。
+function noteScope(note: string): boolean | undefined {
+  let current: true | undefined;
+  for (const token of note.matchAll(scopeTokens)) {
+    const before = note.slice(0, token.index);
+    const negated = /(?:非|不是|不属|不属于)$/.test(before);
+    if (token[0] === '本案' || token[0] === '当前案') {
+      if (negated) return false;
+      if (!before || /[：:即为是系属指]$/.test(before)) current = true;
+    } else if (!negated) return false;
+  }
+  return current;
+}
 
 // 只在当前栏的相邻注记内找案别。分句可先写“注、全称”等说明，再声明所指案件。
 function caseAfterSlot(after: string, label: string): boolean | undefined {
@@ -33,11 +48,8 @@ function caseAfterSlot(after: string, label: string): boolean | undefined {
     if (!grouped && !startsAssertion.test(note)) return;
     const fields = note.match(/案号|法院/g);
     if (fields && !fields.some(field => label.startsWith(field))) return;
-    // “所填案号系另案”等主语没有固定长度；“本案原审法院”仍有审级限制。
-    const foreign = otherCase.exec(note);
-    if (foreign && !/(?:非|不是|不属|不属于)$/.test(note.slice(0, foreign.index))) return false;
-    if (/(?:非|不是|不属|不属于)(?:本案|当前案)/.test(note)) return false;
-    if (/(?:^|[：:即为是系属指]|属于)(?:本案|当前案)/.test(note)) return true;
+    const scope = noteScope(note);
+    if (scope !== undefined) return scope;
     if (!grouped) return;
     if (closing) {
       // 说明、抄件等括注之间可有标点，后续仍须是括注或明确判断句。
