@@ -288,6 +288,34 @@ class Redline(unittest.TestCase):
                 if tail in tables:
                     self.assertEqual(Document(target).paragraphs[4]._p.getnext().tag, qn('w:tbl'))
 
+    def test_append_respects_inline_and_paired_seals_and_substantive_dates(self):
+        body = '本合同为服务合同。双方按约交付。'
+        seals = ['甲方（盖章）', '乙方（盖章）：']
+        date_clause = '签署日期以最后一方盖章之日为准。'
+        paired = '甲方（盖章）\t乙方（盖章）'
+        cases = [
+            ([body + seals[0], seals[1]], [body], seals),
+            ([body, paired], [body], [paired]),
+            ([body, '　甲方（签章）　乙方（签章）'], [body], ['　甲方（签章）　乙方（签章）']),
+            ([body, date_clause] + seals, [body, date_clause], seals),
+            ([body + date_clause] + seals, [body + date_clause], seals),
+            ([body, date_clause], [body, date_clause], []),
+            ([body + '甲方（盖章）后生效。'], [body + '甲方（盖章）后生效。'], []),
+        ]
+        for field in ('签署日期：____年__月__日', '签约日期 2026年12月22日', '签订日期：2026-12-22', '签署日期：'):
+            cases.append(([body, field] + seals, [body], [field] + seals))
+        for i, (source, before, after) in enumerate(cases):
+            with self.subTest(source=source):
+                src = self.source('\n'.join(source), f'signature-{i}.docx')
+                result = self.result(src, 'notice_delivery')
+                revised = next(r['revised'] for r in result['risks'] if r['id'] == 'notice_delivery')
+                for info in dr.emit_versions(src, result, self.root).values():
+                    final = [b['text'] for b in docx_blocks(Document(info['path']))]
+                    self.assertEqual(final, before + [revised] + after)
+        mixed = self.source(body + seals[0] + '\n继续履行其他约定。\n' + seals[1])
+        with self.assertRaisesRegex(ValueError, '签署区与正文交错'):
+            build_revision_plan(mixed, self.result(mixed, 'notice_delivery'))
+
     def test_complex_signature_can_be_preceded_but_not_split(self):
         for index, separator in enumerate(('\t', '\n')):
             seal = '甲方（盖章）：' + separator + '乙方（盖章）：'

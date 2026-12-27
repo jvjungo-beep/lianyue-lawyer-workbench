@@ -19,16 +19,22 @@ _SECTION_TRANSITIONS = [
     re.compile(_HEADING_START + r'以上(?:为|是|系)(?:本合同|本协议)?(?:标准条款|合同正文|正文)(?:部分)?'
                + r'(?:[，,]\s*以下|' + _HEADING_END + ')'),
 ]
-_EXPLICIT_SIGNATURE = re.compile(r'^\s*' + _PARTY_SIGNATURE + r'\s*[（(]\s*' + _SIGNING
-                                 + r'\s*[）)]\s*(?:[:：]|[＿_—\-\s]*$)')
+_FIELD_START = r'(?:^|[\n。！？；;])[^\S\n]*'
+_SEAL_LABEL = _PARTY_SIGNATURE + r'\s*[（(]\s*' + _SIGNING + r'\s*[）)]'
+# Without a colon, require the entire suffix to consist of seal labels and blanks.
+_EXPLICIT_SIGNATURE = re.compile(_FIELD_START + _SEAL_LABEL
+                                 + r'(?:\s*[:：]|(?:[＿_—\-\s]*' + _SEAL_LABEL + r')*[＿_—\-\s:：]*$)')
+_DATE_VALUE = r'[＿_—\-\s]*(?:\d{4}\s*)?年[＿_—\-\s]*(?:\d{1,2}\s*)?月[＿_—\-\s]*(?:\d{1,2}\s*)?日[ \t]*'
+_DATE_ONLY = re.compile(_DATE_VALUE)
+_DATE_FIELD = re.compile(_FIELD_START + r'(?:签署|签订|签约)日期(?:[ \t]*[:：])?'
+                         + r'(?:' + _DATE_VALUE + r'|[ \t]*\d{4}[-./]\d{1,2}[-./]\d{1,2}[ \t]*|[＿_—\- \t]*)(?=\n|$)')
 _SIGNATURE_PATTERNS = _SECTION_TRANSITIONS + [
-    _EXPLICIT_SIGNATURE,  # Standalone seal labels need no colon, including in a table cell.
-    re.compile(r'(?:^|[\n。！？；;])[ \t]*' + _PARTY_SIGNATURE +
+    _EXPLICIT_SIGNATURE,
+    re.compile(_FIELD_START + _PARTY_SIGNATURE +
                r'\s*(?:[（(][^）)\n]{0,30}[）)])?\s*[:：]'),
-    re.compile(r'(?:^|[\n。！？；;])[ \t]*(?:签署|签订|签约)日期\s*[:：]?'),
-    re.compile(r'(?:^|[\n。！？；;])[ \t]*(?:签字|签章|盖章)(?:\s*/\s*(?:签字|签章|盖章))?\s*[:：]'),
+    _DATE_FIELD,
+    re.compile(_FIELD_START + r'(?:签字|签章|盖章)(?:\s*/\s*(?:签字|签章|盖章))?\s*[:：]'),
 ]
-_DATE_ONLY = re.compile(r'^[＿_—\-\s]*(?:\d{4}\s*)?年[＿_—\-\s]*(?:\d{1,2}\s*)?月[＿_—\-\s]*(?:\d{1,2}\s*)?日[ \t]*$')
 _SIGNATURE_DETAIL = re.compile(r'^\s*(?:经办人|法定代表人|授权代表|委托代理人|签署人|签约代表|签订地点|签署地点|'
                                r'日期|联系人|联系电话|电话|电子邮箱|通讯地址)\s*[:：]')
 _UNCLASSIFIED_FIELD = re.compile(r'^\s*[^:：。！？；;\n]{1,12}[:：][^。！？；;\n]*$')
@@ -48,7 +54,7 @@ def _signature_match(text):
 def _cue_start(text, match):
     """Return the cue itself, excluding the preceding sentence delimiter."""
     start = match.start()
-    while start < match.end() and text[start] in '。！？；;\n \t':
+    while start < match.end() and (text[start] in '。！？；;' or text[start].isspace()):
         start += 1
     return start
 
@@ -74,11 +80,11 @@ def find_append_anchor(blocks):
             # labels in the preamble. A broken signing area is ambiguous.
             if blocks[index].get('in_table'):
                 table = blocks[index]['block_id'].split('/', 2)[1]
-                if any(b['block_id'].startswith(f'body/{table}/') and _EXPLICIT_SIGNATURE.match(b['text'])
+                if any(b['block_id'].startswith(f'body/{table}/') and _EXPLICIT_SIGNATURE.search(b['text'])
                        for b in blocks[:index]):
                     raise ValueError('签署表格与正文混排，不能确定追加位置，请核对签署区')
             if ((candidate is not None or _UNCLASSIFIED_FIELD.match(text))
-                    and any(_EXPLICIT_SIGNATURE.match(b['text']) for b in blocks[:index])):
+                    and any(_EXPLICIT_SIGNATURE.search(b['text']) for b in blocks[:index])):
                 raise ValueError('签署区与正文交错，不能确定追加位置，请核对签署区')
             break
         offset = _cue_start(text, match)
