@@ -632,14 +632,14 @@ test('M6-43 旧版整稿摘要保留正文内部空白和折行的来源约束�
   pdf.addPage();
   const two = await pdf.save();
   const court = '合成甲区人民法院';
-  for (const registered of [false, true]) for (const mode of ['blank', 'wrap', 'pending', 'during', 'candidate', 'reviewed', 'changed']) {
+  for (const registered of [false, true]) for (const mode of ['blank', 'wrap', 'multi', 'pending', 'during', 'candidate', 'reviewed', 'changed']) {
     const { profile: { caseId }, rootPath } = createNewCase({ caseName: '合成格式' + mode });
     const source = '卷/受理通知书.pdf';
     const original = path.join(rootPath, source);
     fs.mkdirSync(path.dirname(original), { recursive: true });
     fs.writeFileSync(original, one);
     const { summary } = await runCaseIncrementalOcr(caseId, { folderRelPath: '卷', selectedPaths: [source] }, {
-      parsePdf: async () => ({ markdown: court + '\n受理通知书\n经审查，现已受理。', pageCount: 1 })
+      parsePdf: async () => ({ markdown: court + '\n受理通知书\n经审查，现已受理。\n说明仅供参考。', pageCount: 1 })
     });
     const md = summary.entries[0].outputRelPath;
     const file = path.join(rootPath, md);
@@ -654,6 +654,7 @@ test('M6-43 旧版整稿摘要保留正文内部空白和折行的来源约束�
     const current = mode === 'changed' ? other : court;
     const text = mode === 'changed' ? src.replace(court, other)
       : mode === 'wrap' ? src.replace('审查', '审\n查')
+      : mode === 'multi' ? src.replace('审查', '审\n查').replace('仅供', '仅\n供')
       : mode === 'reviewed' ? blank + '\n已人工核对，已确认。'
       : mode === 'pending' ? blank + '\n尚待复核。'
       : mode === 'during' ? blank.replace('审查', '审　查').replaceAll('\n', '\r\n') : blank;

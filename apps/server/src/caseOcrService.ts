@@ -432,15 +432,18 @@ function legacyLayout(header: string, raw: string, originalSha: string): 'same' 
   const paragraphs = lines.join('\n');
   const compact = paragraphs.replace(/[^\S\n]|\u200b/g, '');
   if (original(paragraphs) || original(compact) || original(compact.replace(/\n/g, ''))) return 'same';
-  // 软折行会把一段拆成多行。将各段内部的相邻折行连回去，保留其他段落边界。
-  if (lines.length > 32 || raw.length * lines.length * lines.length > 2_000_000) return 'uncertain';
-  for (const parts of compact === paragraphs ? [lines] : [lines, compact.split('\n')]) {
-    for (let i = 0; i + 1 < parts.length; i++) {
-      const joined = parts.slice();
-      while (joined.length > i + 1) {
-        joined[i] += joined.splice(i + 1, 1)[0];
-        if (original(joined.join('\n'))) return 'same';
+  // 每处换行都可能是原有段界或后加的软折行，同一篇可以有多段折行。
+  // 只比较实际存在的段界，限制总次数和总文本量。超出时不能凭差异认定手改。
+  const variants = compact === paragraphs ? [lines] : [lines, compact.split('\n')];
+  const layouts = 2 ** (lines.length - 1);
+  if (layouts > 2048 || layouts * variants.length * (header.length + raw.length) > 2_000_000) return 'uncertain';
+  for (const parts of variants) {
+    for (let breaks = 0; breaks < layouts; breaks++) {
+      let body = parts[0];
+      for (let i = 1; i < parts.length; i++) {
+        body += (breaks & (1 << (i - 1)) ? '\n' : '') + parts[i];
       }
+      if (original(body)) return 'same';
     }
   }
   return paragraphs === raw && compact === raw ? 'changed' : 'uncertain';
