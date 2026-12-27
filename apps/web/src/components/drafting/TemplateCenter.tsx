@@ -142,12 +142,14 @@ function ScopedTemplates({ current, close }: Props) {
     }
   }
   if (letter) return <LetterWorkspace current={current} close={() => openLetter(false)} />;
+  const normalizedQuery = query.replace(/\s+/g, '');
   const items = library.filter(
     (i) =>
       (!onlyStars || stars.includes(i.id)) &&
       (!category || category === i.category) &&
-      [caption(i), i.name, i.category].join(' ').includes(query.trim()),
+      (!normalizedQuery || [caption(i), i.name, i.category].some((text) => text.replace(/\s+/g, '').includes(normalizedQuery))),
   );
+  const builtinLetterMatches = !onlyStars && !category && Boolean(normalizedQuery) && '律师函起草律师函'.replace(/\s+/g, '').includes(normalizedQuery);
   const categories = [...new Set(library.map((i) => i.category))];
   const card = (i: Item) => (
     <div key={i.id} className="tc-fav-card">
@@ -260,7 +262,8 @@ function ScopedTemplates({ current, close }: Props) {
                   批量导入
                 </FileTarget>
               </div>
-              <small>支持带【字段名】或【　】的空白 DOCX，单份不超过 8 MiB。导入前可修改右侧分类名称。</small>
+              <small>支持带【字段名】或【　】的空白 DOCX，单份不超过 8 MiB。导入前可修改右侧分类名称。搜索自动忽略空白，内置与导入模板统一按名称、类别检索。</small>
+              <small role="note" data-testid="batch-import-disabled-reason">{pending ? '批量导入当前禁用：正在读取或保存模板，请等待当前操作完成。' : '批量导入禁用条件：非 DOCX、超过 8 MiB、含案件信息/批注/修订或正在处理其他模板时不可导入。'}</small>
               {(pending || note) && <p role="status">{pending ? '正在读取模板…' : note}</p>}
               {!onlyStars && !query && !category && (
                 <>
@@ -276,10 +279,21 @@ function ScopedTemplates({ current, close }: Props) {
                 </>
               )}
               <h3>
-                {onlyStars ? '我的收藏' : category || '模板库'} · {items.length}
+                {onlyStars ? '我的收藏' : category || (normalizedQuery ? '搜索结果' : '模板库')} · {items.length + (builtinLetterMatches ? 1 : 0)}
               </h3>
-              <div className="tc-cards">{items.map(card)}</div>
-              {!items.length && <p>没有匹配模板，请调整搜索条件或导入空白文书。</p>}
+              <div className="tc-cards">
+                {builtinLetterMatches && (
+                  <div className="tc-fav-card">
+                    <button className="tc-card" disabled={pending} onClick={() => openLetter(true)}>
+                      <FileText />
+                      <b>律师函起草</b>
+                      <small>常用文书（内置） · 材料梳理 · 金额核对 · AI 审阅</small>
+                    </button>
+                  </div>
+                )}
+                {items.map(card)}
+              </div>
+              {!items.length && !builtinLetterMatches && <p>没有匹配模板，请调整搜索条件或导入空白文书。</p>}
             </main>
           </div>
         </>
@@ -345,10 +359,44 @@ export function Fill({
       operation.current.dispose();
     };
   }, []);
-  function snapshot(label: string) {
+  function saveVersionsToLocal(entries: { values: string[]; parties: Record<string, string[]>; label: string }[], reason: string): boolean {
+    try {
+      const payload = {
+        exportedAt: new Date().toISOString(),
+        reason,
+        maxVersions: 20,
+        template: item.name,
+        versions: entries
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `模板填写版本备份-${new Date().toISOString().slice(0, 10)}.json`;
+      anchor.click();
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  function snapshot(label: string): boolean {
+    if (versions.length >= 20) {
+      // R19：第 21 次（含恢复前自动留版）不得静默淘汰旧版；提供本机另存或取消。
+      const proceed = window.confirm('本次留版已达到 20 份上限。确定＝先将现有 20 份版本另存到本机文件后继续；取消＝保留原 20 份不变。');
+      if (!proceed) {
+        error('第 21 次留版已取消：原 20 份版本保持不变。');
+        return false;
+      }
+      if (!saveVersionsToLocal(versions, '第21次留版前备份')) {
+        error('本机另存失败，已取消第 21 次留版；原 20 份版本保持不变。');
+        return false;
+      }
+    }
     saveVersions((prev) =>
-      [{ values, parties, label: label + ' · ' + new Date().toLocaleTimeString() }, ...prev].slice(0, 20),
+      prev.length >= 20 ? prev : [{ values, parties, label: label + ' · ' + new Date().toLocaleTimeString() }, ...prev],
     );
+    return true;
   }
   function clearReview(invalidateContent = true) {
     if (invalidateContent) operation.current.invalidateContent();
@@ -800,7 +848,7 @@ export function Fill({
           />
           <details className="rev-history" open={versions.length > 0}>
             <summary>本次版本 · {versions.length}</summary>
-            <small>仅保留最近 20 份填写内容，退出后清空。恢复前自动留版。</small>
+            <small>会话最多保留 20 份填写内容（退出后清空）；第 21 次含自动留版会先提供本机另存或取消，不静默淘汰。恢复前自动留版。</small>
             <button disabled={locked} onClick={() => snapshot('手动留版')}>
               保存当前版本
             </button>
@@ -810,7 +858,7 @@ export function Fill({
                 disabled={locked}
                 onClick={() => {
                   if (confirm('恢复这份填写内容？当前填写会留版，待审建议将关闭。')) {
-                    snapshot('恢复前');
+                    if (!snapshot('恢复前')) return;
                     apply(v.values, v.parties);
                   }
                 }}

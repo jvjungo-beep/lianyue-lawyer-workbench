@@ -16,6 +16,8 @@ import {
   type CaseProfile,
   type ChatMessageRecord,
   type DocumentPage,
+  type IntakeGuidanceField,
+  type IntakeGuidanceItemScope,
   type IntakeGuidanceRequest,
   type IntakeGuidanceResponse,
   type IntakeGuidanceUpdate,
@@ -915,6 +917,7 @@ export interface IntakeCommitOperationRecord {
   steps: IntakeCommitStep[];
   reminders: IntakeCommitPlanReminder[];
   requestFingerprint?: string;
+  planDigest?: string;
   result?: IntakeCommitResultItem;
   standaloneSource?: {
     hearing?: { date: string; time?: string };
@@ -960,7 +963,7 @@ export function getIntakeCommitOperation(operationId: string): IntakeCommitOpera
   if (!row) return undefined;
   try {
     const parsed = JSON.parse(row.record_json) as IntakeCommitOperationRecord;
-    return parsed && parsed.operationId === operationId ? parsed : undefined;
+    return parsed && parsed.operationId === operationId ? materializeReminderPlanSteps(parsed) : undefined;
   } catch {
     return undefined;
   }
@@ -974,8 +977,9 @@ export function listPendingIntakeCommitOperations(): IntakeCommitOperationRecord
   const deadlineState = db.prepare('SELECT status, event_date, deleted_at FROM deadlines WHERE id = ?');
   for (const row of rows) {
     try {
-      const parsed = JSON.parse(row.record_json) as IntakeCommitOperationRecord;
-      if (!parsed || typeof parsed.operationId !== 'string' || !Array.isArray(parsed.steps)) continue;
+      const rawParsed = JSON.parse(row.record_json) as IntakeCommitOperationRecord;
+      if (!rawParsed || typeof rawParsed.operationId !== 'string' || !Array.isArray(rawParsed.steps)) continue;
+      const parsed = materializeReminderPlanSteps(rawParsed);
       // 待补办/待核实包含未生效、未知/人工核对步骤；已登记的 needs_review 仅在对应待办仍为
       // 未办结且日期未被人工改掉时才继续提示，避免编辑/办结后横幅永不消退。
       if (parsed.steps.some((step) => {
@@ -1003,6 +1007,80 @@ function reminderIdFromResult(result: unknown): string | undefined {
  * 写入单条提醒：先查候选操作号与旧键别名（历史回查），再调用注入的写入器。
  * 旧键匹配多项时交人工核对，不自动合并；失败不影响已入卷文件。
  */
+function intakePlanDigest(bundle: StagedBundleOnDisk): string {
+  return computeSha256(Buffer.from(JSON.stringify({
+    suggestedFileName: bundle.item.suggestedFileName || '',
+    originalFileName: bundle.item.originalFileName || '',
+    ext: bundle.item.ext || '',
+    hearing: bundle.item.hearing || null,
+    preservationExpiries: bundle.item.preservationExpiries || [],
+    appeal: (bundle.item as { appeal?: unknown }).appeal || null,
+    pagesText: (bundle.pages || []).map((page) => page.text || '').join('\n')
+  })));
+}
+
+function intakeRequestFingerprint(
+  assignment: IntakeCommitAssignment,
+  intakeId: string,
+  sha256: string,
+  planDigest: string
+): string {
+  return crypto.createHash('sha256').update(JSON.stringify({
+    intakeId,
+    caseId: assignment.caseId || null,
+    createNewCase: assignment.createNewCase || null,
+    folderPath: assignment.targetFolderPath || INBOX_FOLDER_PATH,
+    fileName: assignment.fileName || null,
+    confirmHearing: assignment.confirmHearing === true,
+    confirmPreservation: assignment.confirmPreservation === true,
+    confirmAppeal: assignment.confirmAppeal !== false,
+    threadId: assignment.threadId || 'default',
+    sha256,
+    planDigest
+  })).digest('hex');
+}
+
+function intakeRequestFingerprintLegacy(
+  assignment: IntakeCommitAssignment,
+  intakeId: string,
+  sha256: string
+): string {
+  return crypto.createHash('sha256').update(JSON.stringify({
+    intakeId,
+    caseId: assignment.caseId || null,
+    createNewCase: assignment.createNewCase || null,
+    folderPath: assignment.targetFolderPath || INBOX_FOLDER_PATH,
+    fileName: assignment.fileName || null,
+    confirmHearing: assignment.confirmHearing === true,
+    confirmPreservation: assignment.confirmPreservation === true,
+    confirmAppeal: assignment.confirmAppeal !== false,
+    threadId: assignment.threadId || 'default',
+    sha256
+  })).digest('hex');
+}
+
+/** R07：文件已入卷/复用但中断前尚未展开的提醒，按冻结计划补齐稳定步骤（无完整计划不猜测）。 */
+function materializeReminderPlanSteps(record: IntakeCommitOperationRecord): IntakeCommitOperationRecord {
+  if (!Array.isArray(record.reminders) || !Array.isArray(record.steps)) return record;
+  const fileStep = record.steps.find((step) => step.kind === 'file');
+  if (!fileStep || !['committed', 'reused'].includes(fileStep.state)) return record;
+  const existing = new Set(record.steps.map((step) => step.stepId));
+  const missing = record.reminders.filter((reminder) => reminder && reminder.stepId && !existing.has(reminder.stepId));
+  if (missing.length === 0) return record;
+  const synthesized: IntakeCommitStep[] = missing.map((reminder) => ({
+    stepId: reminder.stepId,
+    kind: reminder.kind,
+    state: reminder.selected ? 'not_applied' : 'not_selected',
+    title: reminder.title,
+    date: reminder.date,
+    candidateId: reminder.candidateId,
+    ...(reminder.dateStatus ? { dateStatus: reminder.dateStatus } : {}),
+    message: reminder.selected ? '文件已入卷，中断前尚未展开提醒，待补办' : '本次确认未选择登记',
+    actions: reminder.selected ? ['retry_step'] : []
+  }));
+  return { ...record, steps: [...record.steps, ...synthesized] };
+}
+
 async function writeReminderStep(
   reminder: IntakeCommitPlanReminder,
   caseId: string,
@@ -1097,14 +1175,61 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
       results.push({ intakeId, ok: false, error: '该操作号正在归档，请等待当前操作完成', operationId, state: 'not_applied', fileState: 'not_applied', steps: [] });
       continue;
     }
-    // 成功归档后暂存目录会被清理；回包丢失后同号重试必须先返回原回执，而不是误报“暂存过期”。
-    const priorCompleted = getIntakeCommitOperation(operationId);
-    if (priorCompleted?.result) {
-      results.push(priorCompleted.result);
-      continue;
-    }
     const itemDir = path.join(stagingRoot, intakeId);
     const bundlePath = path.join(itemDir, 'bundle.json');
+    // N07：成功归档后暂存目录会被清理；同号回放必须按原回执快照核算本次可核验参数，
+    // 同号原参返回原回执，换案/目录/勾选/换件一律 409，不依赖暂存件仍存在。
+    const priorCompleted = getIntakeCommitOperation(operationId);
+    if (priorCompleted?.result) {
+      let conflict = '';
+      let effectiveSha = priorCompleted.sha256;
+      let effectivePlanDigest = priorCompleted.planDigest || '';
+      if (fs.existsSync(bundlePath)) {
+        try {
+          const bundle = JSON.parse(fs.readFileSync(bundlePath, 'utf-8')) as StagedBundleOnDisk;
+          const rawSrc = path.join(itemDir, bundle.rawFileName);
+          const actualSha = fs.existsSync(rawSrc) ? computeSha256(fs.readFileSync(rawSrc)) : bundle.sha256;
+          if (actualSha !== priorCompleted.sha256) {
+            conflict = '同一暂存 ID 的材料内容已更换，该操作号原回执不可回放';
+          } else {
+            const currentPlanDigest = intakePlanDigest(bundle);
+            if (priorCompleted.planDigest && currentPlanDigest !== priorCompleted.planDigest) {
+              conflict = '同一暂存 ID 的提醒计划已变化，需重新确认预览';
+            } else {
+              effectiveSha = actualSha;
+              effectivePlanDigest = priorCompleted.planDigest || currentPlanDigest;
+            }
+          }
+        } catch {
+          conflict = '暂存材料无法核验，不能回放原归档回执';
+        }
+      }
+      if (!conflict) {
+        const fingerprint = priorCompleted.planDigest === undefined
+          ? intakeRequestFingerprintLegacy(a, intakeId, effectiveSha)
+          : intakeRequestFingerprint(a, intakeId, effectiveSha, effectivePlanDigest);
+        if (priorCompleted.requestFingerprint) {
+          if (priorCompleted.requestFingerprint !== fingerprint) {
+            conflict = '该操作号已用于另一次归档请求（目标/勾选/材料不一致），请重新确认后使用新操作号';
+          }
+        } else {
+          // 旧回执缺参数摘要时只做可证明的基础字段核对，绝不把不同目标当作原成功。
+          const basicMismatch =
+            (priorCompleted.caseId && a.caseId && priorCompleted.caseId !== a.caseId) ||
+            Boolean(a.targetFolderPath && priorCompleted.folderPath !== a.targetFolderPath);
+          if (basicMismatch) conflict = '旧回执缺少参数摘要且目标不一致，请重新确认后使用新操作号';
+        }
+      }
+      if (conflict) {
+        results.push({
+          intakeId: a.intakeId, ok: false, operationId, state: 'not_applied', fileState: 'not_applied',
+          error: conflict, steps: priorCompleted.steps
+        });
+      } else {
+        results.push(priorCompleted.result);
+      }
+      continue;
+    }
     if (!fs.existsSync(bundlePath)) {
       results.push({ intakeId, ok: false, error: '暂存文件已过期或已被处理' });
       continue;
@@ -1127,22 +1252,17 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
         results.push({ intakeId: a.intakeId, ok: false, error: '暂存原件指纹已变化，本次建议单失效，请重新解析', operationId, state: 'not_applied', fileState: 'not_applied', steps: [] });
         continue;
       }
-      // 同操作号必须对应同一目标与冻结选择；已有结果直接返回，不重复写入。
-      const requestFingerprint = crypto.createHash('sha256').update(JSON.stringify({
-        intakeId,
-        caseId: a.caseId || null,
-        createNewCase: a.createNewCase || null,
-        folderPath: a.targetFolderPath || INBOX_FOLDER_PATH,
-        fileName: a.fileName || null,
-        confirmHearing: a.confirmHearing === true,
-        confirmPreservation: a.confirmPreservation === true,
-        confirmAppeal: a.confirmAppeal !== false,
-        threadId: a.threadId || 'default',
-        sha256: bundle.sha256
-      })).digest('hex');
+      // 同操作号必须对应同一目标、冻结选择与提醒计划；异参一律 409，不重复写入。
+      const planDigest = intakePlanDigest(bundle);
+      const requestFingerprint = intakeRequestFingerprint(a, intakeId, bundle.sha256, planDigest);
       const priorOperation = getIntakeCommitOperation(operationId);
       if (priorOperation) {
-        if (priorOperation.requestFingerprint && priorOperation.requestFingerprint !== requestFingerprint) {
+        const legacyFingerprint = intakeRequestFingerprintLegacy(a, intakeId, bundle.sha256);
+        const stored = priorOperation.requestFingerprint;
+        const matches = stored
+          ? (priorOperation.planDigest === undefined ? stored === legacyFingerprint : stored === requestFingerprint)
+          : true;
+        if (!matches) {
           results.push({
             intakeId: a.intakeId, ok: false, operationId, state: 'not_applied', fileState: 'not_applied',
             error: '该操作号已用于另一次归档请求，请重新确认后使用新操作号', steps: priorOperation.steps
@@ -1375,6 +1495,7 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
         steps: [fileStep],
         reminders,
         requestFingerprint,
+        planDigest,
         standaloneSource: {
           ...(hearing ? { hearing: { date: hearing.eventDate, ...(hearing.eventTime ? { time: hearing.eventTime } : {}) } } : {}),
           preservation: preservationList.map((exp) => ({ date: exp.eventDate }))
@@ -2008,6 +2129,69 @@ export function applyIntakeGuidanceUpdates(
   return { items: loaded.map((entry) => entry.bundle.item), applied, rejected };
 }
 
+const INTAKE_GUIDANCE_FIELDS: IntakeGuidanceField[] = [
+  'suggestedBaseName', 'matchedCaseId', 'targetFolderPath', 'matchReason', 'suggestedNewCase'
+];
+
+function intakeGuidanceEditVersion(bundle: StagedBundleOnDisk): string {
+  const item = bundle.item;
+  return computeSha256(Buffer.from(JSON.stringify({
+    intakeId: item.intakeId,
+    sha256: bundle.sha256,
+    matchedCaseId: item.matchedCaseId || null,
+    matchedCaseName: item.matchedCaseName || null,
+    targetFolderPath: item.targetFolderPath || '',
+    suggestedFileName: item.suggestedFileName || '',
+    matchReason: item.matchReason || '',
+    matchMethod: item.matchMethod || '',
+    matchConfidence: item.matchConfidence || 0,
+    suggestedNewCase: item.suggestedNewCase || null
+  })));
+}
+
+/**
+ * R11：服务端按选中集合与逐件允许/锁定字段过滤模型建议；未选中的材料、越界或锁定字段一律丢弃。
+ * 旧客户端未携带任何字段范围且批量（>1 份）时停用批量指导，防止整行回填误改案件/目录。
+ */
+export function scopeIntakeGuidanceUpdates(
+  updates: IntakeGuidanceUpdate[],
+  selectedIds: string[],
+  scopes: IntakeGuidanceItemScope[] = [],
+  defaults: { allowedFields?: IntakeGuidanceField[]; lockedFields?: IntakeGuidanceField[] } = {}
+): {
+  updates: IntakeGuidanceUpdate[];
+  rejected: Array<{ intakeId: string; reason: string }>;
+} {
+  const selected = new Set(selectedIds);
+  const scopeById = new Map(scopes.map((scope) => [scope.intakeId, scope]));
+  const filtered: IntakeGuidanceUpdate[] = [];
+  const rejected: Array<{ intakeId: string; reason: string }> = [];
+  for (const update of updates) {
+    const intakeId = typeof update.intakeId === 'string' ? path.basename(update.intakeId) : '';
+    if (!selected.has(intakeId)) {
+      rejected.push({ intakeId: update.intakeId || '', reason: '该材料未被选中，已忽略越界建议' });
+      continue;
+    }
+    const scope = scopeById.get(intakeId);
+    const allowed = (scope?.allowedFields ?? defaults.allowedFields ?? INTAKE_GUIDANCE_FIELDS)
+      .filter((field): field is IntakeGuidanceField => INTAKE_GUIDANCE_FIELDS.includes(field));
+    const locked = new Set(scope?.lockedFields ?? defaults.lockedFields ?? []);
+    const presentFields = INTAKE_GUIDANCE_FIELDS.filter((field) => update[field] !== undefined);
+    const permitted = presentFields.filter((field) => allowed.includes(field) && !locked.has(field));
+    const blocked = presentFields.filter((field) => !permitted.includes(field));
+    if (blocked.length > 0) {
+      rejected.push({ intakeId, reason: `已忽略未允许或锁定字段：${blocked.join('、')}` });
+    }
+    if (permitted.length === 0) continue;
+    const next: IntakeGuidanceUpdate = { intakeId };
+    for (const field of permitted) {
+      (next as unknown as Record<string, unknown>)[field] = update[field];
+    }
+    filtered.push(next);
+  }
+  return { updates: filtered, rejected };
+}
+
 export async function applyIntakeGuidance(params: IntakeGuidanceRequest): Promise<IntakeGuidanceResponse> {
   const message = String(params.message || '').trim().slice(0, 2000);
   const intakeIds = Array.isArray(params.intakeIds) ? params.intakeIds.map(String).slice(0, 200) : [];
@@ -2022,6 +2206,30 @@ export async function applyIntakeGuidance(params: IntakeGuidanceRequest): Promis
   if (!message) return passthrough('请告诉我要如何调整当前的归档建议。');
   if (loaded.length === 0) {
     return passthrough('当前收件箱没有可指导的暂存材料，请先拖入文件或粘贴法院短信完成识别。');
+  }
+
+  const selectedIds = Array.from(new Set(loaded.map((entry) => entry.intakeId)));
+  const scopes: IntakeGuidanceItemScope[] = Array.isArray(params.items)
+    ? params.items
+        .filter((scope) => scope && typeof scope.intakeId === 'string' && selectedIds.includes(path.basename(scope.intakeId)))
+        .map((scope) => ({ ...scope, intakeId: path.basename(scope.intakeId) }))
+    : [];
+  const hasFieldScope = scopes.some((scope) => Array.isArray(scope.allowedFields) || Array.isArray(scope.lockedFields))
+    || Array.isArray(params.allowedFields) || Array.isArray(params.lockedFields);
+  if (!hasFieldScope && selectedIds.length > 1) {
+    return passthrough('旧客户端未提供允许字段范围，已停用批量指导；请升级后仅选择单份材料指导，或在清单中手动调整。');
+  }
+  const currentVersions = Object.fromEntries(loaded.map((entry) => [entry.intakeId, intakeGuidanceEditVersion(entry.bundle)]));
+  for (const scope of scopes) {
+    if (scope.editVersion && currentVersions[scope.intakeId] !== scope.editVersion) {
+      return {
+        reply: '收件建议已被其他窗口修改，已拒绝本次过期指导请求；请刷新后重新核对。',
+        items: loaded.map((entry) => entry.bundle.item),
+        applied: [],
+        rejected: [{ intakeId: scope.intakeId, reason: '编辑版本已过期，请刷新后重试' }],
+        versions: currentVersions
+      };
+    }
   }
 
   const skill = getBuiltinWorkflowSkill('intake-guidance');
@@ -2103,14 +2311,33 @@ export async function applyIntakeGuidance(params: IntakeGuidanceRequest): Promis
       return out;
     });
 
-  const { items, applied, rejected } = applyIntakeGuidanceUpdates(updates, intakeIds);
+  const scoped = scopeIntakeGuidanceUpdates(updates, selectedIds, scopes, {
+    ...(params.allowedFields ? { allowedFields: params.allowedFields } : {}),
+    ...(params.lockedFields ? { lockedFields: params.lockedFields } : {})
+  });
+  const appliedResult = applyIntakeGuidanceUpdates(scoped.updates, selectedIds);
+  const appliedIds = new Set(appliedResult.applied.map((item) => item.intakeId));
+  const appliedChanges = scoped.updates
+    .filter((update) => appliedIds.has(update.intakeId))
+    .map((update) => ({ intakeId: update.intakeId, fields: update }));
+  const rejected = [...scoped.rejected, ...appliedResult.rejected];
   const reply =
     typeof parsed.reply === 'string' && parsed.reply.trim()
       ? parsed.reply.trim()
-      : applied.length > 0
+      : appliedResult.applied.length > 0
         ? '已按你的指示调整归档建议，请在清单中核对后逐条确认。'
         : '已收到。';
-  return { reply, items, applied, rejected };
+  return {
+    reply,
+    items: appliedResult.items,
+    applied: appliedResult.applied,
+    appliedChanges,
+    versions: Object.fromEntries(loaded.map((entry) => {
+      const latest = appliedResult.items.find((item) => item.intakeId === entry.intakeId);
+      return [entry.intakeId, intakeGuidanceEditVersion({ ...entry.bundle, item: latest || entry.bundle.item })];
+    })),
+    rejected
+  };
 }
 
 // ---------------------------------------------------------------------------

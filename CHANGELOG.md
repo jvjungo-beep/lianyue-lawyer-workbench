@@ -6,13 +6,61 @@
 
 ---
 
-## v0.181（2026-12-26）— 模块 7 虚拟来源核对与本机版本
+## 本地模块 7 v0.181（2026-12-26）— 模块 7 虚拟来源核对与本机版本
 
-模块 7 新增九种虚拟来源核对、显式保存、历史原稿下载和重放。1,461 项测试及模块 7 回归通过。仅本地交付。 预览不写盘，原稿不覆盖，未核验的事实不得用于生成。当前整合远端至 v0.177，暂未合入其后六个自动整理相关提交。见[交接](docs/handover/HANDOVER_v0.181.md)及[验收记录](docs/acceptance/2026-12-26/module7-element-complaint-virtual-test/REHEARSAL.md)。
+模块 7 新增九种虚拟来源核对、显式保存、历史原稿下载和重放。1,461 项测试及模块 7 回归通过。仅本地交付。 预览不写盘，原稿不覆盖，未核验的事实不得用于生成。当前整合远端至 v0.177，暂未合入其后六个自动整理相关提交。见[交接](docs/handover/HANDOVER_LOCAL_B_v0.181.md)及[验收记录](docs/acceptance/2026-12-26/module7-element-complaint-virtual-test/REHEARSAL.md)。
 
-## v0.177（2026-12-26）— 显式结案目录自动归类
+## v0.189（2026-12-28）— 团队任务成员文件夹排除/白名单（修复真实库目录误识别）
 
-按明确目录标记识别已结案状态，补充归类反例和模型设置测试隔离。保留本机整理结果的脱敏摘要。见[交接](docs/handover/HANDOVER_v0.177.md)。
+真实 3090 将 `workLogRoot`/`todoRoot` 指向 Obsidian 库根目录后，5 位真实成员外误识别 7 个非成员目录。本轮实现本机私有 `excludedMemberFolders: string[]`（`TeamTodoConfig`/`Patch`，默认 `[]` 兼容旧配置）：服务端数组/≤200 项/trim+NFC/非空≤200 字/禁 `/`、`\`、`.`、`..` 校验并返回 400，去重后写入私有 `team-todos.json`（不写共享目录）；换 `workLogRoot` 清空排除列表且保持清空独立成员目录/当前操作人语义；`memberFolders` 显式纳入不受影响。成员发现跳过被排除的 `workLogRoot` 一级目录，被排除历史成员以内部 `excluded` 标记保留在私有快照、不对外显示，恢复后沿用原 personKey/memberUuid；`GET /api/team-todos/config` 返回可见成员与运行时 `memberFolderCandidates`（name/excluded/available/personKey/memberName，不持久化、不含绝对路径）；当前操作人被排除后保存清空/前端自动清空，全部排除显示空态与恢复说明；历史待办引用被排除成员时 issue 增加 `excluded_member`、不改派不丢归属，远程概览同样过滤。设置页新增「成员文件夹」候选复选（「作为团队成员」/已纳入/已排除/当前操作人）、恢复入口、空态、同目录非阻塞建议，保存一并 PATCH 并广播 `TEAM_TODO_SETTINGS_CHANGED_EVENT`；`TeamTodoPanel` 新增订阅即时刷新。测试：服务端 `teamTodo.test.ts` 29/29（+5）、`teamCollabRoutes.test.ts` 7/7（+1）；前端 `taskAssignmentUx.test.ts` 9/9（+2）、`teamTodo.test.ts` 25/25（+1）。验证：`pnpm build` 通过（首页 `index-jwe3rhCh.js`），`pnpm test:all` 服务端 966、前端 355、协作 69、MCP 5、vendor 141、执行计算 1 全通过（1,537 项），module7 PASS；新增隔离浏览器冒烟 `scripts/smoke-team-member-folders-v0189.mjs` 46/46（临时目录 2 真人 + 5 非成员目录，截图 `v0189-01`～`v0189-07`），既有 `smoke-task-assignment-v0186.mjs` 22/22 保持通过；已重启 3090 并核对 `/api/health` 与首页新资源；真实 3090 配置未被改动，四开关与模型配置未改动。见[交接](docs/handover/HANDOVER_v0.189.md)。
+
+## v0.188（2026-12-27）— 修复 v0.187 APPROVE 复审的 3 个非阻塞 P2
+
+P2-A `TeamSchedulePage` 通过新增 `subscribeTeamTodoSettingsChanged` 在挂载时订阅 `TEAM_TODO_SETTINGS_CHANGED_EVENT`、卸载时移除监听；事件触发复用 `onRefreshDashboard` + `loadTeamOverview({ preserveConflicts: true })` 刷新当前操作人与任务状态，并以 `inflight` 防重入、`overviewGuard` 防竞态。P2-B `TeamSchedulePage` 新增任务弹窗表单内联展示 `operationError`，失败保留已填内容、`createRequestRef` 与「重试原请求」；`TeamTodoPanel` 既有 `createError` 内联提示补断言。P2-C `启动工作台.command` 增加 mktemp 失败/空/非目录守卫（清晰报错退出，不继续 chmod/printf）、`open` 失败可操作提示与临时目录清理（均不泄露票据）、`cleanup_bootstrap` 目录安全检查、后台清理 `(sleep 10; rm -rf "$BOOTSTRAP_DIR") >/dev/null 2>&1 </dev/null &` fd 重定向。测试：`ST/workbenchLauncher.test.ts` 6/6（实际执行 .html 路径/0700/0600、mktemp 失败三分支、open 失败分支、后台清理与 fd 重定向、bash -n）；`W/taskAssignmentUx.test.ts` 7/7；浏览器冒烟 `scripts/smoke-task-assignment-v0186.mjs` 22/22（新增 P2-A 设置事件自动刷新断言）。验证：`pnpm build` 通过（首页 `index-Dlouv7kN.js`），`pnpm test:all` 服务端 960、前端 352、协作 69、MCP 5、vendor 141、执行计算 1 全通过（1,528 项），module7 PASS；四开关仍默认关闭，真实桌面启动器人工目检/dsh/双机/主备/IdP/V2 .lhb 仍列未测/未实施。见[交接](docs/handover/HANDOVER_v0.188.md)。
+
+## v0.187（2026-12-27）— 最终复审整改（启动器 macOS P1-1 + P2-1/2/3/4）
+
+针对 Antigravity 对 v0.186 的最终复审：P1-1 修复 `启动工作台.command` 在 macOS BSD mktemp 下生成的跳转页无 .html 扩展名导致无法打开浏览器的阻断回归，改为 0700 临时目录 + 0600 `bootstrap.html`，open 仍只传页面路径且票据不进命令行参数/stdout；P2-3 后台清理由 2 秒放宽为 10 秒并保留 EXIT/INT/TERM 兜底；P2-1 `TeamTodoPanel` 快速切换当前操作人成功后广播 `TEAM_TODO_SETTINGS_CHANGED_EVENT`；P2-2 `TeamSchedulePage` 按 `reassigned/accepted/completed/comment` 精确映射失败提示并在改派弹窗内展示 `operationError`；P2-4 `TeamLogControls` 残留「团队待办/当前记录人」同步为「团队任务/当前操作人」，右侧待分配池的未分配团队任务卡新增显式「改派」按钮复用同一改派弹窗与 `reassigned` 事件。测试：`ST/workbenchLauncher.test.ts` 真实执行脚本片段校验 .html 路径/0700 目录/0600 文件与 bash -n；前端新增失败映射、弹窗错误、术语与未分配卡片改派断言。验证：`pnpm build` 通过（首页 `index-CpRcjBxR.js`），`pnpm test:all` 服务端 957、前端 350、协作 69、MCP 5、vendor 141、执行计算 1 全通过（1,523 项），module7 PASS；隔离 Chrome 冒烟 20/20；四开关保持默认关闭，真实桌面启动器人工目检/dsh/双机/主备/IdP/V2 .lhb 仍列未测/未实施。见[交接](docs/handover/HANDOVER_v0.187.md)。
+
+## v0.186（2026-12-27）— 安全复审整改（P1-1/P2-1/2/3）与任务安排 UX 简化
+
+针对 Antigravity 对 v0.185 的 REQUEST_CHANGES 复审与协调者真实浏览器 UX 实测：安全侧 P1-1 `authorizeLog` 在解析真实 `portable_case_id` 与 `policy.channel_id` 后复检案件/通道级 `log_denies`，修复仅传 `logId` 的单条接口与增量 `/events` 绕过，`/events` 遇显式拒绝返回 410 `HISTORY_HIDDEN_BY_DENY`，补齐 GET/PATCH/DELETE/versions/confirmations/回查/`watermarkPinned` 与增量隔离 PostgreSQL 回归；P2-1 `client_report` 快照续页返回前校验本页对象最新策略仍 `client_visible=true` 且未删除，撤回立即 410 `SNAPSHOT_EXPIRED` 且零旧切片；P2-2 `lockAndClearCursorV2` 改为 upsert，从未同步分区首轮 401/自吊销立即 `locked=true`；P2-3 `启动工作台.command` 不再把启动票据放入 open 参数，改为等待 `/api/health` 后打开 0600 临时跳转页并在打开后删除，服务端 stdout 提示不得写入共享/低权限日志。UX 侧完成：排期卡显示待接手/已接手/待核对徽标与直接「确认接手」、非负责人「代为办结」轻确认、团队任务面板顶部快速切换当前操作人并保存刷新、设置页日志备份/微信署名折叠为高级设置、卡片显式「改派」弹窗并保留拖拽、统一任务/负责人/派活人/当前操作人/团队任务术语与创建表单、关键节点改为「开庭与保全关键节点」并提示团队任务见下方、来源「工作台」改「派活」、新增隔离 Chrome 冒烟 `scripts/smoke-task-assignment-v0186.mjs` 20/20 通过。验证：`pnpm build` 通过（首页 `index-jlvMxLE2.js`），`pnpm test:all` 服务端 956、前端 347、协作 69、MCP 5、vendor 141、执行计算 1 全通过（1,519 项），module7 PASS；四开关仍默认关闭，真实桌面启动器/dsh/双设备/主备/IdP/V2 `.lhb` 备份仍列未测/未实施。见[交接](docs/handover/HANDOVER_v0.186.md)。
+
+## v0.185（2026-12-27）— 按 Antigravity 复审整改 v0.184（P0-A + P1-A/B/C + P2-A/B/C/D）
+
+针对 Antigravity 对 v0.184 的 REQUEST_CHANGES 审计逐项整改：P0-A `authorizeLog` 新增 `watermarkPinned` 按水位 H 固定对象/策略版本，身份/开关/显式拒绝/案件绑定与案件策略/特权仍实时读取；`buildSnapshot` 的 `client_report`/`log_backup`/`sync` 使用水位固定对象态，客户版强制 pinned `client_visible=true` 且未删除并核验最新策略未撤回，移除硬编码 `clientVisible:true`；新增隔离 PostgreSQL REPRO_1A（水位落后 v1 内部→v2 对客零泄密）与 REPRO_1B（sync 快照分页并发删除后 verify 200、增量 410 重建）。P1-A 中央 `/events` 保证 `hasMore=true => scannedThrough > afterSeq`，首笔完整事务超 `maxScan` 返回 410 `OVERSIZED_TRANSACTION_REBUILD_SNAPSHOT`；本机拒绝 `hasMore && scannedThrough <= appliedSeq` 并停止循环；补 2,001 行单事务中央+本地回归。P1-B 移除 `GET /api/workbench/session` 无认证全局令牌下发，改为桌面启动器一次性启动票据换 `HttpOnly; SameSite=Strict` 会话 Cookie + 页面级 CSRF 令牌，V2 全部 GET/写接口双因子校验；删除/恢复/设备吊销/清稿预览凭证绑定桌面会话哈希；`启动工作台.command` 注入一次性票据，`buildDshChildEnv` 剥离 `DEEPSEEK_BASE_URL` 与工作台票据/Cookie/CSRF 环境变量；新增伪造 Origin/Referer 本机进程无法取得会话/CSRF、无法预览/删除/吊销的回归。P1-C 存在 V2 分区时导出客户版按钮可用；本机 versions 路由映射 `logDate→date` 并保留兼容。P2-A 补图路径增加坚果云目的地守卫；P2-B 已删列表循环扫描补齐 limit 且下一页令牌绑定最后扫描行；P2-C 自吊销当前设备后本机锁定清游标并注明 operationId 尚未纳入中央吊销签名；P2-D 修复验收文档重复章节标题。验证：`pnpm build` 通过，`pnpm test:all` 服务端 952、前端 341、协作 66、MCP 5、vendor 141、执行计算 1 全通过（1,506 项），module7 PASS；四项开关仍默认关闭，真实桌面/dsh 现场/双设备/主备/IdP/V2 `.lhb` 备份仍列未测/未实施。见[交接](docs/handover/HANDOVER_v0.185.md)。
+
+## v0.184（2026-12-27）— 按 Antigravity 审计整改（P0×4 + P1×8 + P2×5）
+
+针对 Antigravity 对 v0.183 的 REQUEST_CHANGES 审计逐项整改：P0-1 中央 V2 快照/verify 改为 REPEATABLE READ 中基于 `seq <= H` 的不可变 collab_events/work_log_versions/log_policy_versions 重建（修复并发编辑导致 verify 假失败与漏条）；P0-2 中央 /events 对删除导致历史事件跳过返回 410 触发本机锁定重建（修复 REVISION_CHAIN_BROKEN 永久卡死）；P0-3 设备吊销支持 member_session_double_check 会话令牌签名并提供本机代理预览凭证与 UI 入口（移除客户端依赖 confirmationSecret）；P0-4 新增每进程随机工作台会话/CSRF 令牌（仅内存、不注入 dsh/MCP 环境）覆盖 V2 全部 GET/写接口，删除/恢复/清稿强制绑定一次性工作台交互预览凭证（新表 workbench_v2_previews），移除 JSON `userConfirmed:true` 代签；P1-1 隐藏尾事件事务边界校验；P1-2/P1-3 统一 v2TakeoverPortableCaseId（含 log_case_links_v2）并覆盖旧恢复/删除确认/导出执行/备份启动/Agent 批量删除；P1-4 restore-preview/confirmations 补 history/view_deleted 与写锁内复验；P1-5 operations 回查补 durability/连续 H/epoch/serverInstanceId/access_audit 且本机核对 epoch；P1-6 已删列表 pageToken 真实解码与 SQL 游标；P1-7 同步探针改用工作区 read、events 1000 行跨边界事务补齐；P1-8 本机详情统一 WorkLogV2ClientLog（logDate→date）并加密保存中央 409 current 供前端三方对照；P2-1 fsync=on 校验与 durability:reconcile CLI；P2-2 frozen/archived 仅拦截写动作；P2-3 V2 导出目的地拒绝坚果云同步根；P2-4 auth 非法 URI 400 与 inspectOperationEvidence 覆盖 log_change_confirmations；P2-5 补齐 V2 导出/历史/恢复/设备吊销 UI 接线并更正 v0.183 交接表述（V2 .lhb 新格式打包仍明确未实施）。新增真实中央 collab-server + 本机 server 集成测试（logRealCentralV2 9 项、logGuardsV2 4 项）与 CT 回归。验证：`pnpm build` 通过，`pnpm test:all` 服务端 947、前端 341、协作 62、MCP 5、vendor 141、执行计算 1 全通过（1,497 项），module7 PASS；真实双机/灾备/真实桌面/真实 IdP/V2 .lhb 备份仍列未测/未实施。见[交接](docs/handover/HANDOVER_v0.184.md)。
+
+## v0.183（2026-12-27）— 工作日志体系第一阶段垂直切片（M0–M2 + M5.2 开关）
+
+按 `docs/architecture/WORK_LOG_SYSTEM_FRAMEWORK_v0.1.md` 实施首个可独立上线垂直切片：新增中央迁移 0016/0017（账号/工作区策略/成员绑定/设备会话/功能开关/一次性 nonce、逐版本策略/案件策略/显式拒绝/特权/一次性确认/设备检查点/访问审计与独立投递出箱/只追加触发器等）；V2 会话交换与设备吊销、严格空间 V1 全量 426、legacy V1 保持；`pg_stat_replication` + `remote_apply` 持久化围栏与连续 H 缺口停写、V2 操作回查；统一 `authorizeLog` 权限矩阵（P 仅所有者、默认拒绝优先、团队/协作组/Agent 正文恒拒）、失败回滚的访问审计与元数据白名单；个人空间 V2 快照固定 H/续页双参数/verify/事件事务组与 scannedThrough/单调 ack，本机 K 分区与 AES-GCM 加密草稿/重连出箱/时钟回拨锁/未知只回查/权威 not_found 同号重发/冲突原稿保留，统一读视图来源并列与旧入口接管 426；三方对照编辑器、读者范围选择器、默认不对客与 mark_client、二次确认删除/清稿；V2 客户版导出中央先过滤/内部标记零进入成品/改不可对客旧计划失效/补图撤权拦截、V2 备份权限与洁净清单预览、旧导出/备份/Agent/MCP 入口封闭；`personalSync/teamLogs/caseChannels/importEnabled` 默认全部关闭并由服务端按工作区灰度，新增开关 CLI 与 M5.2 现场验收清单/空白证据表。验证：`pnpm build` 通过，`pnpm test:all` 服务端 934、前端 341、协作 58、MCP 5、vendor 141、执行计算 1 全通过（1,480 项），module7 PASS；真实双机/灾备/真实桌面/真实身份服务/`.lhb` V2 新格式/KMS 等列未测/未实施于验收清单。见[交接](docs/handover/HANDOVER_v0.183.md)。
+
+## v0.182（2026-12-27）— 复审整改批次 0–4：写入边界、回退与备份、合同转正、专业与归档
+
+按 2026-12-27 复审整改 Spec 分批实施并全部本地提交：N01/R01 微信逐件发送逐件台账、解绑/换绑拦截与按对象找回原回执；N02 自动扫描歧义/身份校验零写；N03/N04/N05/N06/R04 日志草稿隔离、内部标志、版本绑定删除、回退结构化回执与待决恢复；R05/R06/R07/N07/R11 暂存原稿、命令草稿、提醒补建与 AI 字段范围；R12 总控预演指纹全批复核、目录案号相悖待选与逐行差异；R15/N15 生成/档案同步分离、字段白名单、版本冲突与移除二次确认；R13/N13 合同转正逐件白名单（内部 JSON 不入案）、冻结目标与断点补缺；R10c 未委托日志独立历史/已删/回退与一次性确认；R10a/R10b 备份只读盘点、批准目录选包与一次性 selectionId 隔离验包；R09 团队接手 accepted 事件与状态分层/降级缓存隔离；R14 长材料码点前/尾段与遗漏页元数据；R16/N16 识别尝试持久失败记录、重试恢复与刑事页面覆盖；R17 就地署名、测试连接不落盘与逐服务保存回执；R18 文件名/目录检索口径与按用户布局偏好；R19 模板去空白检索、20 份留版上限另存/取消与律师函保存读回/冲突保留两份；R20 任务中心线程/审批/成果回查与 5 秒按序补查；R21 正式归档清单/预览/确认/重开与旧快照只读。验证：`pnpm build` 通过，`pnpm test:all` 服务端 910、前端 334、协作 29、MCP 4、vendor 141、执行计算 1 全通过（1,419 项），module7 PASS；3090 已重启复核。V01–V05 缺环境/人员项已列明于 `docs/acceptance/2026-12-27/V_EVIDENCE_GAPS.md`。见[交接](docs/handover/HANDOVER_v0.182.md)。
+
+## v0.181（2026-12-27）— 法院短信 PDF 原件直接发送到当前微信窗口
+
+法院短信通过微信 ClawBot（iLink Bot）下载成功后，除原文字回执外，新增将每份 PDF 原件以真实 `file_item` 文件消息直接发回当前微信聊天窗口：复用已有 CDN 加密上传与 `sendFile` 链路，发送前校验来源证据、疑似群聊与下载期间换绑，使用原消息 `context_token` 与确定性 `client_id`（`lh_court_file_*`），回执逐份显示成功/失败并在沟通库写入独立 `[附件]` 审计；文字回执失败重放只补文字，不重复下载或重发附件。真实从微信 ClawBot 发送法院短信连续 3 轮均成功收到 2 份 PDF 文件消息，后台识别 3/3 成功（开庭传票，2026）粤民终83号，开庭 2027-01-05 14:30 第九法庭）。验证：`pnpm build` 通过，`pnpm test:all` 服务端 872、前端 312、协作 29、MCP 4、vendor 141、执行计算 1 全通过（1,359 项），module7 PASS；3090 已重启复核。见[交接](docs/handover/HANDOVER_v0.181.md)。
+
+## v0.180（2026-12-26）— 已结案/未收案母文件夹标记向所有子文件夹继承
+
+新增 `caseFolderMarkers.ts` 共享母文件夹标记解析：任意祖先目录带 `【已结案】`/`【结案】`/`【已结】`/`（已结案）`/`已结案` 等明确已结案标记时，其下所有子文件夹读取、登记、更新均强制为 `stage=已结案`、`workStatus=pending_archive`；任意祖先目录带 `【未收案】`/`【待收案】`/`【未收】`/`【待收】` 等明确未收案标记（且不在已结案目录下）时强制为 `workStatus=preparing`，并清除失效的人工状态标记、修正旧阶段；母标记优先于人工状态与陈旧磁盘元数据，`PATCH /api/cases/:caseId/status` 在标记冲突时返回明确提示；自动梳理同步校正 DB 镜像/元数据并支持移出未收案目录后恢复在办，扫描与登记同样识别 `【已结】` 简写。现场修正 `【未收案】` 下朱海婷案为准备立案并更正其旧 `caseId`，`【已结】` 友和环境案归为结案待归档；台账 511 案（在办 362、结案待归档 130、准备立案 19），明确标记路径 0 条冲突。验证：`pnpm build` 通过，`pnpm test:all` 服务端 867、前端 312、协作 29、MCP 4、vendor 141、执行计算 1 全通过（1,354 项），module7 PASS；3090 已重启复核。见[交接](docs/handover/HANDOVER_v0.180.md)。
+
+## v0.179（2026-12-26）— 案卷自动梳理改为每 60 分钟并新增手动扫描入口
+
+将模块 2 自动案卷梳理默认间隔从每 15 秒调整为每 **60 分钟**（服务启动后仍先执行一次首轮），减少对 500+ 个案卷目录的频繁遍历；保留 `CASE_AUTO_RECONCILE_INTERVAL_MS` 覆盖能力与既有 `GET /api/scan/auto-reconcile/status`、`POST /api/scan/auto-reconcile/run` 接口。前端在「设置 → 本机环境」新增「案卷自动梳理」状态卡片（显示扫描间隔、最近扫描、上次变更数、待人工核对及最近同步记录，并提供「手动扫描」按钮），并在首页「更多工具」新增「手动扫描案卷（改名/移动）」快捷入口；手动扫描完成后自动刷新案卷列表与看板并提示结果。验证：`pnpm build` 通过，`pnpm test:all` 服务端 861、前端 312、协作 29、MCP 4、vendor 141、执行计算 1 全通过（1,348 项），module7 PASS；3090 已重启复核。见[交接](docs/handover/HANDOVER_v0.179.md)。
+
+## v0.178（2026-12-26）— 工作台自动识别案卷改名/移动并按文件夹命名归类与判断阶段
+
+新增模块 2 后台「自动案卷梳理」服务：每 15 秒检查已登记案卷路径，发现文件夹改名或移动后按 `_案件标识.md`/`_案件元数据.json` 身份、去标签规范相对路径与唯一文件夹名自动重定位（歧义/冲突/失配进入待人工核对），自动重置 watcher、同步台账与磁盘元数据并清理增量扫描候选；按自身文件夹名分类标记同步 `【民事】/【行政】→民事行政`、`【刑事】→刑事`、`【常法】/【法顾】→常年顾问`、`【非诉】/【专项】→非诉专项`、`【破产】→破产`（合同审查仍强制常年顾问），按 `【未收案】→准备立案`、`【在办】→在办`、`【已结案】等→结案待归档` 判断阶段。新增 `/api/scan/auto-reconcile/status` 与 `/api/scan/auto-reconcile/run`；前端 15 秒轮询发现变更自动刷新案卷列表并提示。首轮自动将 17 条 `【未收案】` 案卷同步为准备立案。验证：`pnpm build` 通过，`pnpm test:all` 服务端 860、前端 312、协作 29、MCP 4、vendor 141、执行计算 1 全通过（1,347 项），module7 PASS；3090 已重启复核。见[交接](docs/handover/HANDOVER_v0.178.md)。
+
+## v0.177（2026-12-26）— 显式结案目录自动归类与本地案卷重复登记清理
+
+新增 `hasExplicitClosedCaseMarker()` 精确识别 `【已结案】` / `【结案】` / `（已结案）` 等显式结案目录标记，读取案卷 profile 时自动把 `stage` 归类为 `已结案`、`workStatus` 归入 `pending_archive`（`【未结案】` 与「冻结案」等案名子串不误判）。按用户确认清理本地 10 条旧重复登记（保留新记录，迁移孟婷案号/机关、王嘉案号到新记录与磁盘元数据），台账现为 511 条案件、0 条失效路径、101 条结案目录案件全部归入结案待归档。验证：`pnpm build` 通过，`pnpm test:all` 服务端 855、前端 312、协作 29、MCP 4、vendor 141、执行计算 1 全通过（1,342 项），module7 PASS；3090 已重启复核。见[交接](docs/handover/HANDOVER_v0.177.md)。
 
 ## 模块 7 原本地 v0.177（2026-12-26）— 第五轮规则试填
 

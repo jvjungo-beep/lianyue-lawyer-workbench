@@ -22,6 +22,10 @@ import type {
 } from '@litigation/shared';
 import { getDb } from './db.js';
 import { ensureCollabLocalSchema } from './modules/teamCollab/localStore.js';
+import { ensureLogLocalSchemaV2 } from './modules/teamCollab/logLocalStoreV2.js';
+import {
+  assertCaseNotTakenOverByV2, assertLogNotTakenOverByV2
+} from './modules/teamCollab/logAuthorityV2.js';
 import { collabMode } from './modules/teamCollab/remoteConfig.js';
 import {
   currentLocalLogRevision,
@@ -90,6 +94,7 @@ interface BatchItemRow {
   case_id: string | null;
   case_name: string | null;
   log_created_at: string | null;
+  local_revision?: number | null;
   case_removed?: number;
 }
 
@@ -139,6 +144,19 @@ function resolveAuthor(db: DatabaseSync, authorId?: string | null): LogAuthor | 
   const author = db.prepare('SELECT id, name FROM lawyers WHERE id = ?').get(authorId) as LogAuthor | undefined;
   if (!author) throw new CaseLogError('署名律师不在名册中，请先在「设置 → 我的署名」中重新选择');
   return author;
+}
+
+function assertLocalLogNotTakenOverV2(db: DatabaseSync, caseId: string | null, logId?: string | null): void {
+  ensureLogLocalSchemaV2(db);
+  try {
+    if (logId) assertLogNotTakenOverByV2(db, logId, caseId);
+    else assertCaseNotTakenOverByV2(db, caseId);
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && (error as { code?: string }).code === 'CLIENT_UPGRADE_REQUIRED') {
+      throw new CaseLogError('该案件或日志已启用个人空间同步，旧本机日志入口已冻结，请使用新版协议', 426, 'CLIENT_UPGRADE_REQUIRED');
+    }
+    throw error;
+  }
 }
 
 function assertLocalLogWriteAllowed(): void {
@@ -193,7 +211,8 @@ function toLog(row: LogRow): CaseLogEntry {
     authorName: row.author_name ?? null,
     createdAt: row.created_at,
     ...(row.local_deleted_revision ? { deleted: true } : {}),
-    ...(row.client_visible === 0 ? { clientVisible: false } : {})
+    ...(row.client_visible === 0 ? { clientVisible: false } : {}),
+    ...(row.local_revision !== undefined && row.local_revision !== null ? { revision: Number(row.local_revision) } : {})
   };
   if (row.case_removed) {
     return { ...log, historyRetained: true, caseRemoved: true } as CaseLogEntry & { historyRetained: true; caseRemoved: true };
@@ -234,6 +253,16 @@ export function listCaseLogs(caseId?: string, date?: string): CaseLogEntry[] {
   return rows.map(toLog);
 }
 
+export function listUnassignedCaseLogs(): CaseLogEntry[] {
+  const db = getDb();
+  ensureCollabLocalSchema(db);
+  const rows = db.prepare(`SELECT l.*, (SELECT MAX(v.revision) FROM local_log_versions v WHERE v.log_id=l.id) AS local_revision
+    FROM case_logs l
+    WHERE l.case_id IS NULL AND l.local_deleted_revision IS NULL
+    ORDER BY l.log_date DESC, l.created_at DESC, l.rowid DESC`).all() as unknown as LogRow[];
+  return rows.map(toLog);
+}
+
 export function addCaseLogInTx(
   db: DatabaseSync,
   caseId: string,
@@ -250,7 +279,9 @@ export function addCaseLogInTx(
   if (!input || typeof input !== 'object') throw new CaseLogError('请提供日志内容');
   const { date, content, operationId, authorId, sourceDeadlineId, toLogIntent, clientVisible } = input;
   ensureCollabLocalSchema(db);
+  ensureLogLocalSchemaV2(db);
   requireId(caseId);
+  assertLocalLogNotTakenOverV2(db, caseId);
   requireId(operationId);
   requireDate(date);
   requireText(content);
@@ -258,10 +289,23 @@ export function addCaseLogInTx(
   const author = resolveAuthor(db, authorId);
   const existing = db.prepare('SELECT * FROM case_logs WHERE operation_id = ?').get(operationId) as LogRow | undefined;
   if (existing) {
-    if (existing.case_id !== caseId || existing.log_date !== date || existing.content !== content || existing.author_id !== (author?.id ?? null)) {
-      throw new CaseLogError('该操作标识已用于另一条日志', 409);
+    if (
+      existing.case_id !== caseId ||
+      existing.log_date !== date ||
+      existing.content !== content ||
+      existing.author_id !== (author?.id ?? null) ||
+      (existing.client_visible === 0) !== (clientVisible === false)
+    ) {
+      throw new CaseLogError('该操作标识已用于另一条日志（含用途不一致）', 409, 'OPERATION_CONFLICT');
     }
-    return toLog(existing);
+    const existingRevision = db.prepare('SELECT MAX(revision) AS revision FROM local_log_versions WHERE log_id=?')
+      .get(existing.id) as { revision: number | null } | undefined;
+    return toLog({
+      ...existing,
+      ...(existingRevision?.revision !== null && existingRevision?.revision !== undefined
+        ? { local_revision: Number(existingRevision.revision) }
+        : {})
+    });
   }
   const target = requireRegisteredCase(db, caseId);
   const id = randomUUID();
@@ -269,7 +313,7 @@ export function addCaseLogInTx(
   db.prepare(`INSERT INTO case_logs (id, case_id, case_name, log_date, content, source, operation_id, source_deadline_id, author_id, author_name, to_log_intent, client_visible, created_at)
     VALUES (?, ?, ?, ?, ?, 'manual', ?, ?, ?, ?, ?, ?, ?)`)
     .run(id, caseId, target.caseName, date, content, operationId, sourceDeadlineId ?? null, author?.id ?? null, author?.name ?? null, toLogIntent ?? null, clientVisible === false ? 0 : 1, createdAt);
-  recordNewLocalLogInTx(db, id, author?.id || 'local:default', operationId);
+  const createdVersion = recordNewLocalLogInTx(db, id, author?.id || 'local:default', operationId);
   queueChange(db, id, 'create');
   return {
     id,
@@ -282,6 +326,7 @@ export function addCaseLogInTx(
     authorId: author?.id ?? null,
     authorName: author?.name ?? null,
     ...(clientVisible === false ? { clientVisible: false } : {}),
+    revision: createdVersion.revision,
     createdAt
   };
 }
@@ -294,8 +339,10 @@ export function addCaseLog(caseId: string, input: { date: string; content: strin
 
 export function updateCaseLogInTx(db: DatabaseSync, caseId: string, logId: string, patch: CaseLogUpdateInput): CaseLogEntry {
   ensureCollabLocalSchema(db);
+  ensureLogLocalSchemaV2(db);
   requireId(caseId);
   requireId(logId);
+  assertLocalLogNotTakenOverV2(db, caseId, logId);
   requireRegisteredCase(db, caseId);
   const existing = db.prepare('SELECT * FROM case_logs WHERE id=? AND local_deleted_revision IS NULL').get(logId) as LogRow | undefined;
   if (!existing) throw new CaseLogError('未找到该工作日志', 404);
@@ -315,10 +362,12 @@ export function updateCaseLogInTx(db: DatabaseSync, caseId: string, logId: strin
   const nextContent = patch.content !== undefined ? patch.content : existing.content;
   requireDate(nextDate);
   requireText(nextContent);
+  // 用途改变只允许通过带 expectedRevision 的独立条件更新；未传时保持原可见范围，绝不自动扩大。
+  const nextClientVisible = patch.clientVisible === false ? 0 : patch.clientVisible === true ? 1 : (existing.client_visible ?? null);
   const operationId = patch.operationId;
   requireId(operationId);
-  db.prepare('UPDATE case_logs SET log_date=?,content=? WHERE id=? AND case_id=? AND local_deleted_revision IS NULL')
-    .run(nextDate, nextContent, logId, caseId);
+  db.prepare('UPDATE case_logs SET log_date=?,content=?,client_visible=? WHERE id=? AND case_id=? AND local_deleted_revision IS NULL')
+    .run(nextDate, nextContent, nextClientVisible, logId, caseId);
   const updated = db.prepare('SELECT * FROM case_logs WHERE id=?').get(logId) as unknown as LogRow;
   recordUpdatedLocalLogInTx(db, logId, ownerKey, operationId, currentRevision);
   queueChange(db, logId, 'update');
@@ -327,8 +376,8 @@ export function updateCaseLogInTx(db: DatabaseSync, caseId: string, logId: strin
 
 export function updateCaseLog(caseId: string, logId: string, patch: CaseLogUpdateInput): CaseLogEntry {
   assertLocalLogWriteAllowed();
-  if (!patch || typeof patch !== 'object' || (patch.date === undefined && patch.content === undefined)) {
-    throw new CaseLogError('请提供需要更新的日期或正文');
+  if (!patch || typeof patch !== 'object' || (patch.date === undefined && patch.content === undefined && patch.clientVisible === undefined)) {
+    throw new CaseLogError('请提供需要更新的日期、正文或对客用途');
   }
   const db = getDb();
   return writeTransaction(db, () => updateCaseLogInTx(db, caseId, logId, patch));
@@ -338,11 +387,13 @@ export function deleteCaseLogInTx(
   db: DatabaseSync,
   caseId: string,
   logId: string,
-  input: { expectedRevision?: number; operationId?: string; confirmationId?: string; reason?: string; agentApprovalId?: string; localDirectConfirmed?: boolean } = {}
+  input: { expectedRevision?: number; operationId?: string; confirmationId?: string; reason?: string; agentApprovalId?: string } = {}
 ): { id: string; caseId: string; deleted: true } {
   ensureCollabLocalSchema(db);
+  ensureLogLocalSchemaV2(db);
   requireId(caseId);
   requireId(logId);
+  assertLocalLogNotTakenOverV2(db, caseId, logId);
   const existing = db.prepare('SELECT * FROM case_logs WHERE id=? AND local_deleted_revision IS NULL').get(logId) as LogRow | undefined;
   if (!existing) throw new CaseLogError('未找到该工作日志', 404);
   if (existing.case_id !== caseId) {
@@ -354,6 +405,10 @@ export function deleteCaseLogInTx(
   }
   const operationId = input.operationId;
   requireId(operationId);
+  const currentRevision = currentLocalLogRevision(db, logId);
+  if (currentRevision !== input.expectedRevision) {
+    throw new CaseLogError('该日志已被修改，请对照最新版后再确认删除', 409, 'REVISION_CONFLICT');
+  }
   if (input.agentApprovalId) {
     const approval = db.prepare('SELECT status,tool,args_json FROM agent_approvals WHERE id=?')
       .get(input.agentApprovalId) as { status: string; tool: string; args_json: string } | undefined;
@@ -379,8 +434,6 @@ export function deleteCaseLogInTx(
     }
     db.prepare('UPDATE collab_confirmations SET consumed_at=? WHERE confirmation_id=?')
       .run(new Date().toISOString(), input.confirmationId);
-  } else if (input.localDirectConfirmed === true && collabMode() !== 'remote') {
-    // 本机单人直连：UI 已做二次确认，日志仅软删除并保留版本历史，无需再换一次性确认令牌。
   } else {
     throw new CaseLogError('日志删除必须具有有效一次性确认或已批准审批单', 403, 'CONFIRMATION_REQUIRED');
   }
@@ -392,7 +445,7 @@ export function deleteCaseLogInTx(
 export function deleteCaseLog(
   caseId: string,
   logId: string,
-  input: { expectedRevision?: number; operationId?: string; confirmationId?: string; reason?: string; agentApprovalId?: string; localDirectConfirmed?: boolean } = {}
+  input: { expectedRevision?: number; operationId?: string; confirmationId?: string; reason?: string; agentApprovalId?: string } = {}
 ): { id: string; caseId: string; deleted: true } {
   assertLocalLogWriteAllowed();
   const db = getDb();
@@ -688,6 +741,7 @@ function toBatch(db: DatabaseSync, row: BatchRow): DailyCaseLogBatch {
       CASE WHEN l.id IS NOT NULL THEN l.case_id ELSE r.local_case_id END AS case_id,
       CASE WHEN l.id IS NOT NULL THEN l.case_name ELSE r.case_name END AS case_name,
       COALESCE(l.created_at,r.updated_at) AS log_created_at,
+      (SELECT MAX(v.revision) FROM local_log_versions v WHERE v.log_id=COALESCE(l.id,r.log_id)) AS local_revision,
       CASE WHEN l.id IS NOT NULL AND l.case_id IS NOT NULL AND c.id IS NULL THEN 1 ELSE 0 END AS case_removed
     FROM daily_case_log_items i LEFT JOIN case_logs l ON l.daily_item_id = i.id
     LEFT JOIN cases c ON c.id = l.case_id
@@ -726,6 +780,7 @@ function toBatch(db: DatabaseSync, row: BatchRow): DailyCaseLogBatch {
           authorId: row.author_id ?? null,
           authorName: row.author_name ?? null,
           createdAt: item.log_created_at,
+          ...(item.local_revision !== null && item.local_revision !== undefined ? { revision: Number(item.local_revision) } : {}),
           ...(item.case_removed ? { historyRetained: true, caseRemoved: true } : {})
         }
       };

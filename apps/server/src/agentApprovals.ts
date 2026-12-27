@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
 import { getDb } from './db.js';
+import { ensureLogLocalSchemaV2, isLogTakenOverByV2 } from './modules/teamCollab/logLocalStoreV2.js';
+import { v2TakeoverPortableCaseId } from './modules/teamCollab/logAuthorityV2.js';
 
 export type AgentRiskLevel = 'low' | 'medium' | 'high' | 'critical';
 export type AgentApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired';
@@ -134,7 +136,27 @@ function approvalRequired(row: Pick<AgentApprovalRow, 'id' | 'risk'>): AgentAppr
  高危操作统一闸门：批准前只建审批单、绝不执行；批准后按同一指纹执行并记录结果。
  指纹 = sha256(tool + sessionKey + 规范化 args)，同一调用的重复发起映射到同一审批单。
  */
+function assertV2AgentBoundary(tool: string, args: unknown): void {
+  const db = getDb();
+  ensureLogLocalSchemaV2(db);
+  const record = (args && typeof args === 'object') ? args as Record<string, unknown> : {};
+  if (tool === 'delete_case_log' && typeof record.logId === 'string' && isLogTakenOverByV2(db, record.logId)) {
+    throw new AgentApprovalError(
+      '个人空间日志未开放 Agent 删除；请在桌面端由本人核对对象并二次确认', 'APPROVAL_REJECTED', null, 'high'
+    );
+  }
+  if (tool === 'delete_case_todos_logs' && typeof record.caseId === 'string') {
+    if (v2TakeoverPortableCaseId(db, record.caseId)) {
+      throw new AgentApprovalError(
+        '个人空间同步案件的日志删除未开放 Agent/批量入口，请在桌面端逐条确认', 'APPROVAL_REJECTED', null, 'high'
+      );
+    }
+  }
+}
+
 export async function withAgentApproval<T>({ tool, sessionKind, sessionKey = '', args, risk, userDirect, precheck }: ApprovalCall): Promise<T> {
+  // V2 个人空间日志边界先于一切审批/直连路径生效；代理不得签发、代点或借用旧凭证。
+  assertV2AgentBoundary(tool, args);
   // 律师本人在 UI 的直接操作由本人负责（前端已有确认），不进入 agent 审批。
   if (userDirect) return (await runExecutor(tool, args)) as T;
   const level = risk ?? classifyAgentTool(tool);

@@ -61,6 +61,22 @@ export interface CollabSyncStatus {
   pendingCount: number;
   conflictCount: number;
   message?: string;
+  /** R09：区分本机、已配置、已验证、目录写入、试点受理、中央持久、设备版本确认与待接手/已接手。 */
+  protectionLevel?: 'local_private' | 'team_central' | 'unknown';
+  accessState?: 'local_only' | 'configured_unverified' | 'verified' | 'degraded';
+  directoryWritten?: boolean;
+  pilotAccepted?: boolean;
+  centralDurableConfirmed?: boolean;
+  deviceVersionConfirmed?: boolean;
+  deviceVersionState?: 'unknown' | 'conflict';
+  takeoverState?: 'none' | 'pending' | 'accepted' | 'unassigned';
+  effectiveAuthorizationUntil?: string;
+  deploymentLimitUntil?: string;
+  credentialExpiresAt?: string;
+  recommendedTakeoverMaxHours?: number;
+  watermarkThrough?: number;
+  caseMappings?: Array<{ localCaseId?: string; portableCaseId: string; protectionLevel?: string }>;
+  receipts?: Array<{ operationId: string; state: string; errorCode?: string }>;
 }
 
 export interface CollabEventEnvelope<T = unknown> {
@@ -178,6 +194,10 @@ export interface LocalLogDraft {
   content: string;
   version: number;
   updatedAt: string;
+  /** 不可对客的内部日志标记随草稿保存，重开/切案/断包不丢。 */
+  clientVisible?: boolean;
+  /** 提交前冻结的操作号随草稿/未决恢复，避免重开丢号。 */
+  operationId?: string;
 }
 
 export interface RemotePendingOperation {
@@ -192,6 +212,23 @@ export interface RemotePendingOperation {
   state: 'pending' | 'sent' | 'unknown' | 'committed' | 'rejected' | 'conflict';
   receiptJson?: string;
   errorCode?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LocalPendingIntentRecord {
+  operationId: string;
+  ownerKey: string;
+  scope: CollabScope;
+  workspaceId: string;
+  epoch: number;
+  caseId: string;
+  sourceKind: string;
+  sourceId: string;
+  intent: string;
+  requestJson: string;
+  requestFingerprint: string;
+  state: 'processing' | 'unknown';
   createdAt: string;
   updatedAt: string;
 }
@@ -222,6 +259,10 @@ export interface LogExportPreview {
   versionCount?: number;
   deletedCount?: number;
   estimatedBytes: number;
+  /** R10a：生成与验包峰值、可用余量及新旧包并存提示；无法获取容量时为 null/未知。 */
+  estimatedPeakBytes?: number;
+  availableBytes?: number | null;
+  newOldCoexist?: boolean;
   exclusions: Array<{ code: string; count: number; message: string }>;
   manifestDigest: string;
   /** 客户版预览逐项展示：案名案号、来源、日期范围、逐条实际对客文本、疑似重复项与格式。 */
@@ -233,6 +274,91 @@ export interface LogExportPreview {
   shareScopeLabel?: string;
   entries?: Array<{ logId: string; date: string; content: string; needsReview?: boolean }>;
   suspectedDuplicates?: Array<{ date: string; logIds: string[]; message: string }>;
+}
+
+export interface LogBackupSelectionCandidate {
+  candidateId: string;
+  fileName: string;
+  sizeBytes: number;
+  updatedAt: string;
+  origin: 'approved_private_directory' | 'verified_record';
+}
+
+export interface LogBackupSelection {
+  selectionId: string;
+  fileName: string;
+  sizeBytes: number;
+  sha256: string;
+  expiresAt: string;
+  subjectId: string;
+  source: CollabScope;
+}
+
+export interface LogBackupSelectionResponse {
+  systemPickerAvailable: boolean;
+  message: string;
+  candidates: LogBackupSelectionCandidate[];
+  selection?: LogBackupSelection;
+}
+
+export interface LogBackupVerificationParts {
+  integrity: { ok: boolean; message: string };
+  source: { ok: boolean; message: string };
+  versions: { ok: boolean; message: string };
+  recoverability: { ok: boolean; message: string; requiresOriginalDatabase: boolean };
+}
+
+export interface LogBackupInventoryFile {
+  backupId: string;
+  filePath: string;
+  fileName: string;
+  sizeBytes: number;
+  source: CollabScope;
+  subjectId: string;
+  destinationId: string;
+  destinationDirectory: string;
+  /** 首次生成时间（复用不改写）。 */
+  createdAt: string;
+  lastVerifiedAt: string;
+  reusedCount: number;
+  reuseKey?: string;
+  protected: boolean;
+  protectionReasons: string[];
+  restoreReferences: number;
+  status: 'available' | 'missing' | 'unreadable' | 'changed';
+  contentRange?: {
+    logCount?: number;
+    versionCount?: number;
+    deletedCount?: number;
+    snapshotAt?: string;
+  };
+  contentRangeKnown: boolean;
+}
+
+export interface LogBackupInventoryGroup {
+  key: string;
+  source: CollabScope;
+  subjectId: string;
+  destinationId: string;
+  destinationDirectory: string;
+  files: LogBackupInventoryFile[];
+  protectedCount: number;
+  estimatedReleasableBytes: number | null;
+  reclaimNote: string;
+}
+
+export interface LogBackupInventory {
+  generatedAt: string;
+  backupRoot: string;
+  totalFiles: number;
+  totalBytes: number;
+  estimatedReleasableBytes: number | null;
+  unknownBytes: number | null;
+  files: LogBackupInventoryFile[];
+  groups: LogBackupInventoryGroup[];
+  protections: string[];
+  warnings: string[];
+  cleanupExecution: 'disabled';
 }
 
 export type LogBackupJobState = 'queued' | 'running' | 'verifying' | 'verified' | 'failed';

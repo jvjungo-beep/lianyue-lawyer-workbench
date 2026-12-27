@@ -68,12 +68,23 @@ import {
   type ExternalFileRef
 } from './externalFileRefs';
 
-const PANEL_PREFS_KEY = 'litigation.v5.panel-layout.v1';
+const PANEL_PREFS_KEY_PREFIX = 'litigation.v5.panel-layout.v1:';
 
 interface PanelPrefs {
   leftWidth: number;
   rightWidth: number;
   byTab: Record<CaseWorkspaceTab, TabPanelLayout>;
+}
+
+function panelPrefsKey(): string {
+  try {
+    const raw = typeof window !== 'undefined' ? window.localStorage.getItem('litigation.work-author.v1') : null;
+    if (raw) {
+      const parsed = JSON.parse(raw) as { id?: unknown };
+      if (typeof parsed.id === 'string' && parsed.id.trim()) return `${PANEL_PREFS_KEY_PREFIX}${parsed.id.trim()}`;
+    }
+  } catch { /* 存储不可用时使用未署名独立空间 */ }
+  return `${PANEL_PREFS_KEY_PREFIX}unattributed`;
 }
 
 function readPanelPrefs(): PanelPrefs {
@@ -90,7 +101,7 @@ function readPanelPrefs(): PanelPrefs {
   };
   if (typeof window === 'undefined') return defaults;
   try {
-    const raw = window.localStorage.getItem(PANEL_PREFS_KEY);
+    const raw = window.localStorage.getItem(panelPrefsKey());
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<PanelPrefs>;
     return {
@@ -173,6 +184,7 @@ export const App: React.FC = () => {
   const [localScanMode, setLocalScanMode] = useState<'manual' | 'incremental'>('manual');
   const [manualRegisterOpen, setManualRegisterOpen] = useState(false);
   const [incrementalStatus, setIncrementalStatus] = useState<IncrementalScanStatus | null>(null);
+  const autoReconcileChangedAtRef = useRef('');
   const [intakeOpen, setIntakeOpen] = useState(false);
   const [teamTodoOpen, setTeamTodoOpen] = useState(false);
   const [teamTodoSettingsRequested, setTeamTodoSettingsRequested] = useState(false);
@@ -241,7 +253,7 @@ export const App: React.FC = () => {
     setPanelPrefs((prev) => {
       const next = updater(prev);
       try {
-        window.localStorage.setItem(PANEL_PREFS_KEY, JSON.stringify(next));
+        window.localStorage.setItem(panelPrefsKey(), JSON.stringify(next));
       } catch {
         // ignore quota errors
       }
@@ -396,7 +408,7 @@ export const App: React.FC = () => {
   const loadCaseDetail = useCallback(
     async (
       caseId: string,
-      options?: { deadlineId?: string; focusDocId?: string; focusRelPath?: string; focusInbox?: boolean; tab?: LegacyCaseWorkspaceTab }
+      options?: { deadlineId?: string; focusDocId?: string; focusRelPath?: string; focusInbox?: boolean; tab?: LegacyCaseWorkspaceTab; threadId?: string; approvalId?: string; focusTaskId?: string }
     ) => {
       if (!confirmLeaveDirtyPreview()) return;
       previewDirtyRef.current = false;
@@ -410,7 +422,23 @@ export const App: React.FC = () => {
         ]);
         if (!isCurrent()) return;
         if (detail.profile.caseId !== caseId) throw new Error('案件详情响应与当前案件不一致');
-        const initialThreadId = threadRes.threads[0]?.id || 'default';
+        if (options?.threadId && options.threadId !== 'default' && !threadRes.threads.some((thread) => thread.id === options.threadId)) {
+          notify('原任务对话线程已不存在、已删除或无权限，未跳转到相邻会话或案件默认线程');
+          return;
+        }
+        if (options?.approvalId) {
+          try {
+            const approvals = await api.listAgentApprovals();
+            if (!approvals.approvals.some((item) => item.id === options.approvalId)) {
+              notify('原任务审批对象已过期、消失或无权查看，未跳转到其他任务或相邻会话');
+              return;
+            }
+          } catch {
+            notify('无法核对原任务审批，未跳转到其他会话');
+            return;
+          }
+        }
+        const initialThreadId = options?.threadId || threadRes.threads[0]?.id || 'default';
         const messageRequest = threadRequest(caseId, initialThreadId);
         if (!messageRequest) return;
         const messagesLoaded = await refreshThreadMessages(messageRequest);
@@ -487,14 +515,27 @@ export const App: React.FC = () => {
     let active = true;
     const load = async () => {
       try {
-        const status = await api.getIncrementalScanStatus();
-        if (active) setIncrementalStatus(status);
+        const [status, auto] = await Promise.all([
+          api.getIncrementalScanStatus(),
+          api.getAutoReconcileStatus().catch(() => null)
+        ]);
+        if (!active) return;
+        setIncrementalStatus(status);
+        if (auto?.lastChangedAt && auto.lastChangedAt !== autoReconcileChangedAtRef.current) {
+          const hadPrevious = Boolean(autoReconcileChangedAtRef.current);
+          autoReconcileChangedAtRef.current = auto.lastChangedAt;
+          if (hadPrevious) {
+            void refreshCasesList();
+            const count = auto.lastRunChangeCount || 0;
+            if (count > 0) notify(`已自动梳理案卷 ${count} 条：路径、归类与办理阶段已同步`);
+          }
+        }
       } catch { /* server may be restarting; retain the last known status */ }
     };
     void load();
     const timer = window.setInterval(() => void load(), 15000);
     return () => { active = false; window.clearInterval(timer); };
-  }, []);
+  }, [refreshCasesList, notify]);
 
   // Subscribe to real-time SSE events for the active case
   useEffect(() => {
@@ -1383,6 +1424,10 @@ export const App: React.FC = () => {
         requestedSettingsSection={teamTodoSettingsRequested ? 'teamTodos' : undefined}
         onTeamTodosChanged={() => setDashboardRefreshKey((key) => key + 1)}
         onSettingsClosed={() => setTeamTodoSettingsRequested(false)}
+        onCasesChanged={async () => {
+          await refreshCasesList();
+          setDashboardRefreshKey((key) => key + 1);
+        }}
         onGoOverview={() => {
           if (viewMode === 'case' && !confirmLeaveDirtyPreview()) return;
           previewDirtyRef.current = false;
@@ -1436,7 +1481,18 @@ export const App: React.FC = () => {
           onInitialFileConsumed={() => setContractReviewInitialFile(null)}
         />
       ) : viewMode === 'tasks' ? (
-        <TaskCenter cases={cases} onEnterCase={(id) => loadCaseDetail(id, { tab: 'assistant' })} />
+        <TaskCenter
+          cases={cases}
+          onEnterCase={(id) => loadCaseDetail(id, { tab: 'assistant' })}
+          onOpenTask={async (task) => {
+            await loadCaseDetail(task.caseId, {
+              tab: 'assistant',
+              ...(task.threadId ? { threadId: task.threadId } : {}),
+              ...(task.approvalId ? { approvalId: task.approvalId } : {}),
+              ...(task.taskId || task.id ? { focusTaskId: task.taskId || task.id } : {})
+            });
+          }}
+        />
       ) : viewMode === 'today' || !currentCaseId || !currentProfile ? (
         // 模块 6 入口由 A 侧决定；若选「更多工具」，只需向 TodayDashboard 传 onOpenCaseFactWorkbench 回调。
         <TodayDashboard
@@ -1468,6 +1524,7 @@ export const App: React.FC = () => {
           onOpenSuspectAudit={() => setSuspectAuditOpen(true)}
           incrementalCandidateCount={incrementalStatus?.pendingCount || 0}
           onOpenIncrementalScan={() => { setLocalScanMode('incremental'); setLocalScanOpen(true); }}
+          onNotify={notify}
           onReconcileCases={async () => {
             const res = await api.reconcileCases();
             setCases(res.cases);

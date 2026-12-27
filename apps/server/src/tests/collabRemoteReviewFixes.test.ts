@@ -432,3 +432,21 @@ test('E: 已有真实待发布日志时 remote 刷新和 watch 均零坚果云�
   assert.equal(filesUnder(sharedRoot).some(file => file.includes('remote-publish-guard')), false);
   assert.doesNotMatch(filesUnder(sharedRoot).map(file => fs.readFileSync(file, 'utf8')).join('\n'), /远程模式绝不能发布的正文/);
 });
+
+
+test('M0.1 旧远程入口行为冻结：缺少所见版本/操作号时拒绝且零外发；状态来源可核对', async () => {
+  const { updateRemoteCaseLog } = await import('../modules/teamCollab/remoteTeamLogService.js');
+  getDb().prepare('DELETE FROM remote_sync_state WHERE instance_key=?').run(remoteInstanceKey(config()));
+  seedState(3, 4, 'm0-cursor');
+  const beforeCount = httpRequests.length;
+  await assert.rejects(
+    () => updateRemoteCaseLog(caseId, 'log-any', {} as any),
+    (error: { statusCode?: number; code?: string }) => error.statusCode === 400 && error.code === 'VERSION_REQUIRED'
+  );
+  assert.equal(httpRequests.length, beforeCount, '缺少版本与操作号的旧远程修改不得外发请求');
+  await assert.rejects(
+    () => updateRemoteCaseLog(caseId, 'log-any', { operationId: 'm0-op' } as any),
+    (error: { statusCode?: number; code?: string }) => error.statusCode === 400 && error.code === 'VERSION_REQUIRED'
+  );
+  assert.equal(httpRequests.length, beforeCount, '缺少所见版本的旧远程修改不得外发请求');
+});

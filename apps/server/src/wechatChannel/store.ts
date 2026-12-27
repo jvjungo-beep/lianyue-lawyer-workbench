@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { DocumentAnalysis, WechatDeliverySourceStatus } from '@litigation/shared';
+import type { DocumentAnalysis, WechatDeliverySourceStatus, WechatCourtDeliverySummary, WechatDeliveryKind, WechatDeliverySummary } from '@litigation/shared';
 import { assertSafeLocalSqliteRoot } from '../nutstoreGuard.js';
 
 export interface WechatChannelConfig {
@@ -168,6 +168,8 @@ export interface WechatDownloadedFile {
     reason?: string;
     updatedAt: string;
   };
+  courtDelivery?: WechatCourtDeliverySummary;
+  latestDeliveries?: Partial<Record<WechatDeliveryKind, WechatDeliverySummary>>;
 }
 
 export interface WechatChannelState {

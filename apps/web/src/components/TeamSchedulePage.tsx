@@ -23,18 +23,24 @@ import type {
 import { api } from '../api';
 import { isHearingScheduleItem } from '../dashboardReview';
 import {
+  ACTING_COMPLETE_CONFIRM_MESSAGE,
   applyTeamTodoMutation,
   beginTeamScheduleBackgroundRead,
   buildTeamTodoEventRequest,
+  canAcceptTeamTodo,
   canCreateTeamTodo,
   createTeamTodoOverviewGuard,
   getAvailableTeamTodoOperator,
+  getTeamTodoEventActionText,
   getTeamTodoSourceLabel,
+  getTeamTodoTakeoverBadgeLabel,
+  isActingForOtherAssignee,
   groupTeamTodosByAssignee,
   hasTeamTodoConflict,
   hasTeamTodoDirectoryDegradation,
   hasTeamTodoOverviewConflict,
   reuseTeamTodoCreateRequest,
+  subscribeTeamTodoSettingsChanged,
   reuseTeamTodoEventRequest,
   teamTodoColumnKey,
   teamTodoMemberName,
@@ -140,6 +146,8 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
   const [newDueAt, setNewDueAt] = useState('');
   const [newCaseId, setNewCaseId] = useState('');
   const [creating, setCreating] = useState(false);
+  const [reassignTodoId, setReassignTodoId] = useState<string | null>(null);
+  const [reassignTarget, setReassignTarget] = useState('');
 
   const caseMap = useMemo(() => new Map(cases.map((item) => [item.id, item.name])), [cases]);
   const today = dashboardData?.today || toIsoDate(new Date());
@@ -173,9 +181,29 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
     };
   }, [loadTeamOverview]);
 
-  const refreshAll = async () => {
-    await Promise.all([onRefreshDashboard(), loadTeamOverview()]);
-  };
+  const refreshAll = useCallback(async (options?: { preserveConflicts?: boolean }) => {
+    await Promise.all([onRefreshDashboard(), loadTeamOverview(options)]);
+  }, [onRefreshDashboard, loadTeamOverview]);
+  const refreshAllRef = useRef(refreshAll);
+  useEffect(() => {
+    refreshAllRef.current = refreshAll;
+  }, [refreshAll]);
+
+  // P2-A：操作人在团队任务面板/设置中切换后，排期页自动刷新当前操作人与任务状态；
+  // 监听只在挂载/卸载时注册与移除，内部用 inflight 防止同一事件并发重复请求。
+  useEffect(() => {
+    let disposed = false;
+    let inflight: Promise<void> | null = null;
+    const unsubscribe = subscribeTeamTodoSettingsChanged(() => {
+      if (disposed || inflight) return;
+      inflight = refreshAllRef.current({ preserveConflicts: true }).finally(() => { inflight = null; });
+    });
+    return () => {
+      disposed = true;
+      inflight = null;
+      unsubscribe();
+    };
+  }, []);
 
   const allDeadlines = useMemo(() => {
     const overdue = dashboardData?.overdueItems || [];
@@ -301,8 +329,12 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
         return next;
       });
       setNotice(input.type === 'reassigned'
-        ? `已将任务指派给「${teamTodoMemberName(teamOverview?.members || [], input.assigneePersonKey)}」`
-        : '已办结该团队任务');
+        ? `已将任务改派给「${teamTodoMemberName(teamOverview?.members || [], input.assigneePersonKey)}」`
+        : input.type === 'accepted'
+          ? '已确认接手该任务'
+          : input.type === 'completed'
+            ? '已办结该任务'
+            : '已记录回复');
       return true;
     } catch (err) {
       const isConflict = isTeamTodoConflictError(err);
@@ -320,7 +352,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
         setOperationError('任务已在其他成员处变更，已刷新权威概览；请依据最新状态重新操作。');
       } else {
         setFailedEvents((previous) => ({ ...previous, [todo.todoId]: { todo, actionKey, draft: input } }));
-        setOperationError(`${input.type === 'reassigned' ? '改派' : '办结'}失败：${err instanceof Error ? err.message : String(err)}；重试将复用完整原请求与防重复标识。`);
+        setOperationError(`${getTeamTodoEventActionText(input.type)}失败：${err instanceof Error ? err.message : String(err)}；重试将复用完整原请求与防重复标识。`);
       }
       return false;
     } finally {
@@ -330,12 +362,24 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
     }
   }
 
-  const handleReassignTodo = async (todo: TeamTodoItem, targetAssigneeKey: string) => {
-    if (todo.assignee === targetAssigneeKey) return;
-    await runEvent(todo, { type: 'reassigned', assigneePersonKey: targetAssigneeKey });
+  const handleReassignTodo = async (todo: TeamTodoItem, targetAssigneeKey: string): Promise<boolean> => {
+    if (!targetAssigneeKey || todo.assignee === targetAssigneeKey) return false;
+    return runEvent(todo, { type: 'reassigned', assigneePersonKey: targetAssigneeKey });
+  };
+
+  const openReassign = (todo: TeamTodoItem) => {
+    if (!canWriteTeam || hasTeamTodoConflict(todo, localConflictIds)) return;
+    setReassignTodoId(todo.todoId);
+    setReassignTarget('');
+    setOperationError('');
   };
 
   const handleCompleteTodo = async (todo: TeamTodoItem) => {
+    if (isActingForOtherAssignee(todo, operatorKey)) {
+      const assigneeName = teamTodoMemberName(teamOverview?.members || [], todo.assignee);
+      const message = `${ACTING_COMPLETE_CONFIRM_MESSAGE}\n负责人：${assigneeName}\n确认代为办结吗？`;
+      if (typeof window !== 'undefined' && !window.confirm(message)) return;
+    }
     await runEvent(todo, { type: 'completed' });
   };
 
@@ -538,10 +582,10 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
               type="button"
               onClick={onOpenTeamTodosModal}
               className="btn-secondary flex h-8 items-center gap-1.5 px-3 text-xs cursor-pointer"
-              title="打开完整团队待办设置、历史回复与冲突核对"
+              title="打开完整团队任务设置、历史回复与冲突核对"
             >
               <Settings2 className="h-3.5 w-3.5" />
-              团队待办设置
+              团队任务设置
             </button>
             <button
               type="button"
@@ -556,10 +600,10 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
               disabled={!canWriteTeam}
               onClick={() => openCreate(operatorKey)}
               className="brand-primary flex h-8 items-center gap-1.5 px-3.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-45"
-                      title={degraded ? '团队目录不可用，当前仅展示离线快照' : conflictPending ? '存在状态待核对任务，请先刷新核对' : teamOverview?.configured ? '新增并指派团队任务' : '请先在「团队待办设置」中配置团队目录'}
+                      title={degraded ? '团队目录不可用，当前仅展示离线快照' : conflictPending ? '存在状态待核对任务，请先刷新核对' : teamOverview?.configured ? '新增并指派任务' : '请先在「团队任务设置」中配置团队目录'}
             >
               <Plus className="h-3.5 w-3.5" />
-              新增任务 / 派活
+              新增任务
             </button>
           </div>
         </div>
@@ -615,11 +659,11 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
         {/* 近期关键庭期 / 保全横条 */}
         <section className="flex flex-wrap items-center gap-5 rounded-xl border border-[#e6e9f0] bg-white px-5 py-3.5">
           <div className="border-r border-[#edf0f5] pr-5">
-            <div className="text-[12.5px] font-semibold text-[#17243a]">近期关键节点</div>
-            <div className="text-[11px] text-slate-400">未来 30 天内</div>
+            <div className="text-[12.5px] font-semibold text-[#17243a]">开庭与保全关键节点</div>
+            <div className="text-[11px] text-slate-400">未来 30 天内 · 团队任务见下方排期</div>
           </div>
           {keyMilestones.length === 0 ? (
-            <div className="text-xs text-slate-400">未来 30 天暂无已登记的开庭或保全到期节点</div>
+            <div className="text-xs text-slate-400">未来 30 天暂无已登记的开庭或保全到期节点；团队任务请见下方按人员排期</div>
           ) : (
             <div className="grid flex-1 grid-cols-1 gap-4 md:grid-cols-3">
               {keyMilestones.map((item) => {
@@ -707,46 +751,85 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                         </span>
                       </div>
 
-                      {typeFilter !== 'hearing_preservation' && col.items.map((todo) => (
-                        <article
-                          key={todo.todoId}
-                          draggable={canWriteTeam && !hasTeamTodoConflict(todo, localConflictIds)}
-                          onDragStart={(e) => {
-                            e.dataTransfer.setData('text/team-todo-id', todo.todoId);
-                            setDraggingTodoId(todo.todoId);
-                          }}
-                          onDragEnd={() => { setDraggingTodoId(null); setDragOverKey(null); }}
-                          className="cursor-grab rounded-xl border border-[#e4e8ef] bg-white p-3.5 shadow-[0_1px_3px_rgba(23,36,58,0.03)] active:cursor-grabbing space-y-2"
-                        >
-                          <div className="flex items-center justify-between gap-2 text-[11px]">
-                            <span className="rounded bg-[#f5f7fa] px-2 py-0.5 font-medium text-slate-600">
-                              {getTeamTodoSourceLabel(todo)}
-                            </span>
-                            <span className="text-slate-400 tabular-nums">{todoDueLabel(todo)}</span>
-                          </div>
-                          <p className="text-[13px] font-medium leading-5 text-[#17243a]">{todo.content}</p>
-                          {todo.caseNameSnapshot && (
-                            <p className="truncate text-[11.5px] text-slate-500">{todo.caseNameSnapshot}</p>
-                          )}
-                          <div className="flex items-center justify-between border-t border-[#f2f4f8] pt-2 text-[11.5px]">
-                            {todo.caseId ? (
-                              <button type="button" onClick={() => onEnterCase(todo.caseId!, 'deadlines')} className="text-slate-500 hover:text-[#17243a] hover:underline cursor-pointer">
-                                进入案件
-                              </button>
-                            ) : (
-                              <span className="text-slate-400">可拖至其他列改派</span>
+                      {typeFilter !== 'hearing_preservation' && col.items.map((todo) => {
+                        const conflict = hasTeamTodoConflict(todo, localConflictIds);
+                        const badge = getTeamTodoTakeoverBadgeLabel(todo, localConflictIds);
+                        const badgeClass = badge === '已接手'
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : badge === '待核对'
+                            ? 'bg-rose-50 text-rose-700'
+                            : badge === '待接手'
+                              ? 'bg-amber-50 text-amber-800'
+                              : 'bg-slate-100 text-slate-600';
+                        const canAccept = canAcceptTeamTodo(todo, operatorKey, localConflictIds) && canWriteTeam;
+                        const completeLabel = isActingForOtherAssignee(todo, operatorKey) ? '代为办结' : '办结';
+                        return (
+                          <article
+                            key={todo.todoId}
+                            draggable={canWriteTeam && !conflict}
+                            onDragStart={(e) => {
+                              e.dataTransfer.setData('text/team-todo-id', todo.todoId);
+                              setDraggingTodoId(todo.todoId);
+                            }}
+                            onDragEnd={() => { setDraggingTodoId(null); setDragOverKey(null); }}
+                            className="cursor-grab rounded-xl border border-[#e4e8ef] bg-white p-3.5 shadow-[0_1px_3px_rgba(23,36,58,0.03)] active:cursor-grabbing space-y-2"
+                          >
+                            <div className="flex items-center justify-between gap-2 text-[11px]">
+                              <div className="flex items-center gap-1.5">
+                                <span className={`rounded px-2 py-0.5 font-medium ${badgeClass}`} data-takeover-badge={badge}>{badge}</span>
+                                {todo.source !== 'workbench' && (
+                                  <span className="rounded bg-[#f5f7fa] px-2 py-0.5 font-medium text-slate-500">
+                                    {getTeamTodoSourceLabel(todo)}
+                                  </span>
+                                )}
+                              </div>
+                              <span className="text-slate-400 tabular-nums">{todoDueLabel(todo)}</span>
+                            </div>
+                            <p className="text-[13px] font-medium leading-5 text-[#17243a]">{todo.content}</p>
+                            {todo.caseNameSnapshot && (
+                              <p className="truncate text-[11.5px] text-slate-500">{todo.caseNameSnapshot}</p>
                             )}
-                            <button
-                              type="button"
-                              disabled={mutatingId === todo.todoId || !canWriteTeam || hasTeamTodoConflict(todo, localConflictIds)}
-                              onClick={() => void handleCompleteTodo(todo)}
-                              className="inline-flex items-center gap-1 font-medium text-[#9f1e3a] hover:underline cursor-pointer disabled:opacity-45"
-                            >
-                              <Check className="h-3 w-3" />办结
-                            </button>
-                          </div>
-                        </article>
-                      ))}
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#f2f4f8] pt-2 text-[11.5px]">
+                              <div className="flex items-center gap-2">
+                                {canAccept && (
+                                  <button
+                                    type="button"
+                                    title="确认接手该任务"
+                                    disabled={mutatingId === todo.todoId || !canWriteTeam}
+                                    onClick={() => void runEvent(todo, { type: 'accepted' })}
+                                    className="inline-flex items-center gap-1 rounded bg-[#fdf4f6] px-2 py-1 font-medium text-[#9f1e3a] hover:bg-[#f7e6eb] cursor-pointer disabled:opacity-45"
+                                  >
+                                    确认接手
+                                  </button>
+                                )}
+                                {todo.caseId ? (
+                                  <button type="button" onClick={() => onEnterCase(todo.caseId!, 'deadlines')} className="text-slate-500 hover:text-[#17243a] hover:underline cursor-pointer">
+                                    进入案件
+                                  </button>
+                                ) : !canAccept && <span className="text-slate-400">可拖拽或点改派</span>}
+                              </div>
+                              <div className="flex items-center gap-2.5">
+                                <button
+                                  type="button"
+                                  disabled={mutatingId === todo.todoId || !canWriteTeam || conflict}
+                                  onClick={() => openReassign(todo)}
+                                  className="font-medium text-slate-600 hover:text-[#17243a] hover:underline cursor-pointer disabled:opacity-45"
+                                >
+                                  改派
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={mutatingId === todo.todoId || !canWriteTeam || conflict}
+                                  onClick={() => void handleCompleteTodo(todo)}
+                                  className="inline-flex items-center gap-1 font-medium text-[#9f1e3a] hover:underline cursor-pointer disabled:opacity-45"
+                                >
+                                  <Check className="h-3 w-3" />{completeLabel}
+                                </button>
+                              </div>
+                            </div>
+                          </article>
+                        );
+                      })}
 
                       {memberEntries.map((entry) => (
                         <button
@@ -847,6 +930,19 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                         <span className="text-slate-400 tabular-nums">{todoDueLabel(todo)}</span>
                       </div>
                       <p className="text-[13px] font-medium text-[#17243a]">{todo.content}</p>
+                      <div className="flex items-center justify-between gap-2 border-t border-[#f4ebd8] pt-2 text-[11.5px]">
+                        {todo.caseId ? (
+                          <button type="button" onClick={() => onEnterCase(todo.caseId!, 'deadlines')} className="text-slate-500 hover:text-[#17243a] hover:underline cursor-pointer">进入案件</button>
+                        ) : <span className="text-slate-400">待分配</span>}
+                        <button
+                          type="button"
+                          disabled={mutatingId === todo.todoId || !canWriteTeam || hasTeamTodoConflict(todo, localConflictIds)}
+                          onClick={() => openReassign(todo)}
+                          className="font-medium text-slate-600 hover:text-[#17243a] hover:underline cursor-pointer disabled:opacity-45"
+                        >
+                          改派
+                        </button>
+                      </div>
                     </article>
                   ))}
 
@@ -863,9 +959,9 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
               <div className="space-y-4">
                 {!teamLoading && !teamOverview?.configured && (
                   <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-900">
-                    <span>尚未配置「团队待办」共享目录；以下暂按案件节点的承办人展示排期。配置后可启用跨机派活、拖拽改派与团队 Append-Only 协同。</span>
+                    <span>尚未配置「团队任务」共享目录；以下暂按案件节点的承办人展示排期。配置后可启用跨机派单、拖拽或按钮改派与多机同步。</span>
                     <button type="button" onClick={onOpenTeamTodosModal} className="btn-secondary shrink-0 px-3 py-1.5 text-xs cursor-pointer">
-                      前往配置团队待办
+                      前往配置团队任务
                     </button>
                   </div>
                 )}
@@ -1046,7 +1142,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
         )}
 
         <p className="text-center text-[11.5px] text-slate-400">
-          支持跨列拖拽重新分配负责人，所有团队任务状态变更走 Append-Only 不可变事件流，兼容坚果云多机协同。
+          提示：拖拽卡片或点击「改派」都可以重新分配负责人；每次变更都会留下时间线记录，多台电脑通过共享目录保持一致。
         </p>
       </div>
 
@@ -1055,7 +1151,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4 backdrop-blur-[1px]">
           <form onSubmit={(e) => void handleCreateTodo(e)} className="w-full max-w-md rounded-xl border border-[#dfe4eb] bg-white p-5 shadow-xl space-y-4">
             <div className="flex items-center justify-between">
-              <h2 className="text-[15px] font-semibold text-[#17243a]">新增团队任务 / 派活</h2>
+              <h2 className="text-[15px] font-semibold text-[#17243a]">新增任务</h2>
               <button type="button" onClick={() => setCreateOpen(false)} className="rounded p-1 text-slate-400 hover:bg-slate-100 cursor-pointer"><X className="h-4 w-4" /></button>
             </div>
             <label className="block space-y-1 text-xs text-slate-600">
@@ -1085,15 +1181,55 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                 ))}
               </select>
             </label>
+            {operationError && <p role="alert" className="rounded-md bg-rose-50 p-3 text-xs leading-5 text-rose-700">{operationError}</p>}
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setCreateOpen(false)} className="btn-secondary px-3.5 py-1.5 text-xs cursor-pointer">取消</button>
               <button type="submit" disabled={creating || !newContent.trim() || !canWriteTeam} className="brand-primary px-4 py-1.5 text-xs font-medium text-white cursor-pointer disabled:opacity-50">
-                {creating ? '保存中…' : createRequestRef.current ? '重试原请求' : '确认派发'}
+                {creating ? '保存中…' : createRequestRef.current ? '重试原请求' : '创建任务'}
               </button>
             </div>
           </form>
         </div>
       )}
+
+      {/* 显式改派弹窗（拖拽保留为快捷方式，不再是唯一路径） */}
+      {reassignTodoId && (() => {
+        const todo = teamOverview?.activeItems.find((item) => item.todoId === reassignTodoId);
+        if (!todo) return null;
+        const candidates = (teamOverview?.members || []).filter((member) => member.available && member.personKey !== todo.assignee);
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4 backdrop-blur-[1px]">
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!reassignTarget) return;
+                const ok = await handleReassignTodo(todo, reassignTarget);
+                if (ok) { setReassignTodoId(null); setReassignTarget(''); }
+              }}
+              className="w-full max-w-sm rounded-xl border border-[#dfe4eb] bg-white p-5 shadow-xl space-y-4"
+            >
+              <div className="flex items-center justify-between">
+                <h2 className="text-[15px] font-semibold text-[#17243a]">改派任务</h2>
+                <button type="button" onClick={() => setReassignTodoId(null)} aria-label="关闭改派弹窗" className="rounded p-1 text-slate-400 hover:bg-slate-100 cursor-pointer"><X className="h-4 w-4" /></button>
+              </div>
+              <p className="text-xs leading-5 text-slate-600">任务：{todo.content}</p>
+              <p className="text-[11px] text-slate-500">当前负责人：{teamTodoMemberName(teamOverview?.members || [], todo.assignee)}</p>
+              <label className="block space-y-1 text-xs text-slate-600">
+                <span>新负责人</span>
+                <select aria-label="选择新负责人" value={reassignTarget} onChange={(e) => setReassignTarget(e.target.value)} className="field-control w-full px-2.5 py-1.5 text-xs">
+                  <option value="">请选择新负责人</option>
+                  {candidates.map((member) => <option key={member.personKey} value={member.personKey}>{member.name}</option>)}
+                </select>
+              </label>
+              {operationError && <p role="alert" className="rounded-md bg-rose-50 p-3 text-xs leading-5 text-rose-700">{operationError}</p>}
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setReassignTodoId(null)} className="btn-secondary px-3.5 py-1.5 text-xs cursor-pointer">取消</button>
+                <button type="submit" disabled={!reassignTarget || mutatingId === todo.todoId || !canWriteTeam || hasTeamTodoConflict(todo, localConflictIds)} className="brand-primary px-4 py-1.5 text-xs font-medium text-white cursor-pointer disabled:opacity-50">确认改派</button>
+              </div>
+            </form>
+          </div>
+        );
+      })()}
     </div>
   );
 };

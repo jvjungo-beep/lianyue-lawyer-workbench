@@ -23,6 +23,7 @@ import { CaseDismissalPanel } from './CaseDismissalPanel';
 import { ContractReviewCleanupCard } from './ContractReviewCleanupCard';
 import { CrossMachineSyncCard } from './CrossMachineSyncCard';
 import { WechatAssistantCard } from './WechatAssistantCard';
+import { AutoReconcileCard } from './AutoReconcileCard';
 import { WorkAuthorSettings } from './WorkAuthorSettings';
 import { TeamTodoSettings } from './TeamTodoSettings';
 import { TeamCollabSettings } from './TeamCollabSettings';
@@ -39,9 +40,10 @@ interface SettingsModalProps {
   /** 从团队待办空态进入时直达对应菜单；缺省保持原有模型设置首页。 */
   requestedSection?: 'teamTodos';
   onNotify: (message: string) => void;
+  onCasesChanged?: () => unknown | Promise<unknown>;
 }
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, onClose, onUpdated, onOpenTasks, onTeamTodosChanged, requestedSection, onNotify }) => {
+export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, onClose, onUpdated, onOpenTasks, onTeamTodosChanged, requestedSection, onNotify, onCasesChanged }) => {
   const [section, setSection] = useState<SettingsSection>('models');
   const [saving, setSaving] = useState(false);
   const [chatProvider, setChatProvider] = useState<ModelProviderKind>('deepseek');
@@ -123,10 +125,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
   const save = async (e?: React.FormEvent) => {
     e?.preventDefault();
     setSaving(true);
+    const usesLawFirm = isLawFirmModelProvider(chatProvider);
+    const enteredKey = usesLawFirm ? lawFirmKey.trim() : chatKey.trim();
+    const receipts: string[] = [];
     try {
-      const usesLawFirm = isLawFirmModelProvider(chatProvider);
-      const enteredKey = usesLawFirm ? lawFirmKey.trim() : chatKey.trim();
-      const updated = await api.updateSettings({
+      // R17：模型设置与 OCR 密钥分别保存并逐服务回执；不自动改绑云端协作身份。
+      const modelSaved = await api.updateSettings({
         chatProvider,
         chatModel,
         chatBaseUrl,
@@ -141,31 +145,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
         visionBaseUrl: chatBaseUrl,
         visionApiKey: !usesLawFirm && enteredKey ? enteredKey : undefined,
         allowCloudModels: allowCloud,
-        mineruApiKey: mineruKey || undefined,
         unarchivedFolderPath: unarchivedFolder.trim()
+      }).then((value) => {
+        onUpdated(value);
+        setChatKey('');
+        setLawFirmKey('');
+        receipts.push('模型与隐私设置：已保存');
+        return value;
+      }).catch((err) => {
+        receipts.push(`模型与隐私设置：保存失败（${err instanceof Error ? err.message : String(err)}）；可单独重试`);
+        return null;
       });
-      onUpdated(updated);
-      const savedLawFirmKey = usesLawFirm ? enteredKey : '';
-      setChatKey('');
-      setLawFirmKey('');
-      setMineruKey('');
-      if (savedLawFirmKey.length >= 32) {
+      if (mineruKey.trim()) {
         try {
-          const existingCollab = await api.getCollabConfig();
-          const bound = await api.saveCollabConfig({
-            baseUrl: existingCollab.baseUrl || 'https://47.107.140.75:10443',
-            workspaceId: existingCollab.workspaceId || 'lianyue-pilot',
-            token: savedLawFirmKey
-          });
-          onNotify(`设置已保存；已用同一 Key 自动绑定云端协作身份：${bound.member.displayName}（${bound.member.role}）`);
-        } catch (collabErr) {
-          onNotify(`模型与 OCR 设置已保存；云端协作未自动绑定（${collabErr instanceof Error ? collabErr.message : String(collabErr)}）`);
+          const ocrSaved = await api.updateSettings({ mineruApiKey: mineruKey.trim() });
+          onUpdated(ocrSaved);
+          setMineruKey('');
+          receipts.push('OCR 密钥：已保存');
+        } catch (err) {
+          receipts.push(`OCR 密钥：保存失败（${err instanceof Error ? err.message : String(err)}）；原值未改，可单独重试`);
         }
-      } else {
-        onNotify('设置已保存；后续任务将使用新的模型与隐私策略');
       }
-    } catch (err) {
-      onNotify(`保存失败：${err instanceof Error ? err.message : String(err)}`);
+      if (modelSaved || receipts.some((line) => line.includes('已保存'))) {
+        onNotify(`${receipts.join('；')}。云端协作不会因保存模型设置而自动改绑，如需绑定请在「云端协作」明确选择。`);
+      } else {
+        onNotify(receipts.join('；'));
+      }
     } finally {
       setSaving(false);
     }
@@ -175,12 +180,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
     setTesting(true);
     setTestMessage(null);
     try {
-      if (mineruKey.trim()) {
-        const updated = await api.updateSettings({ mineruApiKey: mineruKey.trim() });
-        onUpdated(updated);
-        setMineruKey('');
-      }
-      const result = await api.testMineru();
+      // 仅测试所填临时值，不先落盘，不改动已保存的 OCR 设置。
+      const result = await api.testMineru(mineruKey.trim() || undefined);
       setTestMessage({ ok: result.ok, text: result.message });
     } catch (err) {
       setTestMessage({ ok: false, text: err instanceof Error ? err.message : String(err) });
@@ -191,7 +192,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
 
   const menu = [
     { key: 'author', label: '我的署名', hint: '工作日志登记身份' },
-    { key: 'teamTodos', label: '团队待办', hint: '目录、记录人与微信绑定' },
+    { key: 'teamTodos', label: '团队任务', hint: '目录、操作人与微信绑定' },
     { key: 'teamCollab', label: '云端协作', hint: '阿里云地址与个人 Key' },
     { key: 'models', label: '模型与密钥', hint: 'API Key、模型与隐私' },
     { key: 'retainer', label: '委托手续档案', hint: '律师名册与常用信息' },
@@ -500,6 +501,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
 
             {section === 'runtime' && (
               <>
+                <AutoReconcileCard onNotify={onNotify} onCasesChanged={onCasesChanged} />
                 <WechatAssistantCard onNotify={onNotify} />
                 <CrossMachineSyncCard onNotify={onNotify} />
                 <ContractReviewCleanupCard onNotify={onNotify} />

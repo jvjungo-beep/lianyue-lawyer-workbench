@@ -6,7 +6,8 @@ import {
   commandDraftId,
   commandDraftKey,
   readCommandDraft,
-  writeCommandDraft
+  writeCommandDraft,
+  writeStoredCommandCards
 } from './commandDraft';
 
 function memoryStorage(): Storage {
@@ -57,13 +58,13 @@ test('草稿按用户、案件与会话隔离，每次输入递增版本，旧�
 
 test('命令栏迟到结果只清同版本输入，失败卡支持展开/复制/核实并重试且不覆盖新输入', () => {
   const source = fs.readFileSync(new URL('./components/CaseCommandBar.tsx', import.meta.url), 'utf8');
-  assert.match(source, /clearCommandDraftIfRevision\(activeKey, draftRevision\)/);
+  assert.match(source, /clearCommandDraftIfRevision\(activeKey, draftRevision, raw\)/);
   assert.match(source, /迟到结果只移除本卡片，绝不清空当前输入/);
   assert.match(source, /readStoredCommandCards<CommandCard>/);
   assert.match(source, /writeStoredCommandCards\(commandCardsKey\(cardsKey\), cards\)/);
   assert.match(source, /cardsKey !== activeKey/);
   assert.match(source, /verifiedNotFound/);
-  assert.match(source, /setCards\(\(prev\) => prev\.filter\(\(item\) => item\.id !== card\.id\)\)/);
+  assert.match(source, /const next = prev\.filter\(\(item\) => item\.id !== card\.id\)/);
   assert.match(source, /本次请求未完成/);
   assert.match(source, /展开/);
   assert.match(source, /复制/);
@@ -87,4 +88,43 @@ test('A5 命令卡核实并重试直接按操作号查任务，未启动才换�
   assert.match(source, /核实并重试/);
   assert.doesNotMatch(source, /resendAsNew|verifyCard|retryCard/);
   assert.doesNotMatch(source, /getCollabOperation\(card\.operationId\)/);
+});
+
+test('R06 同案双窗各写 v1 时旧窗只能清自己的原文；存储失败返回假且不静默', () => {
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  const storage = memoryStorage();
+  (globalThis as { window?: unknown }).window = { localStorage: storage };
+  try {
+    const key = commandDraftKey('lawyer-1', 'case-a', 'thread-1');
+    const a = writeCommandDraft({ key, draftId: 'd1', ownerKey: 'lawyer-1', caseId: 'case-a', threadId: 'thread-1', text: '甲窗第一段' });
+    const b = writeCommandDraft({ key, draftId: 'd1', ownerKey: 'lawyer-1', caseId: 'case-a', threadId: 'thread-1', text: '乙窗第一段' });
+    assert.equal(a?.revision, 1);
+    assert.equal(b?.revision, 1, '两窗从空白各自得到 v1');
+    assert.equal(clearCommandDraftIfRevision(key, 1, '甲窗第一段'), false, '旧窗不得清除乙窗的不同原文');
+    assert.equal(readCommandDraft(key)?.text, '乙窗第一段');
+    assert.equal(clearCommandDraftIfRevision(key, 1, '乙窗第一段'), true);
+    assert.equal(readCommandDraft(key), null);
+
+    const originalSetItem = storage.setItem;
+    (storage as { setItem: Storage['setItem'] }).setItem = () => { throw new Error('QuotaExceeded'); };
+    assert.equal(writeStoredCommandCards('cards-key', [{ id: 'c1' }]), false, '写卡失败必须可感知');
+    (storage as { setItem: Storage['setItem'] }).setItem = originalSetItem;
+    assert.equal(writeStoredCommandCards('cards-key', [{ id: 'c1' }]), true);
+  } finally {
+    if (originalWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window?: unknown }).window = originalWindow;
+  }
+});
+
+test('R06 待发卡先持久化再清草稿，缺主体旧卡不混入当前会话，失败卡存储失败保留原文', () => {
+  const source = fs.readFileSync(new URL('./components/CaseCommandBar.tsx', import.meta.url), 'utf8');
+  assert.match(source, /const cardSaved = writeStoredCommandCards\(commandCardsKey\(activeKey\), nextCards\)/);
+  assert.match(source, /if \(cardSaved && latestInputRef\.current === raw\)/);
+  assert.match(source, /card\.key === activeKey/);
+  assert.match(source, /card\.caseId === caseId/);
+  assert.match(source, /card\.threadId \|\| 'default'\) === \(threadId \|\| 'default'\)/);
+  assert.match(source, /失败卡未能写入本机存储/);
+  assert.match(source, /setInput\(card\.rawInput\)/);
+  assert.match(source, /clearCommandDraftIfRevision\(card\.key, card\.draftRevision, card\.rawInput\)/);
+  assert.match(source, /未送达可按原意图|原稿仍保留在输入框/);
 });

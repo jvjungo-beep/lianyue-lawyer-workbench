@@ -777,3 +777,228 @@ test('独立成员目录绑定仅保存在本机，改名仍识别 UUID，禁止
   await rejectsStatus(createTeamTodo({ recordedByPersonKey: person.personKey, source: 'workbench',
     operationId: 'unsafe-path', content: '检查 C:\\Users\\test\\file.pdf' }), 400);
 });
+
+test('R09 接手确认仅当前受派人可追加 accepted：只推进版本不办结，改派后需重新确认，评论独立保留', async () => {
+  const created = await createTeamTodo({
+    content: 'R09接手确认测试待办',
+    recordedByPersonKey: fixture.zhang.personKey,
+    assigneePersonKey: fixture.zhang.personKey,
+    operationId: 'r09-create-1',
+    source: 'workbench'
+  } as CreateTeamTodoInput);
+  await rejectsStatus(addTeamTodoEvent(created.todoId, {
+    type: 'accepted', operatorPersonKey: fixture.li.personKey, operationId: 'r09-li-accept',
+    requireCurrentBase: true, baseStatusEventId: null
+  } as AddTeamTodoEventInput), 403);
+  const accepted = await addTeamTodoEvent(created.todoId, {
+    type: 'accepted', operatorPersonKey: fixture.zhang.personKey, operationId: 'r09-zhang-accept',
+    requireCurrentBase: true, baseStatusEventId: null
+  } as AddTeamTodoEventInput);
+  assert.equal(accepted.status, 'pending');
+  assert.equal(accepted.active, true);
+  assert.equal(accepted.assignee, fixture.zhang.personKey);
+  assert.equal(accepted.events.at(-1)?.type, 'accepted');
+  const acceptedEventId = accepted.events.at(-1)!.eventId;
+  assert.equal(acceptedEventId, latestStatusEvent(accepted));
+
+  // 同一旧 base 的接手/改派竞争：只允许一项成功。
+  await rejectsStatus(addTeamTodoEvent(created.todoId, {
+    type: 'accepted', operatorPersonKey: fixture.zhang.personKey, operationId: 'r09-zhang-accept-old-base',
+    requireCurrentBase: true, baseStatusEventId: null
+  } as AddTeamTodoEventInput), 409);
+  await rejectsStatus(addTeamTodoEvent(created.todoId, {
+    type: 'reassigned', operatorPersonKey: fixture.zhang.personKey, operationId: 'r09-reassign-old-base',
+    assigneePersonKey: fixture.li.personKey, requireCurrentBase: true, baseStatusEventId: null
+  } as AddTeamTodoEventInput), 409);
+
+  const reassigned = await addTeamTodoEvent(created.todoId, {
+    type: 'reassigned', operatorPersonKey: fixture.zhang.personKey, operationId: 'r09-reassign-li',
+    assigneePersonKey: fixture.li.personKey, requireCurrentBase: true, baseStatusEventId: acceptedEventId
+  } as AddTeamTodoEventInput);
+  assert.equal(reassigned.assignee, fixture.li.personKey);
+  assert.equal(reassigned.status, 'pending');
+  // 改派后旧受派人不能再按旧版本接手；新受派人必须重新确认。
+  await rejectsStatus(addTeamTodoEvent(created.todoId, {
+    type: 'accepted', operatorPersonKey: fixture.zhang.personKey, operationId: 'r09-zhang-old-assignee',
+    requireCurrentBase: true, baseStatusEventId: acceptedEventId
+  } as AddTeamTodoEventInput), 409);
+  const reassignedEventId = reassigned.events.at(-1)!.eventId;
+  await rejectsStatus(addTeamTodoEvent(created.todoId, {
+    type: 'accepted', operatorPersonKey: fixture.li.personKey, operationId: 'r09-li-stale-base',
+    requireCurrentBase: true, baseStatusEventId: acceptedEventId
+  } as AddTeamTodoEventInput), 409);
+  const reaccepted = await addTeamTodoEvent(created.todoId, {
+    type: 'accepted', operatorPersonKey: fixture.li.personKey, operationId: 'r09-li-accept-current',
+    requireCurrentBase: true, baseStatusEventId: reassignedEventId
+  } as AddTeamTodoEventInput);
+  assert.equal(reaccepted.assignee, fixture.li.personKey);
+  assert.equal(reaccepted.events.at(-1)?.type, 'accepted');
+
+  // 评论独立追加，不带 base，两人并发评论都保留。
+  const comment1 = await Promise.all([
+    addTeamTodoEvent(created.todoId, {
+      type: 'comment', operatorPersonKey: fixture.zhang.personKey, operationId: 'r09-comment-a', content: '甲评论'
+    } as AddTeamTodoEventInput),
+    addTeamTodoEvent(created.todoId, {
+      type: 'comment', operatorPersonKey: fixture.li.personKey, operationId: 'r09-comment-b', content: '乙评论'
+    } as AddTeamTodoEventInput)
+  ]);
+  const final = comment1[1];
+  assert.deepEqual(
+    final.events.filter((event) => event.type === 'comment').map((event) => event.content).sort(),
+    ['乙评论', '甲评论'].sort()
+  );
+  assert.equal(final.status, 'pending');
+  assert.equal(final.assignee, fixture.li.personKey);
+});
+
+test('v0.189 排除非成员文件夹：候选列表、成员发现、当前操作人与恢复保持原身份', async () => {
+  for (const name of ['模板', '03案件库', '待办事项']) fs.mkdirSync(path.join(fixture.workLogRoot, name));
+  const initialConfig = await getTeamTodoConfig();
+  assert.deepEqual(initialConfig.excludedMemberFolders, []);
+  assert.deepEqual(
+    initialConfig.members.filter(m => m.available).map(m => m.name).sort(),
+    ['03案件库', '张律师', '李律师', '待办事项', '模板'].sort()
+  );
+  const initialCandidates = initialConfig.memberFolderCandidates!;
+  assert.deepEqual(initialCandidates.map(c => c.name).sort(), ['03案件库', '张律师', '李律师', '待办事项', '模板'].sort());
+  assert.ok(initialCandidates.every(c => !c.excluded && c.available));
+  assert.ok(!JSON.stringify(initialCandidates).includes(fixture.root), '候选列表不得泄漏本机绝对路径');
+
+  const zhang = initialConfig.members.find(m => m.name === '张律师')!;
+  await updateTeamTodoConfig({ currentOperatorPersonKey: zhang.personKey });
+  assert.equal((await getTeamTodoOverview()).currentOperator?.personKey, zhang.personKey);
+
+  // 排除非成员文件夹与当前操作人文件夹：只保留勾选的李律师；当前操作人被清空。
+  const excluded = await updateTeamTodoConfig({ excludedMemberFolders: ['模板', '03案件库', '待办事项', '张律师'] });
+  assert.deepEqual(excluded.excludedMemberFolders, ['模板', '03案件库', '待办事项', '张律师']);
+  assert.equal(excluded.currentOperatorPersonKey, null, '当前操作人所在文件夹被排除后必须清空');
+  assert.deepEqual(excluded.members.filter(m => m.available).map(m => m.name), ['李律师']);
+  assert.ok(!excluded.members.some(m => m.name === '张律师'), '被排除的历史成员不得继续作为成员返回');
+  const excludedCandidates = excluded.memberFolderCandidates!;
+  assert.deepEqual(
+    excludedCandidates.filter(c => c.excluded).map(c => c.name).sort(),
+    ['03案件库', '张律师', '待办事项', '模板'].sort()
+  );
+  assert.ok(excludedCandidates.find(c => c.name === '李律师')?.excluded === false);
+
+  const overview = await getTeamTodoOverview();
+  assert.deepEqual(overview.members.filter(m => m.available).map(m => m.name), ['李律师']);
+  assert.equal(overview.currentOperator, undefined);
+  const refreshed = await getTeamTodoConfig();
+  assert.deepEqual(refreshed.excludedMemberFolders, ['模板', '03案件库', '待办事项', '张律师']);
+  assert.deepEqual(refreshed.members.filter(m => m.available).map(m => m.name), ['李律师']);
+  // 持久化在私有配置，不进入共享目录。
+  const persisted = JSON.parse(fs.readFileSync(path.join(fixture.deviceA, 'team-todos.json'), 'utf8')) as Record<string, unknown>;
+  assert.deepEqual(persisted.excludedMemberFolders, ['模板', '03案件库', '待办事项', '张律师']);
+  assert.equal(fs.existsSync(path.join(fixture.todoRoot, 'team-todos.json')), false);
+  // 被排除成员不可被选为操作人、绑定微信或写入待办。
+  await rejectsStatus(updateTeamTodoConfig({ currentOperatorPersonKey: zhang.personKey }), 400);
+  await rejectsStatus(bindWechatUser('excluded-wechat-user', zhang.personKey), 400);
+  await rejectsStatus(createTeamTodo({
+    content: '被排除成员不得作为记录人', recordedByPersonKey: zhang.personKey,
+    operationId: 'excluded-recorder', source: 'workbench'
+  }), 400);
+
+  // 重新纳入：同一个 personKey / memberUuid 恢复，不制造重复身份。
+  const restored = await updateTeamTodoConfig({ excludedMemberFolders: ['模板', '03案件库', '待办事项'] });
+  const restoredZhang = restored.members.find(m => m.name === '张律师');
+  assert.ok(restoredZhang?.available);
+  assert.equal(restoredZhang.personKey, zhang.personKey);
+  assert.equal(restoredZhang.memberUuid, zhang.memberUuid);
+  assert.equal(restored.members.filter(m => m.name === '张律师').length, 1);
+  assert.equal(restored.members.length, 2);
+});
+
+test('v0.189 排除列表校验、NFC 去重与变更 workLogRoot 清空', async () => {
+  const invalidValues: unknown[] = [
+    '模板', [''], ['   '], ['a/b'], ['a\\b'], ['.'], ['..'], [10], ['x'.repeat(201)],
+    Array.from({ length: 201 }, (_, index) => `dir-${index}`)
+  ];
+  for (const value of invalidValues) {
+    await rejectsStatus(updateTeamTodoConfig({ excludedMemberFolders: value as string[] }), 400);
+  }
+  // 非法请求不得改写已有排除列表。
+  await updateTeamTodoConfig({ excludedMemberFolders: ['模板'] });
+  await rejectsStatus(updateTeamTodoConfig({ excludedMemberFolders: ['../越界'] }), 400);
+  assert.deepEqual((await getTeamTodoConfig()).excludedMemberFolders, ['模板']);
+
+  // NFD / NFC 归一化后去重，目录名按 NFC 匹配。
+  fs.mkdirSync(path.join(fixture.workLogRoot, 'Café'));
+  const normalized = await updateTeamTodoConfig({
+    excludedMemberFolders: [' Caf\u00e9 ', 'Cafe\u0301']
+  });
+  assert.deepEqual(normalized.excludedMemberFolders, ['Café']);
+  assert.ok(!normalized.members.some(m => m.name === 'Café'));
+  const persisted = JSON.parse(fs.readFileSync(path.join(fixture.deviceA, 'team-todos.json'), 'utf8')) as { excludedMemberFolders: string[] };
+  assert.deepEqual(persisted.excludedMemberFolders, ['Café']);
+
+  // 变更 workLogRoot 清空排除列表，并保持清空独立成员目录与当前操作人的既有语义。
+  const explicit = path.join(fixture.root, 'explicit-member');
+  fs.mkdirSync(explicit);
+  await updateTeamTodoConfig({ memberFolders: [explicit], currentOperatorPersonKey: fixture.zhang.personKey });
+  const secondRoot = path.join(fixture.root, 'new-work-logs');
+  fs.mkdirSync(path.join(secondRoot, '王律师'), { recursive: true });
+  const switched = await updateTeamTodoConfig({ workLogRoot: secondRoot });
+  assert.deepEqual(switched.excludedMemberFolders, []);
+  assert.equal(switched.memberFolders?.length ?? 0, 0);
+  assert.equal(switched.currentOperatorPersonKey, null);
+  assert.deepEqual(switched.members.filter(m => m.available).map(m => m.name), ['王律师']);
+  const persistedAfterSwitch = JSON.parse(fs.readFileSync(path.join(fixture.deviceA, 'team-todos.json'), 'utf8')) as Record<string, unknown>;
+  assert.deepEqual(persistedAfterSwitch.excludedMemberFolders, []);
+  assert.equal('memberFolderCandidates' in persistedAfterSwitch, false);
+  assert.equal('discoveryWarning' in persistedAfterSwitch, false);
+});
+
+test('v0.189 历史待办引用被排除成员时给出明确 issue 且不改派，恢复后消除', async () => {
+  const created = await createTeamTodo({
+    content: '排除成员的历史任务', recordedByPersonKey: fixture.li.personKey,
+    assigneePersonKey: fixture.zhang.personKey, operationId: 'excluded-history-todo', source: 'workbench'
+  });
+  await updateTeamTodoConfig({ excludedMemberFolders: ['张律师'] });
+  let overview = await getTeamTodoOverview();
+  assert.ok(!overview.members.some(m => m.name === '张律师'));
+  const item = overview.activeItems.find(entry => entry.todoId === created.todoId);
+  assert.ok(item, '历史待办不得静默丢失');
+  assert.equal(item.assignee, fixture.zhang.personKey, '不得静默改派历史待办');
+  assert.equal(item.recordedBy, fixture.li.personKey);
+  const excludedIssues = overview.issues.filter(issue => issue.todoId === created.todoId);
+  assert.ok(excludedIssues.some(issue => issue.code === 'excluded_member' && issue.message.includes('张律师') && issue.message.includes('张律师')));
+  assert.ok(!excludedIssues.some(issue => issue.code === 'unknown_member'), '被排除成员应给出专有 issue 而不是泛化为未知成员');
+
+  await updateTeamTodoConfig({ excludedMemberFolders: [] });
+  overview = await getTeamTodoOverview();
+  assert.ok(overview.members.some(m => m.name === '张律师' && m.available));
+  assert.ok(!overview.issues.some(issue => issue.todoId === created.todoId && issue.code === 'excluded_member'));
+  const restoredItem = overview.activeItems.find(entry => entry.todoId === created.todoId);
+  assert.equal(restoredItem?.assignee, fixture.zhang.personKey);
+});
+
+test('v0.189 显式 memberFolders 独立目录是显式纳入，不受根目录排除名单影响', async () => {
+  const explicitRoot = path.join(fixture.root, 'explicit-share');
+  const explicitMember = path.join(explicitRoot, '模板');
+  fs.mkdirSync(explicitMember, { recursive: true });
+  const updated = await updateTeamTodoConfig({
+    memberFolders: [explicitMember],
+    excludedMemberFolders: ['模板']
+  });
+  const member = updated.members.find(m => m.name === '模板');
+  assert.ok(member?.available, '显式独立成员目录不得因同名排除项被隐藏');
+  assert.ok(updated.members.some(m => m.name === '张律师' && m.available));
+  assert.ok(updated.members.some(m => m.name === '李律师' && m.available));
+});
+
+
+test('v0.189 排除全部候选文件夹时成员列表为空且状态明确，恢复可回', async () => {
+  const zhang = (await getTeamTodoConfig()).members.find(m => m.name === '张律师')!;
+  await updateTeamTodoConfig({ currentOperatorPersonKey: zhang.personKey });
+  const allExcluded = await updateTeamTodoConfig({ excludedMemberFolders: ['张律师', '李律师'] });
+  assert.equal(allExcluded.members.length, 0);
+  assert.equal(allExcluded.currentOperatorPersonKey, null);
+  assert.ok(allExcluded.memberFolderCandidates?.every(c => c.excluded && c.available));
+  const overview = await getTeamTodoOverview();
+  assert.deepEqual(overview.members, []);
+  assert.equal(overview.currentOperator, undefined);
+  const restored = await updateTeamTodoConfig({ excludedMemberFolders: [] });
+  assert.deepEqual(restored.members.filter(m => m.available).map(m => m.name).sort(), ['张律师', '李律师']);
+});

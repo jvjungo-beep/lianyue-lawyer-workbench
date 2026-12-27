@@ -3,7 +3,7 @@ import { canonicalJson, sha256Text } from './fingerprint.js';
 import { AppError } from './errors.js';
 
 interface TokenPayload {
-  kind: 'event_cursor' | 'snapshot_page' | 'version_page' | 'deleted_page';
+  kind: 'event_cursor' | 'snapshot_page' | 'version_page' | 'deleted_page' | 'work_log_page' | 'audit_page';
   [key: string]: unknown;
 }
 

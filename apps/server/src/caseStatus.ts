@@ -3,6 +3,7 @@ import { getCaseRow } from './db.js';
 import { ensureCaseIdentityBinding } from './caseIdentity.js';
 import { mergePortableProfile, portableIdFromProfile, readPortableCaseMetadata } from './casePortableMetadata.js';
 import { persistCaseProfile, updateCaseProfile } from './caseManager.js';
+import { resolveInheritedFolderStatus } from './caseFolderMarkers.js';
 
 // 结案与归档是两个独立动作。真实归档尚未上线，结案仅写案件文件夹中的
 // case_profile.json；严禁移动目录、整理 PDF 或把结案当作已归档。
@@ -14,6 +15,13 @@ export function updateCaseWorkStatus(caseId: string, workStatus: CaseWorkStatus)
   if (!row) throw new Error('案件不存在');
   if (workStatus === 'archived') throw new Error('归档功能尚未上线，请先只做结案处理');
   if (!VALID_WORK_STATUSES.includes(workStatus)) throw new Error('不支持的案件状态');
+  const inherited = resolveInheritedFolderStatus(row.profile, row.rootPath);
+  if (inherited.workStatus && workStatus !== inherited.workStatus) {
+    const reason = inherited.source === 'closed'
+      ? '该案卷位于已结案母文件夹下，状态跟随为结案待归档；如需恢复在办，请先移出或将母文件夹改名去除已结案标记'
+      : '该案卷位于未收案母文件夹下，状态跟随为准备立案；如需设为在办，请先移出或将母文件夹改名去除未收案标记';
+    throw new Error(reason);
+  }
   if (workStatus === 'pending_archive') {
     const disk = readPortableCaseMetadata(row.rootPath);
     const portableId = ensureCaseIdentityBinding(caseId, portableIdFromProfile(disk?.profile));

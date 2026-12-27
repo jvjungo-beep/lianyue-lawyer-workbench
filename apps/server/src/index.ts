@@ -15,6 +15,7 @@ import {
 import { closeDb, getDb } from './db.js';
 import { closeAllCaseWatchers } from './caseManager.js';
 import { startIncrementalCaseScanner, stopIncrementalCaseScanner } from './incrementalCaseScanner.js';
+import { startAutoCaseReconcile, stopAutoCaseReconcile } from './modules/caseManagement/autoReconcileService.js';
 import { syncLedgerFiles } from './ledgerService.js';
 import { flushLedgerRefresh, reconcileInterruptedTaskRuns } from './workflowService.js';
 import { closeAllDshHarnesses } from './dshBridge.js';
@@ -24,6 +25,7 @@ import { AgentApprovalError } from './agentApprovals.js';
 import { registerAllAgentExecutors } from './agentApprovalExecutors.js';
 import { startWechatChannel, stopWechatChannel } from './wechatChannel/service.js';
 import { isWorkbenchOrigin, registerLocalApiGuard } from './localApiGuard.js';
+import { getWorkbenchBootstrapTicketForLauncher, workbenchBootstrapTicketFromEnv } from './workbenchSession.js';
 import { closeCriminalReviewService } from './criminalReviewService.js';
 import { registerSystemRoutes } from './routes/system.js';
 import { registerIntakeRoutes } from './routes/intake.js';
@@ -77,6 +79,7 @@ export async function createApp() {
       await closeAllDshHarnesses();
       await closeCriminalReviewService();
       await stopIncrementalCaseScanner();
+      await stopAutoCaseReconcile();
       await closeAllCaseWatchers();
       stopWechatChannel();
       await flushLedgerRefresh().catch(() => undefined);
@@ -96,7 +99,7 @@ export async function createApp() {
   await app.register(cors, {
     delegator: (req, callback) => callback(null, {
       origin: Boolean(req.headers.origin && isWorkbenchOrigin(req.headers.origin, req.headers.host)),
-      allowedHeaders: ['Content-Type', 'X-Litigation-Workbench', 'X-Source-Sha'],
+      allowedHeaders: ['Content-Type', 'X-Litigation-Workbench', 'X-Litigation-CSRF-Token', 'X-Source-Sha'],
       exposedHeaders: ['X-Source-Sha']
     })
   });
@@ -147,6 +150,7 @@ export async function createApp() {
   }
 
   startIncrementalCaseScanner();
+  startAutoCaseReconcile();
   startWechatChannel();
   return app;
 }
@@ -174,6 +178,11 @@ async function startServer() {
     console.log(
       `[连越律师工作台 Server] listening on http://127.0.0.1:${runtimeConfig.port} | storage=${runtimeConfig.caseStorageRoot} | engine=${runtimeConfig.agentEngine} | model=${runtimeConfig.chatModel}`
     );
+    if (!workbenchBootstrapTicketFromEnv()) {
+      console.log(
+        `[连越律师工作台 Server] 首次打开请使用一次性启动地址（敏感信息，请勿将 stdout 重定向到共享/低权限日志）：http://127.0.0.1:${runtimeConfig.port}/#wb_bootstrap=${getWorkbenchBootstrapTicketForLauncher()}`
+      );
+    }
   } catch (error) {
     if (app) await app.close().catch(() => undefined);
     else releaseStartupLock();

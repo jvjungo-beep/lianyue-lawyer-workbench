@@ -1,7 +1,8 @@
 import { DRAFTING_PARTY_ROLES, DRAFTING_PARTY_ROLE_PATTERN, draftingRoleText, draftingWholePartyRole } from '@litigation/shared';
+import type { DraftingSourceMeta } from './sourceExcerpt';
 import { caseValueConflict, caseWord } from './templateCaseScope';
 
-export type Source = { name: string; text: string; docId?: string };
+export type Source = { name: string; text: string; docId?: string; meta?: DraftingSourceMeta };
 export type Hit = { index: number; value: string; quote: string; location: string; source: number };
 export const TEMPLATE_PARTY_ROLES = DRAFTING_PARTY_ROLES;
 const casePrefix = '(?:' + caseWord + '|[（(]\\s*' + caseWord + '\\s*[）)])\\s*';

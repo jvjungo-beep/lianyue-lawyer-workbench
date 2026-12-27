@@ -20,7 +20,9 @@ const { computeSha256, createNewCase, closeAllCaseWatchers } = await import('../
 const {
   commitIntakeAssignments,
   getIntakeCommitOperation,
-  retryIntakeCommitStep
+  listPendingIntakeCommitOperations,
+  retryIntakeCommitStep,
+  saveCommitOperationRecord
 } = await import('../intakeEngine.js');
 
 beforeEach(async () => {
@@ -396,4 +398,91 @@ test('B2 归档成功且暂存已清理后，同操作号重试直接返回原�
   assert.equal(replay.results[0].ok, true, replay.results[0].error);
   assert.equal(replay.results[0].docId, first.results[0].docId);
   assert.equal(replay.results[0].operationId, 'op-replay-after-cleanup');
+});
+
+test('N07 同号原参清暂存可回放，换案/换目录/改勾选/换件均 409 且零新增', async () => {
+  const { profile } = createNewCase({ caseName: 'N07 回放核对案' });
+  const other = createNewCase({ caseName: 'N07 另一目标案' });
+  seedJudgmentBundle('intake_n07_replay', profile.caseId, profile.caseName);
+  const base = {
+    intakeId: 'intake_n07_replay', caseId: profile.caseId,
+    targetFolderPath: '04_法院程序文件/03_裁定书与判决书',
+    fileName: '合成判决书.pdf', confirmHearing: true, confirmPreservation: true,
+    confirmAppeal: true, operationId: 'op-n07-replay'
+  };
+  const first = await commitIntakeAssignments([base]);
+  assert.equal(first.results[0].ok, true, first.results[0].error);
+  const docId = first.results[0].docId;
+  const deadlineCount = (getDb().prepare('SELECT COUNT(*) AS n FROM deadlines WHERE case_id=?').get(profile.caseId) as { n: number }).n;
+  assert.equal(fs.existsSync(path.join(runtimeConfig.caseStorageRoot, '.intake_staging', 'intake_n07_replay')), false);
+
+  const replay = await commitIntakeAssignments([base]);
+  assert.equal(replay.results[0].ok, true, replay.results[0].error);
+  assert.equal(replay.results[0].docId, docId);
+
+  const variants: Array<[string, Record<string, unknown>]> = [
+    ['换案', { ...base, caseId: other.profile.caseId }],
+    ['换目录', { ...base, targetFolderPath: '收件箱' }],
+    ['删勾选', { ...base, confirmHearing: false }],
+    ['改文件名', { ...base, fileName: '另一个名字.pdf' }]
+  ];
+  for (const [label, payload] of variants) {
+    const res = await commitIntakeAssignments([payload as never]);
+    assert.equal(res.results[0].ok, false, label);
+    assert.match(res.results[0].error || '', /另一次|操作号|摘要/, label);
+    assert.equal(getDb().prepare('SELECT COUNT(*) AS n FROM deadlines WHERE case_id=?').get(profile.caseId)?.n, deadlineCount, `${label}: 不得新增提醒`);
+    assert.equal(listPendingIntakeCommitOperations().some((item) => item.operationId === 'op-n07-replay' && !item.result), false);
+  }
+  assert.equal(getDb().prepare('SELECT COUNT(*) AS n FROM documents WHERE case_id=?').get(profile.caseId)?.n, 1);
+
+  // 同暂存 ID 换件：已成功后暂存目录被再次放入不同内容，也绝不能回旧成功。
+  seedJudgmentBundle('intake_n07_replay', profile.caseId, profile.caseName);
+  const rawPath = path.join(runtimeConfig.caseStorageRoot, '.intake_staging', 'intake_n07_replay', '合成判决书.pdf');
+  fs.writeFileSync(rawPath, Buffer.from('%PDF-1.7\ndifferent file\n%%EOF'));
+  const swapped = await commitIntakeAssignments([base]);
+  assert.equal(swapped.results[0].ok, false);
+  assert.match(swapped.results[0].error || '', /更换|无法核验/);
+  assert.equal((getDb().prepare('SELECT COUNT(*) AS n FROM documents WHERE case_id=?').get(profile.caseId) as { n: number }).n, 1);
+});
+
+test('R07 文件已入卷但提醒步骤未展开时，重开精确列出余项并可只补缺失项', async () => {
+  const { profile } = createNewCase({ caseName: 'R07 提醒占位恢复案' });
+  seedJudgmentBundle('intake_r07_crash', profile.caseId, profile.caseName);
+  const committed = await commitIntakeAssignments([{
+    intakeId: 'intake_r07_crash', caseId: profile.caseId,
+    targetFolderPath: '04_法院程序文件/03_裁定书与判决书',
+    fileName: '合成判决书.pdf', confirmHearing: true, confirmPreservation: true,
+    operationId: 'op-r07-crash'
+  }]);
+  assert.equal(committed.results[0].ok, true, committed.results[0].error);
+  const record = getIntakeCommitOperation('op-r07-crash')!;
+  const fileStep = record.steps.find((step) => step.stepId === 'file-1')!;
+  const hearingStep = record.steps.find((step) => step.stepId === 'hearing-1')!;
+  // 模拟在首提醒完成后、其余提醒尚未展开时进程断电（steps 只剩 file+hearing，计划仍完整）。
+  const crashed = { ...record, steps: [fileStep, hearingStep] } as typeof record;
+  delete crashed.result;
+  saveCommitOperationRecord(crashed);
+
+  const pending = listPendingIntakeCommitOperations().find((item) => item.operationId === 'op-r07-crash');
+  assert.ok(pending, '文件/首提醒已成功但余项未展开的记录必须进入待补办');
+  const stateOf = (stepId: string) => pending!.steps.find((step) => step.stepId === stepId)?.state;
+  assert.equal(stateOf('file-1'), 'committed');
+  assert.equal(stateOf('hearing-1'), 'committed');
+  assert.equal(stateOf('preservation-1'), 'not_applied');
+  assert.equal(stateOf('preservation-2'), 'not_applied');
+  assert.equal(stateOf('appeal-1'), 'not_applied');
+  assert.equal(pending!.steps.length, 5, '完整计划与已存步骤求差，精确列余项');
+
+  // 重开读取也保持同一余项集合；补办两次幂等，不重复新增且之后不再挂起。
+  const beforeDeadlines = (getDb().prepare('SELECT COUNT(*) AS n FROM deadlines WHERE case_id=?').get(profile.caseId) as { n: number }).n;
+  const reopened = getIntakeCommitOperation('op-r07-crash')!;
+  assert.equal(reopened.steps.length, 5);
+  const r1 = await retryIntakeCommitStep('op-r07-crash', 'appeal-1');
+  assert.equal(r1?.ok, true);
+  assert.equal(r1?.state, 'already_exists');
+  const r2 = await retryIntakeCommitStep('op-r07-crash', 'appeal-1');
+  assert.equal(r2?.ok, true);
+  assert.equal(r2?.state, 'already_exists');
+  assert.equal((getDb().prepare('SELECT COUNT(*) AS n FROM deadlines WHERE case_id=?').get(profile.caseId) as { n: number }).n, beforeDeadlines);
+  assert.equal(getIntakeCommitOperation('op-r07-crash')?.steps.length, 5);
 });

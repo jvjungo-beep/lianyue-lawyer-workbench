@@ -3,8 +3,10 @@ import type {
   AddTeamTodoEventInput,
   CreateTeamTodoInput,
   TeamPerson,
+  TeamTodoConfig,
   TeamTodoEvent,
   TeamTodoItem,
+  TeamTodoMemberFolderCandidate,
   TeamTodoOverview
 } from '@litigation/shared';
 
@@ -17,6 +19,7 @@ export type {
   TeamTodoEvent,
   TeamTodoEventType,
   TeamTodoItem,
+  TeamTodoMemberFolderCandidate,
   TeamTodoOverview,
   TeamTodoStatus
 } from '@litigation/shared';
@@ -66,6 +69,12 @@ export function beginTeamScheduleBackgroundRead<T extends TeamScheduleErrorChann
 
 export const TEAM_TODO_SETTINGS_CHANGED_EVENT = 'litigation:team-todo-settings-changed';
 
+export function subscribeTeamTodoSettingsChanged(handler: () => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  window.addEventListener(TEAM_TODO_SETTINGS_CHANGED_EVENT, handler);
+  return () => window.removeEventListener(TEAM_TODO_SETTINGS_CHANGED_EVENT, handler);
+}
+
 export function teamTodoMemberName(members: TeamPerson[], personKey?: string | null): string {
   if (!personKey) return '未指定';
   if (personKey === WECHAT_UNBOUND_PERSON_KEY) return WECHAT_UNBOUND_PERSON_NAME;
@@ -112,8 +121,63 @@ export function getTeamTodoBaseStatusEventId(item: TeamTodoItem): string | undef
   return getLatestTeamTodoStatusEvent(item)?.eventId;
 }
 
+/** 接手只推进状态版本；旧端没有 statusVersion 时按非评论事件数回退显示。 */
+export function getTeamTodoStatusVersion(item: TeamTodoItem): number {
+  if (typeof item.statusVersion === 'number' && Number.isFinite(item.statusVersion)) return item.statusVersion;
+  return item.events.filter((event) => event.type !== 'comment').length;
+}
+
+export type TeamTodoTakeoverState = 'none' | 'unassigned' | 'pending' | 'accepted';
+
+export function getTeamTodoTakeoverState(item: TeamTodoItem): TeamTodoTakeoverState {
+  if (!item.active || item.status !== 'pending') return 'none';
+  if (!item.assignee || item.assignee === 'unassigned') return 'unassigned';
+  const latest = getLatestTeamTodoStatusEvent(item);
+  return latest?.type === 'accepted' ? 'accepted' : 'pending';
+}
+
+export function canAcceptTeamTodo(
+  item: TeamTodoItem,
+  operatorPersonKey: string,
+  localConflictIds?: ReadonlySet<string>
+): boolean {
+  return Boolean(operatorPersonKey)
+    && item.active
+    && item.status === 'pending'
+    && item.assignee === operatorPersonKey
+    && getTeamTodoTakeoverState(item) === 'pending'
+    && !hasTeamTodoConflict(item, localConflictIds);
+}
+
 export function hasTeamTodoConflict(item: TeamTodoItem, localConflictIds?: ReadonlySet<string>): boolean {
   return item.status === 'conflict' || Boolean(localConflictIds?.has(item.todoId));
+}
+
+export const ACTING_COMPLETE_CONFIRM_MESSAGE = '你不是当前负责人，将代为办结该任务。';
+
+/** 非当前负责人代为办结前必须二次轻确认；负责人本人直接办结。 */
+export function isActingForOtherAssignee(item: TeamTodoItem, operatorPersonKey: string): boolean {
+  return Boolean(operatorPersonKey)
+    && item.active
+    && item.status === 'pending'
+    && item.assignee !== operatorPersonKey;
+}
+
+export function getTeamTodoCompleteActionLabel(item: TeamTodoItem, operatorPersonKey: string): string {
+  return isActingForOtherAssignee(item, operatorPersonKey) ? '代为办结' : '完成待办';
+}
+
+/** 排期卡与详情共用的接手/核对徽标文案。 */
+export function getTeamTodoTakeoverBadgeLabel(
+  item: TeamTodoItem,
+  localConflictIds?: ReadonlySet<string>
+): string {
+  if (hasTeamTodoConflict(item, localConflictIds)) return '待核对';
+  const takeover = getTeamTodoTakeoverState(item);
+  if (takeover === 'accepted') return '已接手';
+  if (takeover === 'pending') return '待接手';
+  if (takeover === 'unassigned') return '待分配';
+  return getTeamTodoStatusLabel(item, localConflictIds);
 }
 
 export function getTeamTodoDisplayStatus(
@@ -144,7 +208,7 @@ export function getTeamTodoStatusLabel(
 }
 
 export function getTeamTodoSourceLabel(item: TeamTodoItem): string {
-  return item.source === 'wechat' ? '微信' : item.source === 'workbench' ? '工作台' : item.source;
+  return item.source === 'wechat' ? '微信' : item.source === 'workbench' ? '派活' : item.source;
 }
 
 export function isTeamTodoCurrent(item: TeamTodoItem, localConflictIds?: ReadonlySet<string>): boolean {
@@ -310,6 +374,7 @@ export function buildTeamTodoEventRequest(
     request.baseStatusEventId = input.baseStatusEventId === undefined
       ? getTeamTodoBaseStatusEventId(todo) ?? null
       : input.baseStatusEventId;
+    request.expectedStatusVersion = input.expectedStatusVersion ?? getTeamTodoStatusVersion(todo);
   }
   return request;
 }
@@ -357,24 +422,60 @@ export interface TeamWorkLogRootSelection {
   workLogRoot: string;
   memberFolders: string[];
   currentOperatorPersonKey: string;
+  excludedMemberFolders?: string[];
 }
 
-/** 更换根目录会解除独立目录映射；确认框逐项列出对象，取消返回原对象引用。 */
+/** 设置页勾选「作为团队成员」：纳入时从排除名单移除，取消勾选时加入排除名单（NFC 去重）。 */
+export function setTeamTodoMemberFolderIncluded(
+  excludedFolders: string[],
+  folderName: string,
+  included: boolean
+): string[] {
+  const name = folderName.trim().normalize('NFC');
+  if (!name) return [...(excludedFolders || [])];
+  const next = (excludedFolders || []).map((item) => item.normalize('NFC'));
+  if (included) return next.filter((item) => item !== name);
+  return next.includes(name) ? next : [...next, name];
+}
+
+/** 仅用于设置页非阻塞提示：两个配置目录去掉末尾分隔符后相同。 */
+export function sameTeamTodoRootPath(left: string | undefined, right: string | undefined): boolean {
+  const normalize = (value: string | undefined) => (value || '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  const leftPath = normalize(left);
+  const rightPath = normalize(right);
+  return Boolean(leftPath && rightPath && leftPath === rightPath);
+}
+
+export function teamTodoCandidateFolders(config: TeamTodoConfig | null | undefined): TeamTodoMemberFolderCandidate[] {
+  if (!config?.memberFolderCandidates) return [];
+  const excluded = new Set((config.excludedMemberFolders || []).map((name) => name.normalize('NFC')));
+  return config.memberFolderCandidates.map((candidate) => ({
+    ...candidate,
+    excluded: excluded.has(candidate.name.normalize('NFC')) || candidate.excluded
+  }));
+}
+
+/** 更换根目录会解除独立目录映射并清空排除名单；确认框逐项列出对象，取消返回原对象引用。 */
 export function resolveTeamWorkLogRootSelection(
   current: TeamWorkLogRootSelection,
   nextRoot: string,
   confirm: (message: string) => boolean
 ): TeamWorkLogRootSelection {
   if (nextRoot === current.workLogRoot) return current;
-  if (current.memberFolders.length > 0) {
+  const excluded = current.excludedMemberFolders || [];
+  if (current.memberFolders.length > 0 || excluded.length > 0) {
     const message = [
-      '更换工作日志根目录将解除以下独立成员目录映射：',
-      ...current.memberFolders.map((folder) => `· ${folder}`),
+      ...(current.memberFolders.length > 0
+        ? ['更换工作日志根目录将解除以下独立成员目录映射：', ...current.memberFolders.map((folder) => `· ${folder}`)]
+        : []),
+      ...(excluded.length > 0
+        ? ['更换工作日志根目录将清空以下已排除的成员文件夹：', ...excluded.map((folder) => `· ${folder}`)]
+        : []),
       '只解除本机映射，不删除任何文件。确认继续更换根目录吗？'
     ].join('\n');
     if (!confirm(message)) return current;
   }
-  return { workLogRoot: nextRoot, memberFolders: [], currentOperatorPersonKey: '' };
+  return { workLogRoot: nextRoot, memberFolders: [], currentOperatorPersonKey: '', excludedMemberFolders: [] };
 }
 
 /** 创建和事件写入都会推进代际，使此前启动的轮询/刷新无法再覆盖 mutation 快照。 */
@@ -406,9 +507,21 @@ export function reuseTeamTodoEventRequest(
   return { request, requests: { ...requests, [key]: request } };
 }
 
+export function getTeamTodoEventActionText(eventType: string): string {
+  switch (eventType) {
+    case 'reassigned': return '改派';
+    case 'accepted': return '接手';
+    case 'completed': return '办结';
+    case 'comment': return '回复';
+    case 'reopened': return '恢复';
+    default: return '操作';
+  }
+}
+
 export function getTeamTodoEventLabel(event: TeamTodoEvent): string {
   const labels: Record<string, string> = {
     comment: '回复',
+    accepted: '确认接手',
     completed: '完成待办',
     reopened: '恢复到当前待办',
     cancelled: '取消待办',

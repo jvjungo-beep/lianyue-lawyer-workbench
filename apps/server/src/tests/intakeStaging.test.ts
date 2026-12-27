@@ -146,3 +146,17 @@ test('05-C 按已存 ID 分析复用同一份原件，重复分析不产生第�
   assert.equal(listStagedIntakeItems().length, 0);
   assert.equal(openStagedIntakeOriginal(staged.intakeId), undefined);
 });
+
+test('R05 同号断包重核十次仍一个暂存 ID，原字节与摘要不变', async () => {
+  const text = '  合成材料：首段\r\n第二段带尾随空白  ';
+  const first = stageIntakeText({ text, operationId: 'stage-r05-root' });
+  for (let i = 0; i < 10; i += 1) {
+    const replay = stageIntakeText({ text, operationId: 'stage-r05-root' });
+    assert.equal(replay.intakeId, first.intakeId);
+    assert.equal(replay.contentDigest, first.contentDigest);
+  }
+  assert.equal(listStagedIntakeItems().filter((item) => item.operationId === 'stage-r05-root').length, 1);
+  const original = openStagedIntakeOriginal(first.intakeId);
+  assert.ok(original);
+  assert.equal((await readStream(original!.stream)).toString('utf8'), text);
+});

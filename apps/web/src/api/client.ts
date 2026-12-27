@@ -94,15 +94,91 @@ export const CHAT_CANCEL_REQUEST_FAILED = 'chat-cancel-request-failed';
 export const CHAT_CASE_ACTIVATION_ABORT = 'chat-case-activation';
 export const CHAT_CANCEL_CONFIRMED = 'chat-cancel-confirmed';
 
-const workbenchHeaders = (init?: RequestInit) => ({
+let workbenchCsrfToken = '';
+let workbenchBootstrapPromise: Promise<string> | null = null;
+
+/** 仅测试或受控启动设置：页面级 CSRF 令牌只存内存，不写 localStorage/sessionStorage。 */
+export function setWorkbenchCsrfToken(token: string): void {
+  workbenchCsrfToken = token;
+  workbenchBootstrapPromise = null;
+}
+
+export function getWorkbenchCsrfTokenForClient(): string {
+  return workbenchCsrfToken;
+}
+
+function takeBootstrapTicketFromLocation(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const rawHash = window.location.hash.startsWith('#') ? window.location.hash.slice(1) : window.location.hash;
+    if (!rawHash) return '';
+    const params = new URLSearchParams(rawHash);
+    const ticket = params.get('wb_bootstrap') || '';
+    if (!ticket) return '';
+    params.delete('wb_bootstrap');
+    const rest = params.toString();
+    window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}${rest ? `#${rest}` : ''}`);
+    return ticket;
+  } catch { return ''; }
+}
+
+async function exchangeBootstrapOrRefresh(): Promise<string> {
+  const ticket = takeBootstrapTicketFromLocation();
+  if (ticket) {
+    try {
+      const res = await fetch(`${BASE}/api/workbench/session/bootstrap`, {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ ticket })
+      });
+      if (res.ok) {
+        const body = await res.json() as { csrfToken?: unknown };
+        if (typeof body.csrfToken === 'string' && body.csrfToken.length >= 20) {
+          workbenchCsrfToken = body.csrfToken;
+          return workbenchCsrfToken;
+        }
+      }
+    } catch { /* 票据交换失败后继续尝试已有 HttpOnly Cookie 会话 */ }
+  }
+  // 页面刷新：HttpOnly Cookie 自动携带，向同源接口换回页面级 CSRF 令牌（不暴露 Cookie）。
+  try {
+    const res = await fetch(`${BASE}/api/workbench/session/csrf`, {
+      credentials: 'same-origin', headers: { Accept: 'application/json' }
+    });
+    if (!res.ok) return '';
+    const body = await res.json() as { csrfToken?: unknown };
+    if (typeof body.csrfToken === 'string' && body.csrfToken.length >= 20) workbenchCsrfToken = body.csrfToken;
+  } catch { /* 页面初始化失败时 V2 接口将以缺令牌拒绝，不降级为静态头 */ }
+  return workbenchCsrfToken;
+}
+
+export async function ensureWorkbenchCsrfToken(): Promise<string> {
+  if (workbenchCsrfToken) return workbenchCsrfToken;
+  if (typeof window === 'undefined') return '';
+  if (!workbenchBootstrapPromise) {
+    workbenchBootstrapPromise = exchangeBootstrapOrRefresh().finally(() => { workbenchBootstrapPromise = null; });
+  }
+  return workbenchBootstrapPromise;
+}
+
+function isV2WorkbenchUrl(url: string): boolean {
+  return url.startsWith('/api/team-collab/v2/')
+    || /^\/api\/cases\/[^/]+\/logs\/export-v2(?:\/timeline)?$/.test(url);
+}
+
+const workbenchHeaders = (init?: RequestInit, csrfToken?: string) => ({
   'X-Litigation-Workbench': '1',
   'X-Litigation-Direct-User': '1',
+  ...(csrfToken ? { 'X-Litigation-CSRF-Token': csrfToken } : {}),
   ...(init?.headers || {}),
 });
 
 async function request(url: string, init?: RequestInit): Promise<Response> {
   try {
-    return await fetch(`${BASE}${url}`, { ...init, headers: workbenchHeaders(init) });
+    const csrfToken = isV2WorkbenchUrl(url) ? await ensureWorkbenchCsrfToken() : undefined;
+    return await fetch(`${BASE}${url}`, {
+      ...init, credentials: init?.credentials ?? 'same-origin', headers: workbenchHeaders(init, csrfToken)
+    });
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') throw error;
     // Fetch rejections may contain upstream URLs, credentials or implementation details.

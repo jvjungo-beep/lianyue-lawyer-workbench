@@ -203,18 +203,20 @@ async function pickOcrEndpoint(apiKey: string): Promise<{ endpoint: string; deta
   throw new Error(`所有 OCR 端点都不可用：${errors.join('；')}`);
 }
 
-export async function testMineruConnection(): Promise<{
+export async function testMineruConnection(overrideApiKey?: string): Promise<{
   ok: boolean;
   message: string;
 }> {
   if (!runtimeConfig.allowCloudModels) {
     return { ok: false, message: '隐私模式已禁止云端处理，不能连接远程 OCR' };
   }
-  if (!getOcrGatewayApiKey()) {
+  const candidateKey = (overrideApiKey || '').trim() || getOcrGatewayApiKey();
+  if (!candidateKey) {
     return { ok: false, message: '未配置 OCR 密钥（可填写律所个人 Key，或使用本机 ~/.config/lianyue-ocr 密钥）' };
   }
   try {
-    const picked = await pickOcrEndpoint(getOcrGatewayApiKey());
+    // R17：测试连接只使用本次填写的临时值，不写入配置；仅测试 OCR 服务本身。
+    const picked = await pickOcrEndpoint(candidateKey);
     return { ok: true, message: `已连接 PRO 4000 当前 OCR（${picked.detail}）` };
   } catch (err) {
     return { ok: false, message: err instanceof Error ? err.message : String(err) };

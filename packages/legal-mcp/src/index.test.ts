@@ -35,6 +35,12 @@ before(async () => {
     if (url.endsWith('/api/cases/case_fixed_test/todos-logs/delete')) {
       return json({ code: 'APPROVAL_REQUIRED', approvalId: 'appr_123', items: [{ kind: 'deadline', id: 'dl_1', title: '开庭' }] }, 409);
     }
+    if (url.endsWith('/api/team-collab/status')) {
+      return json({ mode: 'local', configured: true, degraded: false });
+    }
+    if (url.endsWith('/api/team-collab/log-export-preview')) {
+      return json({ error: { code: 'V2_AGENT_DISABLED', message: '个人空间日志未开放旧导出或 Agent/MCP 预览' } }, 403);
+    }
     return json({ ok: true });
   };
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -146,4 +152,16 @@ test('待办与日志批量工具锁定固定案件且正确处理删除确认 4
   assert.notEqual((delReq as { isError?: boolean }).isError, true);
   assert.match(resultText(delReq), /APPROVAL_REQUIRED/);
   assert.match(resultText(delReq), /appr_123/);
+});
+
+
+test('M2.4 V2 个人空间未开放 Agent/MCP 导出：工具被拒绝，响应零内部标记', async () => {
+  const marker = '内部测试标记-绝不出现在-MCP-A1';
+  for (const name of ['export_case_work_logs', 'preview_case_work_logs'] as const) {
+    const result = await client.callTool({ name, arguments: { caseId: 'case_fixed_test' } });
+    assert.equal((result as { isError?: boolean }).isError, true, name);
+    const text = resultText(result);
+    assert.match(text, /V2_AGENT_DISABLED|403|个人空间/);
+    assert.equal(text.includes(marker), false, `${name} 不得泄露内部正文标记`);
+  }
 });

@@ -15,6 +15,8 @@ import {
 } from 'lucide-react';
 import type {
   CaseSummary,
+  ContractReviewConversionArtifactSelection,
+  ContractReviewConversionPlanView,
   ContractReviewConversionResponse,
   ContractReviewRecord,
   ContractReviewRole,
@@ -70,79 +72,162 @@ interface TransferModalProps {
   notify: (message: string) => void;
 }
 
+const conversionArtifactKey = (kind: 'original' | 'redline' | 'clean', reviewId?: string) =>
+  kind === 'original' ? 'original' : `${reviewId || ''}:${kind}`;
+
+const CONVERSION_FILE_STATUS_LABEL: Record<string, string> = {
+  completed: '已完成',
+  pending: '待补',
+  unverified: '待核实'
+};
+
 const TempProjectConvertModal: React.FC<TransferModalProps> = ({ review, reviews, cases, onClose, onConverted, notify }) => {
-  const [pendingCases, setPendingCases] = useState<CaseSummary[] | null>(null);
-  const busy = pendingCases !== null;
-  const linkableCases = useMemo(() => pendingCases ?? cases.filter(item => !item.excluded), [cases, pendingCases]);
-  const [mode, setMode] = useState<TempProjectConversionMode>(linkableCases.length ? 'link_case' : 'new_retainer');
-  const [caseId, setCaseId] = useState(linkableCases[0]?.id || '');
+  const linkableCases = useMemo(() => cases.filter((item) => !item.excluded), [cases]);
+  // R13：初始不预选任何目标/方式，必须由律师明确选择已有案或新建常年顾问。
+  const [mode, setMode] = useState<TempProjectConversionMode | ''>('');
+  const [caseId, setCaseId] = useState('');
   const [caseName, setCaseName] = useState(review.tempProjectName.replace(/（临时）$/, ''));
+  const [rounds, setRounds] = useState<ContractReviewRecord[]>([review].filter((item) => item.status === 'succeeded'));
+  const [selection, setSelection] = useState<Record<string, boolean>>({});
+  const [conversionPlan, setConversionPlan] = useState<ContractReviewConversionPlanView | null>(null);
+  const [operationId, setOperationId] = useState('');
+  const [loadingDetail, setLoadingDetail] = useState(true);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const selectedId = currentTransferCaseId(caseId, linkableCases);
-  const [selection, setSelection] = useState<{ id: string; root: string; token: string }>();
+  // B 侧目录身份核对：选案后读取本机登记目录标识，提交时随转正请求透传。
+  const [directorySelection, setDirectorySelection] = useState<{ id: string; root: string; token: string }>();
   const [verifyError, setVerifyError] = useState('');
   const [attempt, setAttempt] = useState(0);
-  const expectedDirectory = selection?.id === selectedId ? selection.token : '';
+  const selectedId = currentTransferCaseId(caseId, linkableCases);
+  const expectedDirectory = directorySelection?.id === selectedId ? directorySelection.token : '';
   const caseNameError = mode === 'new_retainer' ? projectNameError(caseName, 'retainer') : '';
 
-  useEffect(() => {
-    if (caseId && !selectedId) setCaseId('');
-  }, [caseId, selectedId]);
+  const loadDetail = useCallback(async () => {
+    setLoadingDetail(true);
+    try {
+      const detail = await api.getTempProject(review.tempProjectId);
+      const succeeded = detail.reviews.filter((item) => item.status === 'succeeded');
+      const ordered = (succeeded.length ? succeeded : [review]).slice().sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      setRounds(ordered);
+      const plan = detail.conversionPlan || null;
+      setConversionPlan(plan);
+      if (plan) {
+        setMode(plan.mode);
+        setCaseId(plan.mode === 'link_case' ? plan.targetCaseId : '');
+        setCaseName(plan.targetCaseName);
+        setOperationId(plan.operationId);
+        const nextSelection: Record<string, boolean> = {};
+        for (const file of plan.files) nextSelection[file.artifactKey] = true;
+        setSelection(nextSelection);
+      } else {
+        const latest = ordered[ordered.length - 1];
+        const defaults: Record<string, boolean> = { original: true };
+        if (latest?.cleanAvailable) defaults[conversionArtifactKey('clean', latest.id)] = true;
+        // 批注版默认不勾选；内部底稿 JSON 永不进入选项。
+        setSelection(defaults);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingDetail(false);
+    }
+  }, [review]);
 
   useEffect(() => {
-    setSelection(undefined);
+    void loadDetail();
+  }, [loadDetail]);
+
+  useEffect(() => {
+    if (mode === 'link_case' && caseId && !linkableCases.some((item) => item.id === caseId)) {
+      setCaseId('');
+    }
+  }, [mode, caseId, linkableCases]);
+
+  useEffect(() => {
+    setDirectorySelection(undefined);
     setVerifyError('');
     if (mode !== 'link_case' || !selectedId) return;
     let current = true;
     void api.getCaseDirectory(selectedId).then(({ rootPath, directoryToken }) => {
       if (!current) return;
       if (!directoryToken) throw new Error('缺少选案目录标识，请刷新后重试');
-      setSelection({ id: selectedId, root: rootPath, token: directoryToken });
+      setDirectorySelection({ id: selectedId, root: rootPath, token: directoryToken });
     }).catch(err => {
       if (current) setVerifyError(err instanceof Error ? err.message : String(err));
     });
     return () => { current = false; };
   }, [mode, selectedId, attempt]);
 
+  const selectedCase = linkableCases.find((item) => item.id === caseId) || null;
+  const selectedArtifacts = useMemo<ContractReviewConversionArtifactSelection[]>(() => {
+    const list: ContractReviewConversionArtifactSelection[] = [];
+    if (selection.original) list.push({ kind: 'original' });
+    for (const round of rounds) {
+      if (selection[conversionArtifactKey('redline', round.id)]) list.push({ kind: 'redline', reviewId: round.id });
+      if (selection[conversionArtifactKey('clean', round.id)]) list.push({ kind: 'clean', reviewId: round.id });
+    }
+    return list;
+  }, [rounds, selection]);
+
   const submit = async () => {
     if (busy) return;
-    if (mode === 'link_case' && (!currentTransferCaseId(caseId, cases) || !expectedDirectory)) {
+    if (!mode) {
+      setError('请明确选择要关联已有案件，或新建常年顾问容器');
+      return;
+    }
+    if (mode === 'link_case' && (!currentTransferCaseId(caseId, cases) || !selectedId || !expectedDirectory)) {
       setError('请重新选择要关联的已有案件');
       return;
     }
-    if (caseNameError) return;
-    setPendingCases(linkableCases);
+    if (mode === 'new_retainer' && (!caseName.trim() || caseNameError)) {
+      if (!caseName.trim()) setError('请填写要新建/归入的常年顾问容器名称');
+      return;
+    }
+    if (selectedArtifacts.length === 0) {
+      setError('请至少选择一份要随案带入的文件（原件、清洁版或修订批注版）');
+      return;
+    }
+    const stableOperationId = conversionPlan?.operationId || operationId || crypto.randomUUID();
+    if (!operationId) setOperationId(stableOperationId);
+    setBusy(true);
     setError('');
     try {
       const result = await api.convertTempProject(review.tempProjectId, {
         mode,
         ...(mode === 'link_case' ? { caseId: selectedId, expectedDirectory } : { caseName: caseName.trim() }),
-        confirm: true
+        confirm: true,
+        operationId: stableOperationId,
+        artifacts: selectedArtifacts
       });
       await onConverted(result);
       const delivered = transferSummary(result.artifacts.map(item => item.kind));
       notify(result.alreadyConverted
-        ? `项目此前已转正，未重复复制。原交付清单为${delivered || '未记录'}。`
-        : `已转正并归入「${result.caseName}」，实际随案带入${delivered}。`);
+        ? `该临时项目此前已转正，未重复建案或重复复制文件${delivered ? `；原交付清单：${delivered}` : ''}`
+        : `已转正并归入「${result.caseName}」：仅带入所选 ${result.artifacts.length} 份文件（${delivered}）`);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+      if (err instanceof ApiError && (err.status === 409 || err.status >= 500 || Boolean(err.details?.conversionPlan))) {
+        void loadDetail();
+      }
     } finally {
-      setPendingCases(null);
+      setBusy(false);
     }
   };
 
+  const locked = Boolean(conversionPlan);
+  const previewFiles = conversionPlan?.files || [];
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4" role="dialog" aria-modal="true" aria-label="临时项目转正确认">
-      <div className="w-full max-w-lg overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
-        <div className="flex items-start justify-between gap-3 border-b border-slate-100 px-4 py-3">
+      <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-slate-100 px-4 py-3">
           <div>
             <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
               <FolderInput className="h-4 w-4 text-[#a61e3c]" />
-              临时项目转正 · 二次确认
+              临时项目转正 · 明确选案与逐件白名单
             </h3>
             <p className="mt-1 text-[11px] leading-5 text-slate-500">
-              系统不会自动建案。确认后将关联整个项目的审查记录，并带入原件和各次成功审查中仍可用的成果。缺少的成果不会补建。
+              系统不会自动建案。请先明确选择正式归属，并逐件选择要带入案卷的文件；内部审查底稿 JSON 只保留在本机，不会随案带入。
             </p>
           </div>
           <button type="button" onClick={onClose} disabled={busy} className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer" aria-label="取消转正">
@@ -150,72 +235,154 @@ const TempProjectConvertModal: React.FC<TransferModalProps> = ({ review, reviews
           </button>
         </div>
 
-        <div className="space-y-3 px-4 py-4 text-xs">
+        <div className="thin-scroll flex-1 space-y-3 overflow-y-auto px-4 py-4 text-xs">
           <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
             <div className="font-medium text-slate-800">{review.tempProjectName}</div>
-            <div className="mt-1 text-[11px] text-slate-500">{review.originalFileName}</div>
+            <div className="mt-1 text-[11px] text-slate-500">合同：{review.originalFileName} · 成功审查轮次 {rounds.length} 个</div>
             <div className="mt-1 text-[11px] text-slate-700">按当前记录预计带入{expectedTransfer(review.tempProjectId, reviews)}。实际文件以转正清单为准。</div>
           </div>
 
-          <label className={`flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2.5 ${mode === 'link_case' ? 'border-[#a61e3c] bg-rose-50/50' : 'border-slate-200 bg-white'}`}>
-            <input type="radio" name="transfer-mode" disabled={busy} checked={mode === 'link_case'} onChange={() => setMode('link_case')} className="mt-0.5" />
-            <span className="min-w-0 flex-1">
-              <span className="block font-medium text-slate-900">关联已有案件（不新建案件）</span>
-              <span className="mt-0.5 block text-[11px] text-slate-500">适用于这项审查已经属于某个正式诉讼案件或常年顾问案件。</span>
-              {mode === 'link_case' && !selectedId && linkableCases.length > 0 && (
-                <span role="alert" className="mt-1 block text-amber-900">请重新选择要关联的案件。</span>
-              )}
-              {mode === 'link_case' && (
-                linkableCases.length === 0 ? (
-                  <span className="mt-2 block rounded-md border border-amber-200 bg-amber-50 px-2 py-1.5 text-[11px] text-amber-900">当前没有可关联的正式案件，请待列表恢复后重新选择，或改选下方常年顾问容器。</span>
-                ) : (
-                  <select
-                    value={selectedId}
-                    disabled={busy}
-                    onChange={(event) => { event.stopPropagation(); if (!busy) setCaseId(event.target.value); }}
-                    onClick={(event) => event.stopPropagation()}
-                    className="mt-2 w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800"
-                  >
-                    {!selectedId && <option value="" disabled>请选择案件</option>}
-                    {linkableCases.map((item) => (
-                      <option key={item.id} value={item.id}>{item.name}{item.caseNumber ? ` · ${item.caseNumber}` : ''}</option>
-                    ))}
-                  </select>
-                )
-              )}
-            </span>
-          </label>
+          {loadingDetail && <div className="text-[11px] text-slate-500">正在读取轮次、逐件选项与原转正计划…</div>}
 
-          {mode === 'link_case' && selectedId && (
-            <div className="break-all text-[11px] text-slate-600">
-              {verifyError || (expectedDirectory ? `随案位置：${selection?.root}` : '正在核对案件目录…')}
-              <button type="button" disabled={busy} className="ml-2 text-indigo-700 underline" onClick={() => {
-                setSelection(undefined);
-                setError('');
-                setAttempt(n => n + 1);
-              }}>重新核对目录</button>
+          {conversionPlan && (
+            <div className={`rounded-lg border p-3 text-[11px] ${conversionPlan.status === 'failed' ? 'border-amber-200 bg-amber-50' : 'border-sky-200 bg-sky-50'}`}>
+              <div className="font-semibold text-slate-800">原转正计划（已冻结目标与逐件摘要，不能改选其他案件/容器）</div>
+              <div className="mt-1 space-y-0.5 text-slate-600">
+                <div>操作号：{conversionPlan.operationId} · 状态：{conversionPlan.status === 'failed' ? '中断/待核实' : conversionPlan.status === 'completed' ? '已完成' : '进行中'}</div>
+                <div>原目标：{conversionPlan.targetCaseName} · {conversionPlan.targetRootPath}</div>
+                <div>已完成 {previewFiles.filter((file) => file.status === 'completed').length} 份 · 待补 {previewFiles.filter((file) => file.status === 'pending').length} 份 · 待核实 {previewFiles.filter((file) => file.status === 'unverified').length} 份</div>
+              </div>
+              <ul className="mt-2 space-y-1">
+                {previewFiles.map((file) => (
+                  <li key={file.artifactKey} className="flex items-start justify-between gap-2 rounded border border-white/70 bg-white px-2 py-1">
+                    <span className="min-w-0 break-all">{file.fileName}</span>
+                    <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] ${file.status === 'completed' ? 'bg-emerald-100 text-emerald-800' : file.status === 'unverified' ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800'}`}>
+                      {CONVERSION_FILE_STATUS_LABEL[file.status] || file.status}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+              <div className="mt-1.5 text-slate-500">恢复只按原操作号补缺件，不重新复制已完成文件，也不修改其他案件。</div>
             </div>
           )}
 
-          <label className={`flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2.5 ${mode === 'new_retainer' ? 'border-[#a61e3c] bg-rose-50/50' : 'border-slate-200 bg-white'}`}>
-            <input type="radio" name="transfer-mode" disabled={busy} checked={mode === 'new_retainer'} onChange={() => setMode('new_retainer')} className="mt-0.5" />
-            <span className="min-w-0 flex-1">
-              <span className="block font-medium text-slate-900">新建 / 归入常年顾问容器</span>
-              <span className="mt-0.5 block text-[11px] text-slate-500">仅在你明确选择时新建常年法律顾问容器，不会计入非诉专项。“客户/对方名称”保留在临时项目中，不会自动填为我方当事人。</span>
-              {mode === 'new_retainer' && (
+          <div className={`rounded-lg border p-3 ${mode === 'link_case' ? 'border-[#a61e3c] bg-rose-50/50' : 'border-slate-200 bg-white'}`}>
+            <label className="flex cursor-pointer items-start gap-2.5">
+              <input type="radio" name="transfer-mode" disabled={locked || busy} checked={mode === 'link_case'} onChange={() => setMode('link_case')} className="mt-0.5" />
+              <span className="min-w-0 flex-1">
+                <span className="block font-medium text-slate-900">关联已有案件（不新建、不改其原分类）</span>
+                <span className="mt-0.5 block text-[11px] text-slate-500">初始不预选案件；请明确选择目标正式案件。</span>
+                {mode === 'link_case' && (
+                  linkableCases.length === 0 ? (
+                    <span className="mt-2 block rounded-md border border-amber-200 bg-amber-50 px-2 py-1.5 text-[11px] text-amber-900">当前没有可关联的正式案件，请改选下方常年顾问容器。</span>
+                  ) : (
+                    <select
+                      aria-label="转正目标案件"
+                      value={caseId}
+                      disabled={locked || busy}
+                      onChange={(event) => { event.stopPropagation(); setCaseId(event.target.value); }}
+                      onClick={(event) => event.stopPropagation()}
+                      className="mt-2 w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 disabled:bg-slate-50"
+                    >
+                      <option value="">请选择已有案件…</option>
+                      {linkableCases.map((item) => (
+                        <option key={item.id} value={item.id}>{item.name}{item.caseNumber ? ` · ${item.caseNumber}` : ''}</option>
+                      ))}
+                    </select>
+                  )
+                )}
+                {mode === 'link_case' && selectedCase && (
+                  <span className="mt-1.5 block break-all text-[11px] text-slate-600">目标目录：{selectedCase.rootPath} · 原分类保持不变</span>
+                )}
+                {mode === 'link_case' && selectedId && (
+                  <span className="mt-1.5 block break-all text-[11px] text-slate-600">
+                    {verifyError || (expectedDirectory ? `随案位置：${directorySelection?.root}` : '正在核对案件目录…')}
+                    <button type="button" disabled={busy} className="ml-2 text-indigo-700 underline" onClick={() => {
+                      setDirectorySelection(undefined);
+                      setError('');
+                      setAttempt(n => n + 1);
+                    }}>重新核对目录</button>
+                  </span>
+                )}
+              </span>
+            </label>
+          </div>
+
+          <div className={`rounded-lg border p-3 ${mode === 'new_retainer' ? 'border-[#a61e3c] bg-rose-50/50' : 'border-slate-200 bg-white'}`}>
+            <label className="flex cursor-pointer items-start gap-2.5">
+              <input type="radio" name="transfer-mode" disabled={locked || busy} checked={mode === 'new_retainer'} onChange={() => setMode('new_retainer')} className="mt-0.5" />
+              <span className="min-w-0 flex-1">
+                <span className="block font-medium text-slate-900">新建 / 归入常年顾问容器</span>
+                <span className="mt-0.5 block text-[11px] text-slate-500">仅在你明确选择时新建一个常年法律顾问（retainer）容器；不会计入非诉专项，也不会更改其他案件分类。“客户/对方名称”保留在临时项目中，不会自动填为我方当事人。</span>
+                {mode === 'new_retainer' && (
+                  <input
+                    aria-label="常年顾问容器名称"
+                    value={caseName}
+                    aria-invalid={Boolean(caseNameError)}
+                    disabled={locked || busy}
+                    onChange={(event) => setCaseName(event.target.value)}
+                    onClick={(event) => event.stopPropagation()}
+                    placeholder="例：某某公司常年法律顾问"
+                    className="mt-2 w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-slate-400 focus:outline-none disabled:bg-slate-50"
+                  />
+                )}
+                {mode === 'new_retainer' && caseNameError && <span role="alert" className="mt-1 block text-rose-800">{caseNameError}</span>}
+                {mode === 'new_retainer' && (
+                  <span className="mt-1.5 block text-[11px] text-slate-500">目标目录：新建常年顾问容器根目录（确认后由系统生成并显示实际路径）</span>
+                )}
+              </span>
+            </label>
+          </div>
+
+          <div className="rounded-lg border border-slate-200 p-3">
+            <div className="font-semibold text-slate-800">逐件选择要带入案卷的文件</div>
+            <div className="mt-0.5 text-[11px] text-slate-500">批注（修订版）默认不选；内部底稿 JSON 只留本机，不会进入方案。</div>
+            <div className="mt-2 space-y-1.5">
+              <label className="flex items-start gap-2 rounded border border-slate-200 bg-slate-50 px-2 py-1.5 text-[11px]">
                 <input
-                  value={caseName}
-                  aria-invalid={Boolean(caseNameError)}
-                  disabled={busy}
-                  onChange={(event) => setCaseName(event.target.value)}
-                  onClick={(event) => event.stopPropagation()}
-                  placeholder="例：某某公司常年法律顾问"
-                  className="mt-2 w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-slate-400 focus:outline-none"
+                  aria-label="带入原件"
+                  type="checkbox"
+                  disabled={locked || busy}
+                  checked={Boolean(selection.original)}
+                  onChange={(event) => setSelection((previous) => ({ ...previous, original: event.target.checked }))}
                 />
-              )}
-              {caseNameError && <span role="alert" className="mt-1 block text-rose-800">{caseNameError}</span>}
-            </span>
-          </label>
+                <span><b>原件</b> · {review.originalFileName} · 摘要 {review.originalSha256.slice(0, 12)}…</span>
+              </label>
+              {rounds.map((round, index) => (
+                <div key={round.id} className="rounded border border-slate-200 p-2">
+                  <div className="text-[11px] font-medium text-slate-700">第 {index + 1} 轮 · {fmtTime(round.createdAt)} · {round.reviewEngine === 'llm' ? '模型主审' : '规则筛查'}</div>
+                  <div className="mt-0.5 text-[10px] text-slate-500">文件：{round.originalFileName} · 记录 {round.id}</div>
+                  <div className="mt-1.5 space-y-1">
+                    {round.redlineAvailable && (
+                      <label className="flex items-start gap-2 text-[11px]">
+                        <input
+                          aria-label={`第${index + 1}轮修订批注版`}
+                          type="checkbox"
+                          disabled={locked || busy}
+                          checked={Boolean(selection[conversionArtifactKey('redline', round.id)])}
+                          onChange={(event) => setSelection((previous) => ({ ...previous, [conversionArtifactKey('redline', round.id)]: event.target.checked }))}
+                        />
+                        <span>修订批注版（默认不选） · 摘要 {round.redlineSha256?.slice(0, 12) || '—'}…</span>
+                      </label>
+                    )}
+                    {round.cleanAvailable && (
+                      <label className="flex items-start gap-2 text-[11px]">
+                        <input
+                          aria-label={`第${index + 1}轮清洁版`}
+                          type="checkbox"
+                          disabled={locked || busy}
+                          checked={Boolean(selection[conversionArtifactKey('clean', round.id)])}
+                          onChange={(event) => setSelection((previous) => ({ ...previous, [conversionArtifactKey('clean', round.id)]: event.target.checked }))}
+                        />
+                        <span>清洁版 · 摘要 {round.cleanSha256?.slice(0, 12) || '—'}…</span>
+                      </label>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="mt-2 text-[11px] text-slate-500">已选 {selectedArtifacts.length} 份；未选轮次、批注与内部 JSON 均不会复制。</div>
+          </div>
 
           {error && (
             <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] leading-5 text-rose-900">
@@ -225,16 +392,16 @@ const TempProjectConvertModal: React.FC<TransferModalProps> = ({ review, reviews
           )}
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-slate-100 bg-slate-50 px-4 py-3">
+        <div className="flex shrink-0 items-center justify-end gap-2 border-t border-slate-100 bg-slate-50 px-4 py-3">
           <button type="button" onClick={onClose} disabled={busy} className="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer">取消</button>
           <button
             type="button"
             onClick={() => void submit()}
-            disabled={busy || (mode === 'link_case' ? !expectedDirectory : Boolean(caseNameError))}
+            disabled={busy || loadingDetail || !mode || (mode === 'link_case' ? !expectedDirectory : !caseName.trim() || Boolean(caseNameError)) || selectedArtifacts.length === 0}
             className="flex items-center gap-1.5 rounded-md bg-[#a61e3c] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#8e1833] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
           >
             {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            确认转正并随案带入文件
+            {conversionPlan ? '按原操作号核实并继续补齐' : `确认转正并带入所选 ${selectedArtifacts.length} 份`}
           </button>
         </div>
       </div>

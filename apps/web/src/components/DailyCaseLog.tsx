@@ -1,12 +1,24 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { BookOpen, Inbox, Send } from 'lucide-react';
-import { localDateString, type CaseLogEntry, type CaseSummary, type CollabOperationState, type CollabSyncStatus, type DailyCaseLogBatch, type LocalLogDraft } from '@litigation/shared';
+import { localDateString, type CaseLogEntry, type CaseSummary, type CollabOperationState, type CollabScope, type CollabSyncStatus, type DailyCaseLogBatch, type LocalLogDraft } from '@litigation/shared';
 import { api, ApiError } from '../api';
 import { caseLogDraftId, collabDraftOwnerKey, collabScopeForStatus, isCommittedOperation, newLogOperationId, reuseLogOperation, shouldDiscardSubmittedDraft, type LogOperationInput } from '../caseLogRecovery';
 import { SearchableCaseSelect } from './SearchableCaseSelect';
-import { useWorkAuthor } from '../workAuthor';
+import { UnassignedLogHistoryPanel } from './UnassignedLogHistoryPanel';
+import { useWorkAuthor, writeWorkAuthor } from '../workAuthor';
+import type { LawyerProfile } from '@litigation/shared';
 import { removePendingDailyCaseLogItem } from '../dailyCaseLogPending';
 import { classifyUniversalInput, routeUniversalInput, type UniversalIntakeRequest } from '../universalInput';
+
+async function stableTextDigest(text: string): Promise<string> {
+  try {
+    const bytes = new TextEncoder().encode(text);
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(digest)).map((byte) => byte.toString(16).padStart(2, '0')).join('');
+  } catch {
+    return simpleTextDigest(text).padStart(8, '0');
+  }
+}
 
 function simpleTextDigest(text: string): string {
   let hash = 5381;
@@ -61,6 +73,8 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
   const [draftError, setDraftError] = useState('');
   const [recordDate, setRecordDate] = useState(() => localDateString());
   const [dailyDraft, setDailyDraft] = useState<LocalLogDraft | null>(null);
+  const [switchingIdentity, setSwitchingIdentity] = useState(false);
+  const [oldDraftRecovery, setOldDraftRecovery] = useState<{ text: string; date: string } | null>(null);
   const [collabStatus, setCollabStatus] = useState<CollabSyncStatus>({ mode: 'local', configured: true, degraded: false, stale: false, pendingCount: 0, conflictCount: 0 });
   const [pendingOperationId, setPendingOperationId] = useState('');
   const [pendingState, setPendingState] = useState<CollabOperationState>('unknown');
@@ -72,22 +86,116 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
   const handedOffCourtSmsRef = useRef('');
   const [stagingIntake, setStagingIntake] = useState(false);
   const [stageMessage, setStageMessage] = useState('');
+  const [stageIntent, setStageIntent] = useState<{
+    raw: string; operationId: string; status: 'processing' | 'unknown' | 'failed'; message?: string;
+  } | null>(null);
+  const [unassignedHistoryOpen, setUnassignedHistoryOpen] = useState(false);
+  const [unassignedHistoryLogId, setUnassignedHistoryLogId] = useState<string | null>(null);
+  const [authorPanelOpen, setAuthorPanelOpen] = useState(false);
+  const [authorLawyers, setAuthorLawyers] = useState<LawyerProfile[]>([]);
+  const [authorLoading, setAuthorLoading] = useState(false);
+  const [authorPanelError, setAuthorPanelError] = useState('');
+  const [newAuthorName, setNewAuthorName] = useState('');
+  const [newAuthorPhone, setNewAuthorPhone] = useState('');
+  const [newAuthorBusy, setNewAuthorBusy] = useState(false);
+  const openAuthorPicker = async () => {
+    if (authorPanelOpen) { setAuthorPanelOpen(false); return; }
+    setAuthorPanelOpen(true);
+    setAuthorPanelError('');
+    setAuthorLoading(true);
+    try {
+      setAuthorLawyers(await api.listLawyers());
+    } catch (err) {
+      setAuthorPanelError(`律师名册读取失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setAuthorLoading(false);
+    }
+  };
+  const chooseAuthor = (lawyer: LawyerProfile) => {
+    writeWorkAuthor({ id: lawyer.id, name: lawyer.name });
+    setAuthorPanelOpen(false);
+    setAuthorPanelError('');
+    setMessage(`已就地为后续工作日志署名「${lawyer.name}」；当前原文保持不变，可继续记录。`);
+  };
+  const createAuthor = async () => {
+    if (newAuthorBusy) return;
+    const name = newAuthorName.trim();
+    if (!name) { setAuthorPanelError('请输入律师姓名'); return; }
+    setNewAuthorBusy(true);
+    setAuthorPanelError('');
+    try {
+      const lawyer = await api.createLawyer({ name, phone: newAuthorPhone.trim(), title: '律师' });
+      setAuthorLawyers((current) => [...current, lawyer]);
+      setNewAuthorName('');
+      setNewAuthorPhone('');
+      writeWorkAuthor({ id: lawyer.id, name: lawyer.name });
+      setAuthorPanelOpen(false);
+      setMessage(`已新增并选择署名律师「${lawyer.name}」；当前原文保持不变，可继续记录。`);
+    } catch (err) {
+      setAuthorPanelError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setNewAuthorBusy(false);
+    }
+  };
+  const copyUnassignedHistoryToDraft = (content: string) => {
+    setText((previous) => previous.trim() ? `${previous}\n${content}` : content);
+    setMessage('已复制到草稿输入区：只进入草稿，未改动正式日志。');
+  };
+  const reloadDailyAfterHistory = async () => {
+    try {
+      const data = await api.getDailyCaseLogs(recordDate);
+      setLogs(data.logs);
+      setPending(data.pending);
+    } catch (err) {
+      setError(`刷新每日记录失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+  const openUnassignedHistory = (logId?: string) => {
+    setUnassignedHistoryLogId(logId || null);
+    setUnassignedHistoryOpen(true);
+  };
+  const unassignedHistoryPanel = (
+    <UnassignedLogHistoryPanel
+      open={unassignedHistoryOpen}
+      initialLogId={unassignedHistoryLogId}
+      draftText={text}
+      onClose={() => setUnassignedHistoryOpen(false)}
+      onCopyToDraft={copyUnassignedHistoryToDraft}
+      onChanged={reloadDailyAfterHistory}
+    />
+  );
   const draftRef = useRef<LocalLogDraft | null>(null);
   const activeDraftKey = useRef('');
   const draftChain = useRef<Promise<LocalLogDraft | null>>(Promise.resolve(null));
   const latestEditor = useRef({ text: '', date: recordDate });
   latestEditor.current = { text, date: recordDate };
+  const identityLoadSeq = useRef(0);
+  const editorContextRef = useRef<{
+    identityKey: string; authorId: string; ownerKey: string; scope: CollabScope; draftId: string;
+    text: string; date: string; draft: LocalLogDraft | null;
+  }>({ identityKey: '', authorId: '', ownerKey: '', scope: 'private', draftId: '', text: '', date: '', draft: null });
   const activeCases = cases.filter((entry) => !entry.excluded);
   const activeCaseIds = new Set(activeCases.map((entry) => entry.id));
   const detectedCourtSms = isHero && classifyUniversalInput(text) === 'court_sms';
   const scope = collabScopeForStatus(collabStatus);
-  const ownerKey = author ? collabDraftOwnerKey(author.id, collabStatus) : '';
-  const draftId = ownerKey ? caseLogDraftId(ownerKey, null) : '';
+  const ownerKey = author ? collabDraftOwnerKey(author.id, collabStatus) : 'local:default';
+  const draftId = caseLogDraftId(ownerKey, null);
   activeDraftKey.current = `${ownerKey}:${scope}:${draftId}`;
+  const identityKey = `${author?.id || ''}:${ownerKey}:${scope}`;
+  if (editorContextRef.current.identityKey === identityKey) {
+    editorContextRef.current = {
+      ...editorContextRef.current,
+      text,
+      date: recordDate,
+      draft: draftRef.current
+    };
+  }
 
   async function persistDailyDraft(snapshot = latestEditor.current): Promise<LocalLogDraft | null> {
-    if (!author || !ownerKey || !snapshot.text.trim()) return draftRef.current;
+    if (!ownerKey || !snapshot.text.trim() || switchingIdentity) return draftRef.current;
     const operationDraftKey = `${ownerKey}:${scope}:${draftId}`;
+    const callIdentityKey = `${author?.id || ''}:${ownerKey}:${scope}`;
+    if (editorContextRef.current.identityKey && editorContextRef.current.identityKey !== callIdentityKey) return null;
     const usableDraft = () => draftRef.current?.draftId === draftId && draftRef.current.ownerKey === ownerKey && draftRef.current.scope === scope
       ? draftRef.current
       : null;
@@ -96,6 +204,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
     draftChain.current = draftChain.current.catch(() => null).then(async () => {
       const existing = usableDraft();
       if (existing && existing.content === snapshot.text && existing.date === snapshot.date) return existing;
+      if (editorContextRef.current.identityKey && editorContextRef.current.identityKey !== callIdentityKey) return null;
       const result = await api.saveLogDraft(draftId, {
         ownerKey,
         scope,
@@ -107,6 +216,9 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
       if (activeDraftKey.current === operationDraftKey) {
         draftRef.current = result.draft;
         setDailyDraft(result.draft);
+        if (editorContextRef.current.identityKey === callIdentityKey) {
+          editorContextRef.current = { ...editorContextRef.current, draft: result.draft };
+        }
       }
       return result.draft;
     });
@@ -124,45 +236,105 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
     return () => { active = false; };
   }, []);
 
+  // N03：切换署名/模式前先冻结并保存旧稿，清空旧视图后再加载新身份草稿，加载完成前禁止自动保存。
   useEffect(() => {
-    if (!author || !ownerKey) return;
+    const seq = ++identityLoadSeq.current;
     let active = true;
-    draftRef.current = null;
-    setDailyDraft(null);
-    const initialText = text;
-    api.listLogDrafts({ ownerKey, caseId: null }).then(({ drafts }) => {
-      if (!active) return;
-      const restored = drafts.find((draft) => draft.caseId === null && !draft.logId && draft.scope === scope);
-      if (!restored) return;
-      // 已作为材料收件的原文不再作为日志草稿恢复，避免刷新后重复出现在记日志输入框。
-      if (readStagedDigests().includes(simpleTextDigest(restored.content))) return;
-      draftRef.current = restored;
-      setDailyDraft(restored);
-      setText((current) => current ? current : restored.content);
-      if (latestEditor.current.text === initialText) setRecordDate(restored.date);
-    }).catch((err) => { if (active) setDraftError(`本机草稿读取失败：${err instanceof Error ? err.message : String(err)}`); });
+    const previous = editorContextRef.current;
+    const nextKey = `${author?.id || ''}:${ownerKey}:${scope}`;
+    void (async () => {
+      const changedIdentity = Boolean(previous.identityKey) && previous.identityKey !== nextKey;
+      setSwitchingIdentity(true);
+      if (changedIdentity) {
+        if (previous.text.trim() && previous.ownerKey) {
+          const oldDraftId = caseLogDraftId(previous.ownerKey, null);
+          try {
+            await api.saveLogDraft(oldDraftId, {
+              ownerKey: previous.ownerKey,
+              scope: previous.scope,
+              caseId: null,
+              date: previous.date,
+              content: previous.text,
+              ...(previous.draft ? { expectedVersion: previous.draft.version } : {})
+            });
+          } catch (err) {
+            // 旧稿保存失败时保留可复制原文，绝不把旧身份正文写入新身份草稿。
+            setOldDraftRecovery({ text: previous.text, date: previous.date });
+            setDraftError(`切换前旧身份草稿保存失败：${err instanceof Error ? err.message : String(err)}；旧稿已保留，可复制后重试，未写入新身份。`);
+          }
+        }
+      }
+      if (!active || seq !== identityLoadSeq.current) return;
+      draftRef.current = null;
+      setDailyDraft(null);
+      setText('');
+      setRecordDate(localDateString());
+      setDraftError('');
+      if (!ownerKey) {
+        editorContextRef.current = {
+          identityKey: nextKey, authorId: author?.id || '', ownerKey, scope, draftId: '',
+          text: '', date: localDateString(), draft: null
+        };
+        setSwitchingIdentity(false);
+        return;
+      }
+      try {
+        const { drafts } = await api.listLogDrafts({ ownerKey, caseId: null });
+        if (!active || seq !== identityLoadSeq.current) return;
+        const restored = drafts.find((draft) => draft.caseId === null && !draft.logId && draft.scope === scope);
+        const usable = restored && !readStagedDigests().includes(simpleTextDigest(restored.content)) ? restored : null;
+        const currentText = latestEditor.current.text;
+        const nextText = currentText.trim() ? currentText : (usable?.content || '');
+        const nextDate = currentText.trim() ? latestEditor.current.date : (usable?.date || localDateString());
+        draftRef.current = usable;
+        setDailyDraft(usable);
+        setText(nextText);
+        setRecordDate(nextDate);
+        editorContextRef.current = {
+          identityKey: nextKey, authorId: author?.id || '', ownerKey, scope,
+          draftId: caseLogDraftId(ownerKey, null), text: nextText, date: nextDate, draft: usable
+        };
+      } catch (err) {
+        if (active && seq === identityLoadSeq.current) {
+          setDraftError(`本机草稿读取失败：${err instanceof Error ? err.message : String(err)}`);
+          editorContextRef.current = {
+            identityKey: nextKey, authorId: author?.id || '', ownerKey, scope,
+            draftId: caseLogDraftId(ownerKey, null), text: '', date: localDateString(), draft: null
+          };
+        }
+      } finally {
+        if (active && seq === identityLoadSeq.current) setSwitchingIdentity(false);
+      }
+    })();
     return () => { active = false; };
-    // scope 随真实协作状态变化后重新读取，绝不混用私有和团队草稿。
+    // 只由真实身份/范围切换触发，不随每次输入重置。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [author?.id, ownerKey, scope]);
 
   useEffect(() => {
-    if (!author || !text.trim() || stagingIntake || handedOffCourtSmsRef.current === text) return;
+    if (!text.trim() || stagingIntake || switchingIdentity || handedOffCourtSmsRef.current === text) return;
     const timer = window.setTimeout(() => {
-      // 2 秒内已转交法院短信或正在提交业务动作时取消本次自动存草稿。
-      if (handedOffCourtSmsRef.current || actionLockRef.current) return;
+      // 2 秒内已转交法院短信、正在切换署名或正在提交业务动作时取消本次自动存草稿。
+      if (handedOffCourtSmsRef.current || actionLockRef.current || switchingIdentity) return;
       void persistDailyDraft().then(() => setDraftError('')).catch((err) => setDraftError(`本机草稿保存失败：${err instanceof Error ? err.message : String(err)}`));
     }, 2000);
     return () => window.clearTimeout(timer);
     // persistDailyDraft 读取最新 ref；只由输入和身份变化触发防抖，暂存/转交期间停止自动保存。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [text, recordDate, author?.id, ownerKey, scope, stagingIntake]);
+  }, [text, recordDate, author?.id, ownerKey, scope, stagingIntake, switchingIdentity]);
 
   useEffect(() => () => {
-    if (latestEditor.current.text.trim()) void persistDailyDraft(latestEditor.current).catch(() => undefined);
-    // 卸载时使用最后一次渲染的原文；不写入 localStorage。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [author?.id, ownerKey, scope]);
+    const frozen = editorContextRef.current;
+    if (!frozen.text.trim() || !frozen.ownerKey) return;
+    void api.saveLogDraft(caseLogDraftId(frozen.ownerKey, null), {
+      ownerKey: frozen.ownerKey,
+      scope: frozen.scope,
+      caseId: null,
+      date: frozen.date,
+      content: frozen.text,
+      ...(frozen.draft ? { expectedVersion: frozen.draft.version } : {})
+    }).catch(() => undefined);
+  }, []);
 
   function applyBatch(batch: DailyCaseLogBatch) {
     const records = batch.items.flatMap((item) => item.log?.date === localDateString() ? [item.log] : []);
@@ -212,7 +384,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
       const saved = resolved.items.filter((item) => item.status === 'logged').length;
       const waiting = resolved.items.length - saved;
       setMessage(resolved.mode === 'manual'
-        ? '已保留原文，请选择要归入的案件，或勾选未委托记入团队待办。'
+        ? '已保留原文，请选择要归入的案件，或勾选未委托记入团队任务。'
         : [saved && `已归档 ${saved} 条`, waiting && `${waiting} 条需选择案件或勾选未委托`].filter(Boolean).join('，'));
     } else {
       setMessage('原操作已确认，已重新读取每日记录。');
@@ -266,7 +438,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
   async function record(event: React.FormEvent) {
     event.preventDefault();
     const raw = text;
-    if (!raw.trim() || working || stagingIntake || actionLockRef.current) return;
+    if (!raw.trim() || working || stagingIntake || switchingIdentity || actionLockRef.current) return;
     actionLockRef.current = true;
     try {
       const route = routeUniversalInput(raw, Boolean(author));
@@ -332,23 +504,25 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
    */
   async function sendMaterial() {
     const raw = text;
-    if (!raw.trim() || working || stagingIntake || actionLockRef.current || (!onOpenIntake && !onOpenStagedIntake)) return;
+    if (!raw.trim() || working || stagingIntake || switchingIdentity || actionLockRef.current || (!onOpenIntake && !onOpenStagedIntake)) return;
     actionLockRef.current = true;
+    const digest = await stableTextDigest(raw);
     const prior = stageSubmission.current;
     let operationId = prior && prior.raw === raw ? prior.operationId : '';
     if (!operationId) {
       try {
-        const stored = window.localStorage.getItem(`${STAGE_OP_KEY_PREFIX}${simpleTextDigest(raw)}`);
+        const stored = window.localStorage.getItem(`${STAGE_OP_KEY_PREFIX}${digest}`);
         if (stored) operationId = stored;
       } catch { /* ignore */ }
     }
-    if (!operationId) operationId = newLogOperationId('intake-stage');
-    try { window.localStorage.setItem(`${STAGE_OP_KEY_PREFIX}${simpleTextDigest(raw)}`, operationId); } catch { /* ignore */ }
+    if (!operationId) operationId = `intake-stage:${ownerKey}:${digest.slice(0, 32)}`;
+    try { window.localStorage.setItem(`${STAGE_OP_KEY_PREFIX}${digest}`, operationId); } catch { /* ignore */ }
     stageSubmission.current = { raw, operationId };
     submission.current = null;
     setStagingIntake(true);
     setError('');
     setStageMessage('正在保存…');
+    setStageIntent({ raw, operationId, status: 'processing' });
     try {
       const result = await api.stageIntakeText({ text: raw, operationId });
       // 只清空「仍等于本次提交原文」的编辑框；等待期间的新输入原样保留。
@@ -357,7 +531,8 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
       setMessage(`已存本机，待分析：${result.originalFileName}`);
       setError('');
       rememberStagedDigest(raw);
-      try { window.localStorage.removeItem(`${STAGE_OP_KEY_PREFIX}${simpleTextDigest(raw)}`); } catch { /* ignore */ }
+      setStageIntent(null);
+      try { window.localStorage.removeItem(`${STAGE_OP_KEY_PREFIX}${digest}`); } catch { /* ignore */ }
       stageSubmission.current = null;
       // 作为材料收件成功后同步清理服务端日志草稿，避免刷新后同一原文又作为日志草稿恢复。
       const draft = draftRef.current;
@@ -377,16 +552,66 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
       if (onOpenStagedIntake) onOpenStagedIntake(result.intakeId);
     } catch (err) {
       setStageMessage('');
+      const message = err instanceof Error ? err.message : String(err);
       // 原件指纹变化属于旧操作号作废：清除本地暂存操作号，允许同一原文重新生成新操作号提交。
       if (err instanceof ApiError && err.code === 'INTAKE_ORIGINAL_CHANGED') {
-        try { window.localStorage.removeItem(`${STAGE_OP_KEY_PREFIX}${simpleTextDigest(raw)}`); } catch { /* ignore */ }
+        try { window.localStorage.removeItem(`${STAGE_OP_KEY_PREFIX}${digest}`); } catch { /* ignore */ }
         stageSubmission.current = null;
+        setStageIntent({ raw, operationId, status: 'failed', message });
+      } else {
+        setStageIntent({ raw, operationId, status: 'unknown', message });
       }
-      setError(`收件保存失败：${err instanceof Error ? err.message : String(err)}；原文仍保留在输入框，可复制或重试保存。`);
+      setError(`收件保存失败：${message}；原文仍保留在输入框，可复制或核对后重试保存。`);
     } finally {
       setStagingIntake(false);
       actionLockRef.current = false;
     }
+  }
+
+  async function verifyStageIntent() {
+    const target = stageIntent;
+    if (!target || stagingIntake || working || actionLockRef.current) return;
+    actionLockRef.current = true;
+    setStagingIntake(true);
+    setStageIntent({ ...target, status: 'processing' });
+    try {
+      const result = await api.stageIntakeText({ text: target.raw, operationId: target.operationId });
+      rememberStagedDigest(target.raw);
+      setText((current) => (current === target.raw ? '' : current));
+      setStageIntent(null);
+      setStageMessage('已存本机，待分析');
+      setMessage(`已核实并找回暂存材料：${result.originalFileName}`);
+      setError('');
+      stageSubmission.current = null;
+      const draft = draftRef.current;
+      if (draft && (draft.content === target.raw || draft.content.trim() === target.raw.trim())) {
+        try {
+          await api.discardLogDraft(draft.draftId, {
+            ownerKey: draft.ownerKey, expectedVersion: draft.version, operationId: result.operationId || target.operationId
+          });
+          draftRef.current = null;
+          setDailyDraft(null);
+        } catch { /* 草稿保留 */ }
+      }
+      if (onOpenStagedIntake) onOpenStagedIntake(result.intakeId);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setStageIntent({ ...target, status: 'unknown', message });
+      setError(`暂存结果仍未核实：${message}；原文保留在本卡片，可复制，不会重复暂存。`);
+    } finally {
+      setStagingIntake(false);
+      actionLockRef.current = false;
+    }
+  }
+
+  function restoreStageIntentToInput() {
+    if (!stageIntent) return;
+    if (latestEditor.current.text.trim() && latestEditor.current.text !== stageIntent.raw) {
+      setMessage('当前编辑框已有其他文字，未覆盖；请先复制旧稿或另开空白稿后再恢复。');
+      return;
+    }
+    setText(stageIntent.raw);
+    setRecordDate(localDateString());
   }
 
   async function assign(batchId: string, itemId: string) {
@@ -400,7 +625,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
       applyBatch(await api.assignDailyCaseLog(unengaged
         ? { batchId, itemId, unengaged: true, operationId }
         : { batchId, itemId, caseId, operationId }));
-      setMessage(unengaged ? '已记为未委托事项，并计入团队待办。' : '已归入所选案件。');
+      setMessage(unengaged ? '已记为未委托事项，并计入团队任务。' : '已归入所选案件。');
     } catch (err) {
       setError(`归档失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -447,6 +672,69 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
     && submission.current.content === text
     && submission.current.operationId === pendingOperationId
     && !['not_found', 'rejected'].includes(pendingState));
+  const copyOldDraft = async () => {
+    if (!oldDraftRecovery) return;
+    try {
+      await navigator.clipboard.writeText(oldDraftRecovery.text);
+      setMessage('已复制切换前旧稿，可粘贴到需要的位置。');
+    } catch {
+      setMessage('剪贴板不可用：请从旧稿提示中手工选中复制。');
+    }
+  };
+  const stageIntentCard = stageIntent ? (
+    <div role="status" className="mt-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-900 space-y-1">
+      <div className="font-medium">材料收件暂存：{stageIntent.status === 'processing' ? '正在保存…' : stageIntent.status === 'failed' ? '保存未完成（原文已保留）' : '结果待核实（可能已落盘）'}</div>
+      <div className="text-[10px] text-amber-800">操作号：{stageIntent.operationId} · 摘要：{simpleTextDigest(stageIntent.raw)}</div>
+      {stageIntent.message && <div>原因：{stageIntent.message}</div>}
+      <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-all rounded bg-white p-1.5 text-slate-700">{stageIntent.raw}</pre>
+      <div className="flex flex-wrap gap-2">
+        {stageIntent.status !== 'processing' && (
+          <button type="button" disabled={stagingIntake} onClick={() => void verifyStageIntent()} className="rounded border border-amber-300 bg-white px-2 py-0.5 cursor-pointer disabled:opacity-50">核验暂存结果</button>
+        )}
+        <button type="button" onClick={() => void navigator.clipboard.writeText(stageIntent.raw).catch(() => undefined)} className="rounded border border-slate-300 bg-white px-2 py-0.5 text-slate-700 cursor-pointer">复制原文</button>
+        <button type="button" onClick={restoreStageIntentToInput} className="rounded border border-slate-300 bg-white px-2 py-0.5 text-slate-700 cursor-pointer">恢复到空白稿</button>
+      </div>
+    </div>
+  ) : null;
+  const identitySwitchNotice = (
+    <>
+      {switchingIdentity && <p role="status" className="mt-2 text-xs text-amber-700">正在保存旧身份草稿并切换署名，加载完成前不会自动保存新内容…</p>}
+      {oldDraftRecovery && (
+        <div role="alert" className="mt-2 rounded-md border border-rose-200 bg-rose-50 p-2 text-[11px] text-rose-800 space-y-1">
+          <div>切换前旧稿未能保存（{oldDraftRecovery.date}）。旧稿已保留，绝不会写入新身份草稿：</div>
+          <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-all rounded bg-white p-1.5 text-slate-700">{oldDraftRecovery.text}</pre>
+          <div className="flex gap-2">
+            <button type="button" onClick={() => void copyOldDraft()} className="rounded border border-rose-300 bg-white px-2 py-0.5 cursor-pointer">复制旧稿</button>
+            <button type="button" onClick={() => setOldDraftRecovery(null)} className="rounded border border-slate-300 bg-white px-2 py-0.5 text-slate-600 cursor-pointer">知道了</button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+  const inlineAuthorPanel = authorPanelOpen ? (
+    <div className="mt-2 rounded-lg border border-[#e3bac4] bg-[#fdf5f7] p-3 text-[11px]" data-testid="daily-inline-author-panel">
+      <div className="flex items-center justify-between gap-2">
+        <strong className="text-slate-800">就地选择或新增署名律师</strong>
+        <button type="button" onClick={() => setAuthorPanelOpen(false)} className="rounded border border-slate-200 bg-white px-2 py-0.5 text-slate-500 cursor-pointer">关闭（保留原稿）</button>
+      </div>
+      <p className="mt-1 text-slate-500">复用律师名册；同名按稳定 ID（末位编号）区分。选择或关闭都不会清空当前输入框原文。</p>
+      {authorLoading && <p className="mt-2 text-slate-500">正在读取律师名册…</p>}
+      <div className="mt-2 flex flex-wrap gap-1.5">
+        {authorLawyers.map((lawyer) => (
+          <button key={lawyer.id} type="button" onClick={() => chooseAuthor(lawyer)} className={`rounded border px-2 py-1 cursor-pointer ${author?.id === lawyer.id ? 'border-[#a61e3c] bg-white text-[#9f1e3a]' : 'border-slate-300 bg-white text-slate-700'}`}>
+            {lawyer.name} · {lawyer.title} · #{lawyer.id.slice(-6)}
+          </button>
+        ))}
+        {!authorLoading && authorLawyers.length === 0 && <span className="text-slate-500">名册暂无律师，可在右侧新增。</span>}
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <input aria-label="新增署名律师姓名" value={newAuthorName} onChange={(event) => setNewAuthorName(event.target.value)} placeholder="新增律师姓名" className="field-control min-w-32 px-2 py-1 text-[11px]" />
+        <input aria-label="新增署名律师电话" value={newAuthorPhone} onChange={(event) => setNewAuthorPhone(event.target.value)} placeholder="电话（可选）" className="field-control min-w-28 px-2 py-1 text-[11px]" />
+        <button type="button" disabled={newAuthorBusy} onClick={() => void createAuthor()} className="btn-secondary px-2.5 py-1 text-[11px] cursor-pointer disabled:opacity-50">{newAuthorBusy ? '新增中…' : '新增并设为署名'}</button>
+      </div>
+      {authorPanelError && <p role="alert" className="mt-1 text-rose-700">{authorPanelError}</p>}
+    </div>
+  ) : null;
   const recoveryStatus = <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px]" data-testid="daily-log-recovery-status">
     {dailyDraft && <span role="status" className="rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-blue-800">本机草稿 v{dailyDraft.version} · {new Date(dailyDraft.updatedAt).toLocaleString('zh-CN')} · 仅本机，提交状态需核对</span>}
     {pendingOperationId && <span role="status" className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-amber-900">待核实（{pendingState}） · {pendingOperationId}</span>}
@@ -472,16 +760,16 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
                 <p className="mt-0.5 text-[12px] text-slate-500">记录工作、粘贴法院短信或材料原文；法院通知会自动转入收件箱</p>
               </div>
             </div>
-            <span className={`shrink-0 rounded-full border px-3 py-1 text-[12px] ${author ? 'border-[#e6eaf0] bg-[#f5f7fa] text-[#526071]' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
-              记录人：{author?.name || '未设置'}
-            </span>
+            <button type="button" onClick={() => void openAuthorPicker()} className={`shrink-0 rounded-full border px-3 py-1 text-[12px] cursor-pointer ${author ? 'border-[#e6eaf0] bg-[#f5f7fa] text-[#526071]' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
+              记录人：{author?.name || '未设置'} · 就地设置
+            </button>
           </div>
 
           <form onSubmit={(event) => void record(event)} className="flex flex-none flex-col rounded-xl border border-[#e2c5ce] bg-[#fafbfc] px-4 py-3.5 transition-colors focus-within:bg-white">
             <textarea
               aria-label="工作日志、法院短信或材料原文"
               value={text}
-              disabled={working}
+              disabled={working || switchingIdentity}
               onChange={(event) => setText(event.target.value)}
               onKeyDown={(event) => {
                 if (event.nativeEvent.isComposing || event.keyCode === 229) return;
@@ -509,7 +797,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
                 {onOpenIntake && (
                   <button
                     type="button"
-                    disabled={working || stagingIntake || !text.trim()}
+                    disabled={working || stagingIntake || switchingIdentity || !text.trim()}
                     onClick={() => void sendMaterial()}
                     className="btn-secondary flex h-9 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium disabled:opacity-50"
                   >
@@ -519,7 +807,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
                 )}
                 <button
                   type="submit"
-                  disabled={working || stagingIntake || !text.trim() || currentOperationPending || (!author && !detectedCourtSms) || (detectedCourtSms && !onOpenIntake)}
+                  disabled={working || stagingIntake || switchingIdentity || !text.trim() || currentOperationPending || (!author && !detectedCourtSms) || (detectedCourtSms && !onOpenIntake)}
                   className="brand-primary flex h-9 cursor-pointer items-center gap-1.5 rounded-lg px-4 text-[13px] font-semibold text-white shadow-[0_3px_10px_rgba(180,35,67,0.22)] disabled:opacity-50"
                 >
                   <Send className="h-3.5 w-3.5" />
@@ -529,7 +817,10 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
             </div>
           </form>
 
-          {!author && <p className="mt-2 text-[11px] text-amber-700">保存工作日志前请在「设置 → 我的署名」中选择记录人；法院短信和材料收件无需署名。</p>}
+          {!author && !authorPanelOpen && <p className="mt-2 text-[11px] text-amber-700">保存工作日志前请选择署名（可就地选择或新增，无需离开本页）；法院短信和材料收件无需署名。<button type="button" onClick={() => void openAuthorPicker()} className="ml-1 underline cursor-pointer">就地选择或新增署名</button></p>}
+          {inlineAuthorPanel}
+          {identitySwitchNotice}
+          {stageIntentCard}
           {recoveryStatus}
           {stageMessage && <p role="status" className="mt-2 text-xs text-slate-600">{stageMessage === '正在保存…' ? '正在保存…' : '已存本机，待分析'}</p>}
           {message && <p role="status" className="mt-2 text-xs text-slate-600">{message}</p>}
@@ -556,7 +847,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
                 {suggested.size > 0 && <p className="mt-1 text-slate-500">候选案件：{item.candidates.map((candidate) => candidate.caseName).join('、')}</p>}
                 {cancelTarget?.itemId === item.id && (
                   <div className="mt-2 rounded-md border border-rose-200 bg-white p-2.5" aria-label="撤销确认">
-                    <p className="text-[11px] leading-5 text-slate-600">确定撤销这条待归口记录吗？原文会追加回上方编辑框；已保存的案件日志和团队待办不受影响。</p>
+                    <p className="text-[11px] leading-5 text-slate-600">确定撤销这条待归口记录吗？原文会追加回上方编辑框；已保存的案件日志和团队任务不受影响。</p>
                     <div className="mt-2 flex gap-2">
                       <button
                         type="button"
@@ -586,11 +877,11 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
                     disabled={working}
                     onChange={(event) => setUnengagedItems((current) => ({ ...current, [item.id]: event.target.checked }))}
                   />
-                  未委托事项（不归入案件，记入团队待办）
+                  未委托事项（不归入案件，记入团队任务）
                 </label>
                 <div className="mt-2 flex items-start gap-2">
                   {unengagedItems[item.id] === true
-                    ? <p className="min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-3 py-2 text-[11px] text-slate-500">不归入案件；保存后出现在团队待办面板你的分栏，可办结、可改派。</p>
+                    ? <p className="min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-3 py-2 text-[11px] text-slate-500">不归入案件；保存后出现在团队任务面板你的分栏，可办结、可改派。</p>
                     : <div className="min-w-0 flex-1"><SearchableCaseSelect cases={ordered} value={chosenCases[item.id] || ''} onChange={(value) => setChosenCases((current) => ({ ...current, [item.id]: value }))} /></div>}
                   <button
                     type="button"
@@ -598,7 +889,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
                     onClick={() => void assign(batch.id, item.id)}
                     className="btn-secondary shrink-0 cursor-pointer px-3 py-2 disabled:opacity-50"
                   >
-                    {unengagedItems[item.id] === true ? '记入待办' : '归入此案'}
+                    {unengagedItems[item.id] === true ? '记入任务' : '归入此案'}
                   </button>
                 </div>
               </div>
@@ -607,6 +898,11 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
         </div>
 
         <div className="shrink-0 border-t border-[#eff2f6] pt-3">
+          <div className="mb-2 flex justify-end">
+            <button type="button" onClick={() => openUnassignedHistory()} className="rounded border border-[#e3bac4] bg-[#fdf5f7] px-2 py-0.5 text-[11px] text-[#9f1e3a] cursor-pointer">
+              未委托日志历史／已删（空列表也可找回）
+            </button>
+          </div>
           {sortedLogs.length === 0 ? (
             <div className="flex items-center justify-between text-[12px] text-slate-400">
               <span>今日最近记录</span>
@@ -625,7 +921,12 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
                       {entry.caseId && activeCaseIds.has(entry.caseId)
                         ? <button type="button" onClick={() => onOpenCase(entry.caseId as string)} className="cursor-pointer font-medium text-[#9f1e3a] hover:underline">{entry.caseName}</button>
                         : <span className="font-medium text-slate-600">{entry.caseName}</span>}
-                      <span className="text-[11px] text-slate-400">{entry.authorName || '未署名'}</span>
+                      <span className="flex items-center gap-2 text-[11px] text-slate-400">
+                        {entry.authorName || '未署名'}
+                        {entry.caseId === null && (
+                          <button type="button" onClick={() => openUnassignedHistory(entry.id)} className="rounded border border-[#e3bac4] px-1.5 py-0.5 text-[#9f1e3a] cursor-pointer">历史／已删</button>
+                        )}
+                      </span>
                     </div>
                     {entry.caseRemoved && <span className="text-[11px] text-slate-500">原案件已移出</span>}
                     <p className="mt-1 whitespace-pre-wrap break-words text-slate-700">{entry.content}</p>
@@ -652,6 +953,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
               ))}
             </div>
           )}
+          {unassignedHistoryPanel}
         </div>
       </section>
     );
@@ -659,15 +961,18 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
 
   return (
     <section className="rounded-lg border border-slate-200 bg-white p-4" aria-label="记录日志">
-      <h2 className="flex items-center gap-2 text-[13px] font-semibold text-[#17243a]"><BookOpen className="h-4 w-4 text-[#a61e3c]" />记录日志</h2>
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="flex items-center gap-2 text-[13px] font-semibold text-[#17243a]"><BookOpen className="h-4 w-4 text-[#a61e3c]" />记录日志</h2>
+        <button type="button" onClick={() => openUnassignedHistory()} className="rounded border border-[#e3bac4] bg-[#fdf5f7] px-2 py-0.5 text-[11px] text-[#9f1e3a] cursor-pointer">未委托日志历史／已删</button>
+      </div>
       <form onSubmit={(event) => void record(event)} className="mt-3 space-y-2">
-        <textarea aria-label="今天做了什么" value={text} disabled={working} onChange={(event) => setText(event.target.value)} rows={3} maxLength={20000} placeholder="今天做了什么？一段话可以记录多个案件，写上案名、案号或双方当事人更容易归类。" className="field-control w-full px-3 py-2 text-xs" />
+        <textarea aria-label="今天做了什么" value={text} disabled={working || switchingIdentity} onChange={(event) => setText(event.target.value)} rows={3} maxLength={20000} placeholder="今天做了什么？一段话可以记录多个案件，写上案名、案号或双方当事人更容易归类。" className="field-control w-full px-3 py-2 text-xs" />
         <div className="flex flex-wrap items-center gap-3">
-          <button type="submit" disabled={working || stagingIntake || !text.trim() || !author || currentOperationPending} className="brand-primary cursor-pointer px-3 py-1.5 text-xs text-white disabled:opacity-50">{working ? '处理中…' : currentOperationPending ? '待核实' : '识别并记录'}</button>
+          <button type="submit" disabled={working || stagingIntake || switchingIdentity || !text.trim() || !author || currentOperationPending} className="brand-primary cursor-pointer px-3 py-1.5 text-xs text-white disabled:opacity-50">{working ? '处理中…' : currentOperationPending ? '待核实' : '识别并记录'}</button>
           {(onOpenIntake || onOpenStagedIntake) && (
             <button
               type="button"
-              disabled={working || stagingIntake || !text.trim()}
+              disabled={working || stagingIntake || switchingIdentity || !text.trim()}
               onClick={() => void sendMaterial()}
               className="btn-secondary cursor-pointer px-3 py-1.5 text-xs disabled:opacity-50"
             >
@@ -675,11 +980,14 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
             </button>
           )}
           <span className="text-[11px] text-slate-500">记录人：<strong className={`font-medium ${author ? 'text-slate-800' : 'text-amber-700'}`}>{author?.name || '未设置'}</strong></span>
-          {!author && <span className="text-[11px] text-amber-700">请先在「设置 → 我的署名」中选择</span>}
+          {!author && !authorPanelOpen && <button type="button" onClick={() => void openAuthorPicker()} className="text-[11px] text-amber-700 underline cursor-pointer">就地选择或新增署名</button>}
           {message && <p role="status" className="text-xs text-slate-600">{message}</p>}
         </div>
         {error && <p role="alert" className="text-xs text-rose-700">{error}</p>}
+        {identitySwitchNotice}
+        {stageIntentCard}
         {recoveryStatus}
+        {inlineAuthorPanel}
       </form>
       {pending.flatMap((batch) => batch.items.filter((item) => item.status === 'pending').map((item) => {
         const suggested = new Set(item.candidates.map((candidate) => candidate.caseId));
@@ -702,7 +1010,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
             {suggested.size > 0 && <p className="mt-1 text-slate-500">候选案件：{item.candidates.map((candidate) => candidate.caseName).join('、')}</p>}
             {cancelTarget?.itemId === item.id && (
               <div className="mt-2 rounded-md border border-rose-200 bg-white p-2.5" aria-label="撤销确认">
-                <p className="text-[11px] leading-5 text-slate-600">确定撤销这条待归口记录吗？原文会追加回上方编辑框；已保存的案件日志和团队待办不受影响。</p>
+                <p className="text-[11px] leading-5 text-slate-600">确定撤销这条待归口记录吗？原文会追加回上方编辑框；已保存的案件日志和团队任务不受影响。</p>
                 <div className="mt-2 flex gap-2">
                   <button
                     type="button"
@@ -732,11 +1040,11 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
                 disabled={working}
                 onChange={(event) => setUnengagedItems((current) => ({ ...current, [item.id]: event.target.checked }))}
               />
-              未委托事项（不归入案件，记入团队待办）
+              未委托事项（不归入案件，记入团队任务）
             </label>
             <div className="mt-2 flex items-start gap-2">
               {unengagedItems[item.id] === true
-                ? <p className="min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-3 py-2 text-[11px] text-slate-500">不归入案件；保存后出现在团队待办面板你的分栏，可办结、可改派。</p>
+                ? <p className="min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-3 py-2 text-[11px] text-slate-500">不归入案件；保存后出现在团队任务面板你的分栏，可办结、可改派。</p>
                 : <div className="min-w-0 flex-1"><SearchableCaseSelect cases={ordered} value={chosenCases[item.id] || ''} onChange={(value) => setChosenCases((current) => ({ ...current, [item.id]: value }))} /></div>}
               <button
                 type="button"
@@ -744,7 +1052,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
                 onClick={() => void assign(batch.id, item.id)}
                 className="btn-secondary shrink-0 cursor-pointer px-3 py-2 disabled:opacity-50"
               >
-                {unengagedItems[item.id] === true ? '记入待办' : '归入此案'}
+                {unengagedItems[item.id] === true ? '记入任务' : '归入此案'}
               </button>
             </div>
           </div>
@@ -759,12 +1067,18 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
                 {entry.caseId && activeCaseIds.has(entry.caseId) ? <button type="button" onClick={() => onOpenCase(entry.caseId as string)} className="cursor-pointer font-medium text-[#9f1e3a] hover:underline">{entry.caseName}</button> : <span className="font-medium text-slate-600">{entry.caseName}</span>}
                 {entry.caseRemoved && <span className="ml-2 text-slate-500">原案件已移出</span>}
                 <p className="mt-1 whitespace-pre-wrap break-words text-slate-700">{entry.content}</p>
-                <p className="mt-1 text-[11px] text-slate-400">{entry.authorName || '未署名'}</p>
+                <p className="mt-1 flex items-center gap-2 text-[11px] text-slate-400">
+                  {entry.authorName || '未署名'}
+                  {entry.caseId === null && (
+                    <button type="button" onClick={() => openUnassignedHistory(entry.id)} className="rounded border border-[#e3bac4] px-1.5 py-0.5 text-[#9f1e3a] cursor-pointer">历史／已删</button>
+                  )}
+                </p>
               </li>
             ))}
           </ul>
         </details>
       )}
+      {unassignedHistoryPanel}
     </section>
   );
 }

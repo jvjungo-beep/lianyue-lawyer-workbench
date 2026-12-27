@@ -37,6 +37,7 @@ interface TopBarProps {
   requestedSettingsSection?: 'teamTodos';
   onTeamTodosChanged?: () => void;
   onSettingsClosed?: () => void;
+  onCasesChanged?: () => unknown | Promise<unknown>;
   onGoOverview: () => void;
   onOpenGlobalIntake: () => void;
   onSelectCase: (caseId: string) => void;
@@ -68,6 +69,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   requestedSettingsSection,
   onTeamTodosChanged,
   onSettingsClosed,
+  onCasesChanged,
   onGoOverview,
   onOpenGlobalIntake,
   onSelectCase,
@@ -550,6 +552,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         onOpenTasks={onOpenTasks}
         onTeamTodosChanged={onTeamTodosChanged}
         onNotify={onNotify}
+        onCasesChanged={onCasesChanged}
       />
 
     </>

@@ -16,6 +16,7 @@ import { casePathAliases } from './caseManager.js';
 import { isUnarchivedFolderPath } from './config.js';
 import { isPortableExcluded } from './casePortableMetadata.js';
 import { isClosedCaseName } from './caseSummary.js';
+import { hasExplicitClosedCaseMarker } from './caseFolderMarkers.js';
 import { isScanRootExcluded } from './excludedSyncRoots.js';
 import {
   applyBusinessCategoryRules,
@@ -647,7 +648,7 @@ function toScannedCaseItem(
     inspectedContent: Boolean(snap.inspectedContent),
     needsReview: Boolean(decision.needsReview || (decision.confidence !== undefined && decision.confidence < 0.72)),
     alreadyRegisteredCaseId: casePathAliases(normalizedAbs).map(alias => registeredByPath.get(alias)).find(Boolean) || null,
-    closed: isClosedCaseName(snap.relPath) || isClosedCaseName(snap.absPath)
+    closed: isClosedCaseName(snap.relPath) || isClosedCaseName(snap.absPath) || hasExplicitClosedCaseMarker(snap.absPath)
   };
 }
 

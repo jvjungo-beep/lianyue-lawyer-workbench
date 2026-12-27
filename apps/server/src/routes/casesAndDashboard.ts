@@ -41,6 +41,7 @@ import {
 import { discoverBusinessControlSources, importBusinessControlDeadlines } from '../businessControlImport.js';
 import { browseFolders, createSubfolder, pickFolderNative } from '../folderPicker.js';
 import { isClosedCaseName, scanLocalCasesWithAi } from '../localCaseScanner.js';
+import { hasExplicitClosedCaseMarker } from '../caseFolderMarkers.js';
 import { applyBusinessCategoryRules, isStandaloneContractReviewMatter } from '../businessCategoryRules.js';
 import {
   getIncrementalScanStatus,
@@ -51,6 +52,7 @@ import {
   markIncrementalCandidatesRegistered
 } from '../incrementalCaseScanner.js';
 import { bulkUpdateCaseWorkStatus, updateCaseWorkStatus } from '../caseStatus.js';
+import { CaseArchiveError, confirmCaseArchive, getCaseArchiveChecklist, getLatestCaseArchive, previewCaseArchive, reopenCaseArchive } from '../caseArchiveService.js';
 import { setCaseExcluded } from '../caseExclusion.js';
 import { exportPortableMetadata, rebuildPortableMetadata } from '../portableIndexService.js';
 import { discoverNutstoreSyncRoots } from '../nutstoreRoots.js';
@@ -78,8 +80,13 @@ import {
   resolveIdentityConflictCopy,
   scanCasesByFolderTag
 } from '../modules/caseManagement/folderTagService.js';
+import {
+  getAutoReconcileStatus,
+  runAutoCaseReconcileOnce
+} from '../modules/caseManagement/autoReconcileService.js';
 import { syncLedgerFiles } from '../ledgerService.js';
 import { recordManualProfileEditsIfChanged } from '../profileManualEdits.js';
+import { RetainerProfileSyncError, assertPartyRemovalConfirmed } from '../retainerProfileSync.js';
 import { AgentApprovalError, withAgentApproval } from '../agentApprovals.js';
 import {
   completeDeadlineWithNext,
@@ -343,6 +350,25 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
       .some(key => Object.hasOwn(body, key));
     const before = conditional ? null : getCaseRow(req.params.caseId);
     if (!conditional && !before) return reply.code(404).send({ error: '案件不存在' });
+    const current = before ?? (conditional ? getCaseRow(req.params.caseId) : null);
+    if (current) {
+      try {
+        assertPartyRemovalConfirmed(
+          current.profile,
+          patch,
+          (body as Record<string, unknown>).confirmRemovedParties
+        );
+      } catch (error) {
+        if (error instanceof RetainerProfileSyncError) {
+          return reply.code(error.statusCode).send({
+            error: error.message,
+            code: error.code,
+            ...error.details
+          });
+        }
+        throw error;
+      }
+    }
     let updated: CaseProfile | null;
     try {
       updated = updateCaseProfile(req.params.caseId, patch, conditional ? body as unknown as CaseProfileWriteCondition : undefined);
@@ -368,6 +394,53 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
     if (updated.profile.workStatus !== 'pending_archive') syncLedgerFiles();
     return updated;
   });
+  // R21：正式归档只读清单 → 预览 → 二次确认 → 按号重开；旧快照只读。
+  app.get<{ Params: { caseId: string } }>('/api/cases/:caseId/formal-archive', async (req, reply) => {
+    try {
+      return { checklist: getCaseArchiveChecklist(req.params.caseId), latestArchive: getLatestCaseArchive(req.params.caseId) };
+    } catch (error) {
+      if (error instanceof CaseArchiveError) return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+      throw error;
+    }
+  });
+  app.post<{ Params: { caseId: string }; Body: { checklistDigest?: string } }>('/api/cases/:caseId/formal-archive/preview', async (req, reply) => {
+    if (req.headers['x-litigation-direct-user'] !== '1') return reply.code(403).send({ error: '归档预览只能由本机律师操作', code: 'DIRECT_USER_REQUIRED' });
+    try {
+      return { preview: previewCaseArchive(req.params.caseId, { checklistDigest: typeof req.body?.checklistDigest === 'string' ? req.body.checklistDigest : undefined }) };
+    } catch (error) {
+      if (error instanceof CaseArchiveError) return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+      throw error;
+    }
+  });
+  app.post<{ Params: { caseId: string }; Body: { previewId?: string; operationId?: string; checklistDigest?: string; confirmed?: boolean } }>(
+    '/api/cases/:caseId/formal-archive/confirm',
+    async (req, reply) => {
+      if (req.headers['x-litigation-direct-user'] !== '1') return reply.code(403).send({ error: '正式归档只能由本机律师操作', code: 'DIRECT_USER_REQUIRED' });
+      try {
+        const result = confirmCaseArchive(req.params.caseId, req.body || {});
+        caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'case_archived' });
+        return result;
+      } catch (error) {
+        if (error instanceof CaseArchiveError) return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+        throw error;
+      }
+    }
+  );
+  app.post<{ Params: { caseId: string }; Body: { operationId?: string; archiveNo?: string; reason?: string; confirmed?: boolean } }>(
+    '/api/cases/:caseId/formal-archive/reopen',
+    async (req, reply) => {
+      if (req.headers['x-litigation-direct-user'] !== '1') return reply.code(403).send({ error: '重开案件只能由本机律师操作', code: 'DIRECT_USER_REQUIRED' });
+      try {
+        const result = reopenCaseArchive(req.params.caseId, req.body || {});
+        caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'case_reopened' });
+        return result;
+      } catch (error) {
+        if (error instanceof CaseArchiveError) return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+        throw error;
+      }
+    }
+  );
+
   app.post<{ Body: { caseIds?: string[]; workStatus?: 'pending_archive' } }>('/api/cases/bulk-status', async (req, reply) => {
     try {
       return bulkUpdateCaseWorkStatus(Array.isArray(req.body?.caseIds) ? req.body.caseIds : [], req.body?.workStatus || 'pending_archive');
@@ -764,8 +837,11 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
       caseEvents.emit('case_update', { caseId: '*', type: 'deadline_created' });
       return result;
     } catch (err) {
-      const typed = err as Error & { statusCode?: number };
-      return reply.code(typed.statusCode || 400).send({ error: typed.message || String(err) });
+      const typed = err as Error & { statusCode?: number; code?: string };
+      return reply.code(typed.statusCode || 400).send({
+        error: typed.message || String(err),
+        ...(typed.code ? { code: typed.code } : {})
+      });
     }
   });
   app.post<{Params:{caseId:string}}>('/api/cases/:caseId/bind-ledger', async req => bindLedger(req,req.params.caseId));
@@ -971,6 +1047,21 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
     return ignoreIncrementalScanCandidates(Array.isArray((req.body as { ids?: unknown })?.ids) ? (req.body as { ids: string[] }).ids : []);
   });
 
+  // 自动案卷梳理：后台定期检测已登记案卷的目录改名/移动，并按文件夹标识同步分类与阶段。
+  app.get('/api/scan/auto-reconcile/status', async (req, reply) => {
+    if (!isLocalFolderRequest(req)) return reply.code(403).send({ error: '请从本机工作台查看自动梳理状态' });
+    return getAutoReconcileStatus();
+  });
+  app.post('/api/scan/auto-reconcile/run', async (req, reply) => {
+    if (!isLocalFolderRequest(req)) return reply.code(403).send({ error: '请从本机工作台启动自动梳理' });
+    try {
+      await runAutoCaseReconcileOnce();
+      return getAutoReconcileStatus();
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
   app.post('/api/scan/local-cases', async (req, reply) => {
     const body = (req.body || {}) as { rootPath?: string; maxDepth?: number; fullDisk?: boolean; extraRoots?: string[] };
     const fullDisk = Boolean(body.fullDisk);
@@ -1083,7 +1174,7 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
             throw new Error('合同审查、合同审核或协议审查不是独立案件，请归入常年顾问项目后再登记');
           }
           const cat = applyBusinessCategoryRules(requested, labelTexts);
-          const closed = item.closed === true || isClosedCaseName(path.resolve(String(item.absPath || '')));
+          const closed = item.closed === true || isClosedCaseName(path.resolve(String(item.absPath || ''))) || hasExplicitClosedCaseMarker(path.resolve(String(item.absPath || '')));
           const res = registerExistingCaseFolder({
             rootPath: item.absPath,
             caseName: item.caseName,

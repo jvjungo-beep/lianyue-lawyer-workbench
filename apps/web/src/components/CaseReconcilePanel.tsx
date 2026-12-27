@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import type { CaseReconcileItem, CaseReconcileStatus } from '@litigation/shared';
+import type { AutoReconcilePendingItem, CaseReconcileItem, CaseReconcileStatus } from '@litigation/shared';
 import { api } from '../api';
 import { FolderPickerDialog } from './FolderPickerDialog';
 
@@ -20,6 +20,8 @@ export interface ReconcilePanelProps {
   /** 重新定位成功后刷新案件列表。 */
   onRelocated: () => void | Promise<void>;
   onClose: () => void;
+  /** 后台自动梳理发现的待核对项（失联/无权限/占位/重复标识/扫描未完成）；只读展示。 */
+  autoPendingReview?: AutoReconcilePendingItem[];
 }
 
 /**
@@ -31,7 +33,8 @@ export const CaseReconcilePanel: React.FC<ReconcilePanelProps> = ({
   checkedCount,
   checkedAt,
   onRelocated,
-  onClose
+  onClose,
+  autoPendingReview = []
 }) => {
   const [busyCaseId, setBusyCaseId] = useState('');
   const [errorByCase, setErrorByCase] = useState<Record<string, string>>({});
@@ -97,8 +100,31 @@ export const CaseReconcilePanel: React.FC<ReconcilePanelProps> = ({
         </div>
       </div>
 
-      {abnormal.length === 0 && (
+      {abnormal.length === 0 && autoPendingReview.length === 0 && (
         <div className="text-emerald-700">全部已检查案件目录位置正常，或已选择稍后核对。</div>
+      )}
+
+      {autoPendingReview.length > 0 && (
+        <div className="rounded border border-amber-200 bg-amber-50 px-2.5 py-2 space-y-1.5">
+          <div className="font-medium text-amber-900">
+            后台自动梳理待核对（{autoPendingReview.length} 条，尚未修改登记或文件）
+          </div>
+          {autoPendingReview.map((pending) => (
+            <div key={pending.caseId} className="rounded border border-amber-200 bg-white px-2 py-1.5">
+              <div className="font-medium text-slate-800">{pending.caseName}</div>
+              <div className="break-all text-[10px] text-slate-500">{pending.rootPath}</div>
+              <div className="text-amber-900">{pending.reason}</div>
+              {(pending.candidates || []).length > 0 && (
+                <div className="mt-1 space-y-0.5 text-[10px] text-slate-600">
+                  <div>候选位置（仅提示，需人工比对身份/案号后重新定位）：</div>
+                  {(pending.candidates || []).map((candidate) => (
+                    <div key={candidate} className="break-all font-mono">{candidate}</div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
       )}
 
       {abnormal.map((item) => (

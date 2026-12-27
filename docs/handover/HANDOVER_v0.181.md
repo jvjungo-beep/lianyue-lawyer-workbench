@@ -1,46 +1,61 @@
-# v0.181 模块 7 虚拟来源核对与本机版本
+# v0.181　法院短信下载的 PDF 原件直接发送到当前微信窗口
 
-2026-12-26 · 本地 main · 运行提交 `120ea86` · [SPEC v0.3](../architecture/MODULE7_DRAFTING_SPEC_v0.3.md) · [验收记录](../acceptance/2026-12-26/module7-element-complaint-virtual-test/REHEARSAL.md) · 未推送
+2026-12-27 · 基线 v0.180（`c2d93e1`）
 
-## 背景与范围
+## 背景与思路
 
-[第五轮规则试填](MODULE7_LOCAL_v0.177.md)能生成 Word，但页面刷新后无法追查选择过的来源与计算口径。现在进入「文书起草 → 民间借贷 · 虚拟试填 → 第五轮 · 规则试填 → 来源核对与本机版本」可核对固定虚拟材料、候选修订、模拟名册和授权，查看受影响的栏目及问题，再决定是否保存。保留「虚拟测试，禁止提交」标记。原第五轮直接下载不落库，排版副本仍由用户另存。
+- 用户要求：用真实法院短信多跑几遍测试，通过微信 ClawBot（iLink Bot）发送法院短信，并把下载到的 PDF 文件**直接发送到微信聊天窗口**。
+- 实查 2026-12-26 21:48 的真实法院短信处理记录：送达平台下载成功、2 份传票 PDF 已保留并完成来源登记，但微信只收到文字回执，PDF 没有自动作为文件消息发回微信窗口；当时后台结构化识别还因律所网关 502 失败。
+- 既有能力中 `sendFile`（iLink `getuploadurl` + AES-128-ECB 加密上传 + `file_item` 文件消息）和 `trackedWechatFileSend` 审计已经存在，但只接在「DSH `present` 附件」与工作台手动「发送原件」两条路径上，法院短信确定性下载路径没有接入。
+- 本轮把法院短信下载成功的 PDF 接上真实文件消息发送：只发给同一条法院短信的发送人、当前会话，沿用原入站 `context_token` 与可重放 `client_id`，登记来源证据后立即发送并如实回执附件结果；后台识别结果仍只保存到工作台待预览确认，不自动发消息、不写业务待办。
 
-## 接口与存储
+## 改动内容
 
-[路由](../../apps/server/src/routes/drafting.ts)新增六个 POST，前缀为 `/api/drafting/lending-rehearsal/`，请求上限 2,048 字节。输入见[共享定义](../../packages/shared/src/lendingRehearsal.ts)。服务器从固定来源重建核对结果，不采信客户端预览、外部事实或核验结论。
+### 1. 法院短信 PDF 自动发送到当前微信会话
 
-| 后缀 | 请求内容 | 结果 |
-|---|---|---|
-| `preview` | 第五轮规则、场景、可选的候选 ID 和修订 | 只核对，不写盘 |
-| `save` | `operationId`、`input` | 生成并保存原稿，受阻时只存记录，生成或复查失败时不附 Word |
-| `list` | 空对象 | 倒序摘要和不可读记录数 |
-| `read`、`word` | `id` | 读回快照或下载校验通过的原稿 |
-| `replay` | `operationId`、原稿 `id` | 生成带父版引用的新记录，版本、来源核对或正文部件变化时拒绝提供新稿 |
+- `apps/server/src/wechatChannel/service.ts`：
+  - 法院短信下载成功的 `downloadedFiles` 在 `appendDownloadedFile` 写入来源证据（原消息 ID、会话凭据、绑定代次、文件指纹）后，进入附件发送段；
+  - 逐份调用 `trackedWechatFileSend(dependencies.sendFile || sendIlinkFile)` 发送原 PDF，参数固定为原发送人 `from`、原 `message.context_token` 和确定性 `clientId = lh_court_file_<sha256(operationKey:真实文件路径) 前24位>`，同一条消息重放沿用同一 `client_id`；
+  - 发送前校验：疑似群聊会话不自动发；下载期间若微信已换绑（`botToken` 或 `bindingEpoch` 变化）不自动发；路径经 `resolvePrivateWechatOriginal` 校验必须位于微信私有暂存区；
+  - 回执在原有下载说明后追加「【PDF 原件发送到微信窗口】x/y 份成功」，逐份列出成功消息号或失败原因；`fileDelivered` / `fileDeliveryError` 只按真实文件消息结果记录，失败不冒充成功，并写入独立 `[附件]` 沟通审计（`sent` / `failed`）；
+  - 与 DSH `present` 附件路径并存时合并 `fileDelivered` / `fileDeliveryError` 并保留两段回执；文字回执失败后的游标重放只补文字，不重新下载、不重复发送已成功/已尝试的 PDF 附件。
 
-- 对同一操作号原样重试返回历史结果，改输入或父版返回 409。记录缺失为 404，索取受阻或失败版附件、重放无原稿的版本为 422，存储不可用或校验失败为 503。独立生成使用新操作号。
-- 位置为 `<caseStorageRoot>/.letter-drafts/lending-rehearsal-v1/`。用 `nutstoreGuard` 校验本机路径，拒绝仓库和同步目录。一个私有 JSON 包含记录、摘要和可选附件，同目录临时文件同步后排他发布。在同一服务及存储根下，已观察的目录失联或被替换即拒绝读写。没有数据库迁移或自动清理。
-- 模板指纹及输入、来源映射、规则、渲染器和依赖的版本均存入记录。比对整包 SHA-256 和 `word/` 下各部件的内容摘要。摘要检查不等于阅读器排版验收。当前只支持一套固定版本，不能加载已退役的规则包。
+### 2. 测试
 
-## 修改文件
+- `apps/server/src/tests/wechatFileDelivery.test.ts` 新增 5 项回归：
+  - 法院短信下载 2 份 PDF 后自动发送为 2 条文件消息，校验收件人、`context_token`、确定性 `clientId`、回执文本与 `[附件]` 审计、来源 `verified`；
+  - 附件部分失败时如实回执 `1/2 份成功` 与失败原因，审计分别记录 `sent` / `failed`；
+  - 疑似群聊会话不自动发送；
+  - 下载期间微信换绑后不自动发送（绑定代次拦截）；
+  - 文字回执失败重放只补文字，不重复执行指令或重发 PDF 附件。
 
-| 范围 | 文件 |
-|---|---|
-| 共享 | `packages/shared/src/{index,lendingRehearsal}.ts` |
-| 服务端 | `apps/server/src/routes/drafting.ts` 及 `modules/drafting/` 下的 `lendingRehearsal{,Review,Store}.ts`、`lendingRule{Fixture,Calc,Plan,Word}.ts` |
-| 前端 | `apps/web/src/api/templateCenter.ts`、`lendingRehearsal.ts`、`components/drafting/{LendingRules,LendingRehearsal,RehearsalSnapshot}.tsx`、`components/drafting/{lendingRehearsal,rehearsalSnapshot}.css` |
-| 测试 | `apps/server/src/tests/lendingRehearsal{Matrix,Review,Routes,Store}.test.ts`、`apps/web/src/lendingRehearsal.test.ts` |
-| 交接与规格 | `cfb46c6` 更新 SPEC v0.3、开发计划、记录设计、验收目录 README 和 REHEARSAL。本次另更新 AGENTS、README、CHANGELOG、交接索引及本文件。 |
+## 修改文件清单
 
-## 版本整合
+- 服务端：`apps/server/src/wechatChannel/service.ts`。
+- 测试：`apps/server/src/tests/wechatFileDelivery.test.ts`。
+- 文档：`docs/handover/HANDOVER_v0.181.md`、`docs/handover/README.md`、`CHANGELOG.md`、`README.md`、`AGENTS.md`。
 
-- 上轮三个并行提交为 `f730f97`、`7d05255`、`b4dd792`，中断于 `eef3cba`。复核后 `abbb7a6` 和 `aab7d78` 修正报价核验、日利率说明、指定联系人及前端决定状态等问题。开发提交中的 v0.178 为当时的预定号。远端最新为 v0.180，本地交付顺延为 v0.181。
-- `120ea86` 合入远端 `84a81c9`。相对共同基线 `dcb6f51`，本地独有 75 个文件、远端独有 3 个文件的对象与权限均同各自来源。远端代码为 `caseSummary.ts`、`modelProvider.test.ts`、`portableCaseMetadata.test.ts`。5 个重叠文件均为文档，保留推送须手动确认的本地规则。
-- [原本地 v0.177 交接](MODULE7_LOCAL_v0.177.md)逐字节保留，原注释标签 `c24a317` 存于 `refs/archive/module7-local/v0.177`，指向 `c0317ce`。同号标签已对齐远端对象 `11ad598`，也保留在 `refs/archive/module7-remote/v0.177`。[远端交接](HANDOVER_v0.177.md)在当前树只保留脱敏摘要。公开仓库已有可识别案件信息，本地脱敏不消除历史或远端披露，须由仓库管理者另行处理。
-- 远端 v0.178 至 v0.180 的六个提交已取回，未合入本地 main。其启动流程会自动整理真实台账，可能修改登记路径和案卷元数据，超出本轮虚拟试填范围。本地与远端已分叉。后续同步前须单独处理自动整理的启用范围、远端文档脱敏及版本冲突，合并复验后仍须手动确认推送。
+## 新增 / 变更接口与协议
 
-## 验收、限制与回退
+- 无新增 HTTP 路径与共享类型；复用既有微信状态、下载文件与回发台账结构。
+- iLink 出站行为增量：法院短信下载成功后，向原发送人的当前微信会话额外发送 `file_item` PDF 文件消息（每份一个文件消息，带原 `context_token` 与确定性 `client_id`）。
+- 既有 `WechatIncomingOutcome` / `wechat-processed-messages.json` 的 `fileDelivered`、`fileDeliveryError` 语义保持「仅表示真实附件结果」，本轮同时覆盖法院短信自动发送路径。
 
-- `pnpm build`、`pnpm test:all` 退出 0。1,461 项通过，另有模块 7 独立回归 PASS。1,440 组来源交叉核对与 3,840 组逐日复算均通过。Chrome 验证受阻保存、断线重试、刷新下载和重放，另启进程读回同一隔离目录。详见[反例与复现步骤](../acceptance/2026-12-26/module7-element-complaint-virtual-test/REHEARSAL.md)。
-- 3090 原保活任务重新执行 `pnpm start`，监听 PID 95904 变为 51637。健康检查通过，首页和两个资源均与产物逐字节一致。实际预览 4 组通过、7 组受阻、3 组错误输入被拒，原第五轮含目录文书指纹不变。
-- 仍在第 0 步。未接入真实事实、名册、正式模板和人工副本持久化，未重验打印、Word/WPS 排版或 Windows 权限。真实试点前须核实模板许可、获准的脱敏样例和参考 Word，明确留存期限和特殊选项。回退时在独立分支仅还原模块 7 本轮增量，保留已存记录与远端结案规则，重新构建、全测和重启验收。
+## 验证记录
+
+- `pnpm build`：通过（shared / legal-mcp / collab-server / server / web）。
+- `pnpm test:all`：通过（exit 0）：服务端 **872/872**（本轮新增 5 项）、前端 **312/312**、协作 **29/29**、MCP **4/4**、Python vendor **141/141**、执行计算 **1/1**，合计 **1,359/1,359**，module7 PASS。
+- 3090 已按构建结果重启（当前监听 `node dist/index.js`），`/api/health` 返回 `ok: true`，首页资源返回 200。
+- **真实法院短信真机验证**（从本机微信 ClawBot 聊天窗口实际发送真实广东省高级人民法院短信，共 3 轮）：
+  - 3 轮均收到「已收到，正在处理，稍后回你结果…」→ 2 份 PDF 文件消息 → 文字回执，微信窗口截图中可直接看到两张 PDF 文件卡片与 `【PDF 原件发送到微信窗口】2/2 份成功`；
+  - 本机微信沟通库 3 轮均记录 `[附件] 传票（梁建忠）.pdf`、`[附件] 传票（深圳市恒丰润房地产开发有限公司）.pdf` 共 6 条状态 `sent`，无失败；
+  - 下载文件来源状态均为 `verified`；后台识别 3/3 成功（DeepSeek 官方模型、关闭/低思考下均可），识别为开庭传票，案号（2026）粤民终83号，开庭 2027-01-05 14:30 第九法庭；因台账未登记该案号，按设计给出候选案件并保留工作台待确认；
+  - 真机发送压测发现：连续用旧 `context_token` 合成推送且无真实用户消息时，iLink 会返回 `ret=-2 prepare failed`；由真实微信 ClawBot 会话发出新消息刷新会话后恢复，3 轮真实收短信流程全部成功。程序对失败如实回执且不重发已成功附件。
+- 测试运行后真实微信暂存区/待确认批次保留本次测试产生的 6 份 PDF、3 个待确认批次（另有 12-26 历史 1 个识别失败批次），未执行任何删除；可在工作台按需归档或确认清理。
+
+## 未测项与后续
+
+- 未用多份超大/扫描件法院 PDF 做真机压测；扫描件远程 OCR 依赖的 `https://47.107.140.75:9443/mineru/mcp` 仍返回 502，本轮真机 PDF 均有本地文字层，未触发 OCR。
+- 未在真实微信中验证 10 份以上 PDF 单批发送时的 iLink 推送配额表现；如遇平台 `ret=-2 prepare failed`，需用户先在微信给助理发一条新消息刷新会话后再试。
+- 未修改后台识别结果不自动外发的既定安全默认；若需要把识别摘要也自动发到微信，应另立需求并保持先预览确认边界。
+- 建议后续在设置页或微信卡片中对「多次测试/重复批次」提供显式清理入口（仍需用户二次确认），避免测试遗留批次干扰真实归档选择。

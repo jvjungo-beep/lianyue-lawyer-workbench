@@ -47,6 +47,9 @@ export interface CaseProfile {
   workStatusManuallySet?: boolean;
   closedDate?: string;
   workingRootPath?: string;
+  /** 正式归档编号与时间；旧按钮遗留的无编号 archived 不会被当作正式归档。 */
+  archiveNo?: string;
+  archivedAt?: string;
   ourParties: PartyInfo[];
   opponentParties: PartyInfo[];
   thirdParties: PartyInfo[];
@@ -62,6 +65,57 @@ export interface CaseProfileWriteCondition {
   expectedDirectory: string;
   targetDir?: string;
   expectedTarget?: string;
+}
+
+export interface CaseArchiveChecklist {
+  caseId: string;
+  caseName: string;
+  caseNumber: string;
+  workStatus: CaseWorkStatus;
+  closedDate?: string;
+  responsibleAttorney?: string;
+  archiveLocation: string;
+  generatedAt: string;
+  checklistDigest: string;
+  ready: boolean;
+  blockers: Array<{ code: string; message: string }>;
+  warnings: Array<{ code: string; message: string }>;
+  deliverables: Array<{ documentId: string; fileName: string; relPath: string; sha256: string; sizeBytes: number }>;
+  snapshot: {
+    rootPath: string;
+    profileUpdatedAt: string;
+    files: Array<{ documentId: string; relPath: string; sha256: string; sizeBytes: number; exists: boolean; digestMatches: boolean }>;
+  };
+}
+
+export interface CaseArchivePreview {
+  previewId: string;
+  caseId: string;
+  checklistDigest: string;
+  expiresAt: string;
+  checklist: CaseArchiveChecklist;
+}
+
+export interface CaseArchiveRecord {
+  archiveNo: string;
+  caseId: string;
+  checklistDigest: string;
+  location: string;
+  snapshot: CaseArchiveChecklist['snapshot'];
+  createdAt: string;
+  status: 'archived' | 'reopened';
+  reopenedAt?: string;
+  reopenReason?: string;
+}
+
+export interface CaseArchiveConfirmResult {
+  caseId: string;
+  archiveNo: string;
+  archivedAt: string;
+  checklistDigest: string;
+  record: CaseArchiveRecord;
+  profile: CaseProfile;
+  replayed?: boolean;
 }
 
 export interface CaseMetadataIssue {
@@ -437,10 +491,28 @@ export interface IntakeGuidanceUpdate {
   suggestedNewCase?: SuggestedNewCaseInfo;
 }
 
+export type IntakeGuidanceField =
+  | 'suggestedBaseName'
+  | 'matchedCaseId'
+  | 'targetFolderPath'
+  | 'matchReason'
+  | 'suggestedNewCase';
+
+/** R11：逐件允许字段、锁定字段与编辑版；服务端只过滤并返回范围内变更。 */
+export interface IntakeGuidanceItemScope {
+  intakeId: string;
+  allowedFields?: IntakeGuidanceField[];
+  lockedFields?: IntakeGuidanceField[];
+  editVersion?: string;
+}
+
 export interface IntakeGuidanceRequest {
   message: string;
   history: IntakeChatMessage[];
   intakeIds: string[];
+  allowedFields?: IntakeGuidanceField[];
+  lockedFields?: IntakeGuidanceField[];
+  items?: IntakeGuidanceItemScope[];
 }
 
 export interface IntakeGuidanceResponse {
@@ -448,6 +520,10 @@ export interface IntakeGuidanceResponse {
   /** Latest staged items for the requested intakeIds (unchanged ones included). */
   items: IntakeStagedItem[];
   applied: Array<{ intakeId: string; summary: string }>;
+  /** 仅范围内的实际变更字段，供前端逐字段应用，避免整行覆盖人工值。 */
+  appliedChanges?: Array<{ intakeId: string; fields: Partial<IntakeGuidanceUpdate> }>;
+  /** 每份材料的当前编辑版，前端下次请求带回应拒绝迟到/过期响应。 */
+  versions?: Record<string, string>;
   /** Model proposals that failed validation (unknown ids, illegal folders...). */
   rejected: Array<{ intakeId: string; reason: string }>;
 }
@@ -609,6 +685,14 @@ export interface TaskRunRecord {
   createdAt: string;
   updatedAt: string;
   completedAt?: string;
+  /** R20 任务中心投影：按原线程/审批/成果回查，不跳相邻会话。 */
+  taskId?: string;
+  approvalId?: string;
+  artifactIds?: string[];
+  progressUpdatedAt?: string;
+  eventSeq?: number;
+  allowedActions?: Array<'cancel' | 'approve' | 'reject' | 'retry' | 'view_origin' | 'view_only'>;
+  locationState?: 'exact' | 'legacy_readonly';
 }
 
 export type StandaloneTodoStatus = 'pending' | 'done' | 'cancelled';
@@ -744,6 +828,41 @@ export interface IncrementalScanStatus {
   lastError: string | null;
 }
 
+/** 自动案卷梳理：已登记案件目录被改名/移动后自动重定位，并按文件夹标识同步分类与阶段。 */
+export interface AutoReconcileChange {
+  caseId: string;
+  caseName: string;
+  at: string;
+  oldPath?: string;
+  newPath?: string;
+  oldCategory?: CaseBusinessCategory;
+  newCategory?: CaseBusinessCategory;
+  oldStage?: string;
+  newStage?: string;
+  oldWorkStatus?: CaseWorkStatus;
+  newWorkStatus?: CaseWorkStatus;
+}
+
+export interface AutoReconcilePendingItem {
+  caseId: string;
+  caseName: string;
+  rootPath: string;
+  reason: string;
+  candidates?: string[];
+}
+
+export interface AutoReconcileStatus {
+  enabled: boolean;
+  running: boolean;
+  intervalMs: number;
+  lastRunAt: string | null;
+  lastChangedAt: string | null;
+  lastRunChangeCount: number;
+  lastError: string | null;
+  recentChanges: AutoReconcileChange[];
+  pendingReview: AutoReconcilePendingItem[];
+}
+
 export interface ApplyNutstoreRootsResult extends IncrementalScanStatus {
   added: number;
   discovery: NutstoreRootDiscovery;
@@ -865,6 +984,18 @@ export interface BusinessControlSourceInfo {
   sizeBytes: number;
 }
 
+export interface BusinessControlImportValues {
+  eventType: string;
+  title: string;
+  eventDate: string;
+  eventTime?: string;
+  place?: string;
+  notes?: string;
+  preservationCourt?: string;
+  propertySummary?: string;
+  remindBeforeDays?: number[];
+}
+
 export interface BusinessControlImportItem {
   recordKey: string;
   recordId: number | string;
@@ -884,6 +1015,11 @@ export interface BusinessControlImportItem {
   targetCaseId?: string;
   targetCaseName?: string;
   skippedPast?: boolean;
+  /** 预演逐行展示所需：源记录定位、原值/新值，不改变业务语义。 */
+  sourceCasePath?: string;
+  sourceLabel?: string;
+  previousValues?: BusinessControlImportValues;
+  nextValues?: BusinessControlImportValues;
 }
 
 export interface BusinessControlSyncResult {
@@ -996,6 +1132,54 @@ export interface RetainerGenerateRequest {
   caseNo?: string;
   /** 委托方多当事人逐人结构化事实；提供时以其为准并逐人渲染（民事）。 */
   parties?: RetainerPartyFact[];
+}
+
+export const RETAINER_PROFILE_SYNC_FIELDS = [
+  'ourParties', 'opponentParties', 'thirdParties', 'attorney', 'stage', 'court',
+  'causeOfAction', 'ourPosition', 'businessCategory'
+] as const;
+
+export type RetainerProfileSyncField = typeof RETAINER_PROFILE_SYNC_FIELDS[number];
+
+export interface RetainerProfileSyncChange {
+  field: RetainerProfileSyncField;
+  label: string;
+  before: unknown;
+  after: unknown;
+}
+
+export interface RetainerRemovedParty {
+  field: 'ourParties' | 'opponentParties' | 'thirdParties';
+  name: string;
+}
+
+export interface RetainerProfileSyncRequest {
+  /** 稳定操作号：网络断包后重试必须沿用，原号已生效时只返回核实回执，不再写入。 */
+  operationId: string;
+  /** 冻结的原档案版本；只有与当前版本一致且明确授权时才更新所选字段。 */
+  expectedUpdatedAt: string;
+  authorized: boolean;
+  fields: RetainerProfileSyncField[];
+  patch: Partial<Pick<CaseProfile, RetainerProfileSyncField>>;
+  /** 移除自然人/机构前已向用户列明姓名与影响并取得二次确认的姓名集合。 */
+  removedPartiesConfirmed?: string[];
+  /** 关联已生成并读回的文书留痕，便于分列文件/档案回执；不重新产件。 */
+  generatedRecordId?: string;
+}
+
+export interface RetainerProfileSyncResult {
+  ok: boolean;
+  status: 'applied' | 'replayed' | 'conflict';
+  operationId: string;
+  caseId: string;
+  expectedUpdatedAt: string;
+  fields: RetainerProfileSyncField[];
+  changes: RetainerProfileSyncChange[];
+  removedParties: RetainerRemovedParty[];
+  currentUpdatedAt?: string;
+  profile?: CaseProfile;
+  message: string;
+  generatedRecordId?: string;
 }
 
 export interface RetainerGeneratedFile {
@@ -1174,7 +1358,7 @@ export type TeamTodoSource = 'workbench' | 'wechat';
 export const WECHAT_UNBOUND_PERSON_KEY = 'wechat_unbound';
 export const WECHAT_UNBOUND_PERSON_NAME = '微信发送人';
 export type TeamTodoStatus = 'pending' | 'completed' | 'cancelled' | 'conflict';
-export type TeamTodoEventType = 'completed' | 'reopened' | 'comment' | 'cancelled' | 'reassigned';
+export type TeamTodoEventType = 'accepted' | 'completed' | 'reopened' | 'comment' | 'cancelled' | 'reassigned';
 
 export interface TeamPerson {
   /** 跨设备成员 UUID 的紧凑形式。 */
@@ -1189,6 +1373,8 @@ export interface TeamPerson {
   lawyerId?: string;
   /** 目录不可用时保留历史成员，但标记为不可用。 */
   available: boolean;
+  /** 仅在私有配置快照中标记：所在文件夹已被排除为团队非成员目录，不对外作为可用成员展示。 */
+  excluded?: boolean;
 }
 
 export interface TeamTodoEvent {
@@ -1207,6 +1393,9 @@ export interface TeamTodoEvent {
 export interface TeamTodoItem {
   todoId: string;
   content: string;
+  /** 状态版本与当前状态事件：接手确认只推进版本，不办结；改派后需重新确认。 */
+  statusVersion?: number;
+  currentStatusEventId?: string | null;
   /** 记录人与当前负责人均保存 TeamPerson.personKey。 */
   recordedBy: string;
   assignee: string;
@@ -1231,6 +1420,19 @@ export interface TeamTodoIssue {
   eventId?: string;
 }
 
+/** GET /api/team-todos/config 运行时计算的候选成员文件夹，不持久化、不包含本机绝对路径。 */
+export interface TeamTodoMemberFolderCandidate {
+  /** workLogRoot 直接子文件夹名称（NFC basename）。 */
+  name: string;
+  /** 是否在 excludedMemberFolders 中（界面显示为未勾选「作为团队成员」）。 */
+  excluded: boolean;
+  /** 该文件夹目录当前是否在磁盘上可用。 */
+  available: boolean;
+  /** 若该文件夹对应已发现成员或被排除的历史成员，提供其标识用于恢复与当前操作人标记。 */
+  personKey?: string;
+  memberName?: string;
+}
+
 export interface TeamTodoConfig {
   /** 运行时发现的目录异常，不写入私有配置。 */
   discoveryWarning?: string;
@@ -1240,6 +1442,10 @@ export interface TeamTodoConfig {
   workLogRoot: string;
   /** 可补充独立同步到本机其他位置的成员目录，仅保存在私有设置。 */
   memberFolders?: string[];
+  /** 不纳入团队成员的 workLogRoot 直接子文件夹名称（basename），仅保存在私有设置。 */
+  excludedMemberFolders?: string[];
+  /** 运行时计算的候选文件夹列表，不写入私有配置。 */
+  memberFolderCandidates?: TeamTodoMemberFolderCandidate[];
   currentOperatorPersonKey: string | null;
   /** fromUserId -> TeamPerson.personKey，仅存本机私有配置。 */
   wechatBindings: Record<string, string>;
@@ -1248,7 +1454,7 @@ export interface TeamTodoConfig {
 }
 
 export type TeamTodoConfigPatch = Partial<Pick<TeamTodoConfig,
-  'todoRoot' | 'workLogRoot' | 'memberFolders' | 'currentOperatorPersonKey' | 'wechatBindings'>>;
+  'todoRoot' | 'workLogRoot' | 'memberFolders' | 'excludedMemberFolders' | 'currentOperatorPersonKey' | 'wechatBindings'>>;
 
 export interface TeamTodoOverview {
   configured: boolean;
@@ -1282,6 +1488,8 @@ export interface AddTeamTodoEventInput {
   assigneePersonKey?: string;
   /** 非评论事件必须显式提供：并发状态传所见事件 ID，初始状态传 null；省略/undefined 返回 409。 */
   baseStatusEventId?: string | null;
+  /** 远程版本竞争校验；省略时客户端按当前快照版本填充。 */
+  expectedStatusVersion?: number;
 }
 
 /** 微信助理（微信 ClawBot / iLink 长轮询）通道状态与配置。 */
@@ -1355,6 +1563,23 @@ export type WechatDeliverySourceStatus =
   | 'rebinding'
   | 'ambiguous';
 
+/** 法院短信 PDF 自动发送的逐件状态：发送前登记，后件不得越过未知项。 */
+export type WechatCourtDeliveryState = 'registered' | 'accepted' | 'unknown' | 'rejected' | 'blocked';
+export interface WechatCourtDeliverySummary {
+  intentId: string;
+  fileId?: string;
+  fileName: string;
+  state: WechatCourtDeliveryState;
+  operationKey?: string;
+  sourceMessageId?: string;
+  bindingEpoch?: number;
+  messageId?: string;
+  registeredAt?: string;
+  acceptedAt?: string;
+  updatedAt: string;
+  reason?: string;
+}
+
 /** 微信助理下载并确认保留的文件，可在工作台打开或另存到案卷。 */
 export interface WechatDownloadedFile {
   id: string;
@@ -1385,6 +1610,10 @@ export interface WechatDownloadedFile {
     reason?: string;
     updatedAt: string;
   };
+  /** 法院短信自动发回逐件状态（不含正文/绝对路径/会话凭据）。 */
+  courtDelivery?: WechatCourtDeliverySummary;
+  /** 本机手动回发最近一次意图摘要，供页面重开后核对（不含正文/凭据）。 */
+  latestDeliveries?: Partial<Record<WechatDeliveryKind, WechatDeliverySummary>>;
 }
 
 export type WechatDeliveryKind = 'summary' | 'original';
@@ -1429,9 +1658,39 @@ export interface WechatDeliveryPlan {
   error?: string;
 }
 
+/** 对象查询/重开核对返回的最小回执摘要，不暴露正文或会话凭据。 */
+export interface WechatDeliverySummary {
+  planId: string;
+  operationId?: string;
+  kind: WechatDeliveryKind;
+  fileId: string;
+  fileName: string;
+  fileSha256: string;
+  state: WechatDeliveryState;
+  to: string;
+  sourceConversation: WechatDeliveryPlan['sourceConversation'];
+  sendMethod: 'text' | 'file';
+  createdAt: string;
+  expiresAt: string;
+  registeredAt?: string;
+  acceptedAt?: string;
+  receipt?: { channel: 'ilink'; messageId?: string };
+  error?: string;
+}
+
+export interface WechatDeliveryFindResponse {
+  ok: boolean;
+  plan?: WechatDeliverySummary;
+  /** 阻断或台账不可读时给用户看的原因。 */
+  message?: string;
+  code?: string;
+}
+
 export interface WechatDeliveryPreviewResponse {
   ok: boolean;
   plan?: WechatDeliveryPlan;
+  /** 已存在未决/已受理意图时的最小回执摘要（不包含正文）。 */
+  existing?: WechatDeliverySummary;
   /** 阻断或需要等待时给用户看的原因。 */
   message?: string;
   code?: string;
@@ -1891,6 +2150,8 @@ export interface ConvertDeadlineToLogResult {
 export interface CaseLogUpdateInput {
   date?: string;
   content?: string;
+  /** 独立的用途变更：仅本机条件更新显式传入时改变可见范围；旧记录不自动改。 */
+  clientVisible?: boolean;
   /** 新版本协议字段；旧本机客户端可省略，远程模式必须提供。 */
   expectedRevision?: number;
   operationId?: string;
@@ -2145,11 +2406,30 @@ export interface FactChronologyBatchView {
   error?: string;
 }
 
+export interface FactChronologyAttempt {
+  attemptId: string;
+  documentId: string;
+  documentName: string;
+  sourceSha256: string;
+  status: 'running' | 'ocr_completed' | 'completed' | 'partial' | 'failed';
+  startedAt: string;
+  finishedAt?: string;
+  totalPages?: number;
+  pageRange?: { from: number; to: number } | null;
+  coveredPages?: number[];
+  unreadPages?: number[];
+  failedPages?: number[];
+  message?: string;
+  retriedFromAttemptId?: string;
+  recovered?: boolean;
+}
+
 export interface FactChronologyResponse {
   caseId: string;
   status: FactChronologyStatus;
   latestBatchFolder?: string;
   batches: FactChronologyBatchView[];
+  attempts?: FactChronologyAttempt[];
 }
 
 /** 工作台事实复核：固定确认语与逐项清单；服务端拒绝任何未全选的复核请求。 */
@@ -2307,6 +2587,14 @@ export interface TempProjectListResponse {
   tempProjects: TempProjectRecord[];
 }
 
+export type ContractReviewConversionArtifactKind = 'original' | 'redline' | 'clean';
+
+export interface ContractReviewConversionArtifactSelection {
+  kind: ContractReviewConversionArtifactKind;
+  /** 仅 redline/clean 需要；original 不需要 reviewId。 */
+  reviewId?: string;
+}
+
 export interface ContractReviewConversionRequest {
   mode: TempProjectConversionMode;
   caseId?: string;
@@ -2315,6 +2603,34 @@ export interface ContractReviewConversionRequest {
   caseName?: string;
   /** 必须显式 true：转正二次确认由前端收集后提交；服务端不自动建案或关联。 */
   confirm: true;
+  /** 稳定操作号：断包/重启恢复必须沿用；目标切换会 409 且新目标零写。 */
+  operationId?: string;
+  /** 逐件白名单：仅允许 original/redline/clean；内部底稿 JSON 永不随案带入。 */
+  artifacts: ContractReviewConversionArtifactSelection[];
+}
+
+export interface ContractReviewConversionPlanFile {
+  artifactKey: string;
+  kind: ContractReviewConversionArtifactKind;
+  reviewId?: string;
+  fileName: string;
+  caseRelPath: string;
+  sourceSha256: string;
+  /** pending=待补；completed=已完成/已回读；unverified=待核实（源或目标变化/中断）。 */
+  status: 'pending' | 'completed' | 'unverified';
+}
+
+export interface ContractReviewConversionPlanView {
+  operationId: string;
+  tempProjectId: string;
+  targetCaseId: string;
+  targetCaseName: string;
+  targetRootPath: string;
+  mode: TempProjectConversionMode;
+  status: 'in_progress' | 'completed' | 'failed';
+  files: ContractReviewConversionPlanFile[];
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface ContractReviewConversionResponse {
@@ -2323,7 +2639,15 @@ export interface ContractReviewConversionResponse {
   caseName: string;
   mode: TempProjectConversionMode;
   alreadyConverted: boolean;
-  artifacts: Array<{ kind: 'original' | 'redline' | 'clean' | 'report'; fileName: string; caseRelPath: string }>;
+  artifacts: Array<{
+    kind: ContractReviewConversionArtifactKind | 'report';
+    fileName: string;
+    caseRelPath: string;
+    reviewId?: string;
+    sha256?: string;
+    status?: 'pending' | 'completed' | 'unverified';
+  }>;
+  conversionPlan?: ContractReviewConversionPlanView | null;
 }
 /** 模块 3：本机案件的坚果云汇聚状态。写入共享目录不代表对方已接收。 */
 export interface TeamLogStatus {

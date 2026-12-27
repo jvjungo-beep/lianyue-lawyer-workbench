@@ -13,15 +13,27 @@ import type {
   KinglexSessionStatus,
   LawyerProfile,
   PartyPosition,
-  RetainerGenerateRequest, RetainerTargetSnapshot,
-  RetainerGenerateResult
+  RetainerGenerateRequest,
+  RetainerTargetSnapshot,
+  RetainerGenerateResult,
+  RetainerProfileSyncChange,
+  RetainerProfileSyncField,
+  RetainerRemovedParty
 } from '@litigation/shared';
 import {
   DEFAULT_FILING_APPROVER, FILING_PROXY_TRIAL_OPTIONS, FILING_PUBLIC_INTEREST_OPTIONS,
   localDateString, makeFilingDraft, parseMoneyToCents, resolveFilingFee, retainerProfileSnapshot
 } from '@litigation/shared';
 import { api } from '../api';
+import { ApiError } from '../api/client';
 import type { Retainer342TemplateCatalog } from '../api/retainer';
+import {
+  buildRetainerProfileSyncDiff,
+  describeRetainerProfileSyncValue,
+  pickRetainerProfileSyncFields,
+  RETAINER_PROFILE_SYNC_FIELD_LABELS,
+  retainerPartyRemovalSignature
+} from '../retainerProfileSync';
 import {
   describeRetainerGenerationError,
   retainerMissingSlotsTitle,
@@ -149,6 +161,26 @@ type FilingProgress = KinglexFilingProgress & {
   revisionOf?: { run_id: string; project_id?: string; workflow_id?: string; workflow_status?: string } | null;
 };
 
+interface RetainerProfileSyncPlan {
+  operationId: string;
+  expectedUpdatedAt: string;
+  fields: RetainerProfileSyncField[];
+  patch: Partial<Pick<CaseProfile, RetainerProfileSyncField>>;
+  changes: RetainerProfileSyncChange[];
+  removedPartiesConfirmed?: string[];
+  generatedRecordId?: string;
+}
+
+interface RetainerProfileSyncReceipt {
+  status: 'applied' | 'replayed' | 'conflict' | 'failed' | 'unknown';
+  message: string;
+  fields: RetainerProfileSyncField[];
+  changes: RetainerProfileSyncChange[];
+  currentUpdatedAt?: string;
+  profile?: CaseProfile;
+  plan?: RetainerProfileSyncPlan;
+}
+
 export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseCreated, onNotify, onPreviewGenerated, defaultStorageRoot, caseId, letterAuthority, documentsOnly = false, kinglexEnabled = false }) => {
   const letterOnly = letterAuthority !== undefined;
   const localOnly = letterOnly || documentsOnly;
@@ -204,6 +236,15 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
   const [partyDraftNotice, setPartyDraftNotice] = useState('');
   const [proceduralTemplates, setProceduralTemplates] = useState<Retainer342TemplateCatalog['procedural']>([]);
   const [proceduralTemplateIds, setProceduralTemplateIds] = useState<string[]>([]);
+  // R15/N15：文书生成与档案更新分开。档案同步默认关闭，仅显式勾选并确认字段后才更新。
+  const [profileSyncEnabled, setProfileSyncEnabled] = useState(false);
+  const [profileSyncSelection, setProfileSyncSelection] = useState<Record<string, boolean>>({});
+  const [profileSyncPlan, setProfileSyncPlan] = useState<RetainerProfileSyncPlan | null>(null);
+  const [profileSyncReceipt, setProfileSyncReceipt] = useState<RetainerProfileSyncReceipt | null>(null);
+  const [profileSyncing, setProfileSyncing] = useState(false);
+  const [draftPartyRemovalPrompt, setDraftPartyRemovalPrompt] = useState<{ id: string; name: string } | null>(null);
+  const [syncPartyRemovalPrompt, setSyncPartyRemovalPrompt] = useState<{ signature: string; removed: RetainerRemovedParty[]; intent: 'generate' | 'sync' } | null>(null);
+  const confirmedSyncRemovalRef = useRef('');
 
   const invalidateObservedForm = useCallback(() => {
     setReviewedFingerprint(''); setFormMessage(''); setObservedParties(null); setObservedRouteSummary('');
@@ -259,6 +300,8 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
     setObservedRouteSummary(''); setObservedTeamLabel(''); setFormObservation(null); setPickerMode(null); setRestoring(false);
     setAbsenceEvidence(''); setAbsenceConfirmed(false);
     setPartyDrafts([]); setPartyDraftNotice(''); setProceduralTemplateIds([]); setProceduralTemplates([]);
+    setProfileSyncEnabled(false); setProfileSyncSelection({}); setProfileSyncPlan(null); setProfileSyncReceipt(null); setProfileSyncing(false);
+    setDraftPartyRemovalPrompt(null); setSyncPartyRemovalPrompt(null); confirmedSyncRemovalRef.current = '';
     if (!caseId) return;
     setRestoring(true);
     let active = true;
@@ -390,7 +433,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
         parties: partyCompose.parties,
         crime: generationCaseType === 'criminal' ? created.profile.causeOfAction : undefined,
         cause: generationCaseType === 'civil' ? created.profile.causeOfAction : undefined,
-        feeDesc: fee?.feeDesc ?? '', stage: created.profile.stage, court: form.court.trim() || undefined,
+        feeDesc: fee?.feeDesc ?? '', stage: created.profile.stage, court: form.court.trim() || created.profile.court || undefined,
         // 有逐人明细时法定代表人以逐人事实为准（服务端取首位组织当事人的明细），不再用旧的单一全局字段覆盖。
         legalRep: generationCaseType === 'civil' && effectivePartyType === 'organization' && !partyCompose.parties ? form.legalRep.trim() : undefined,
         legalRepPosition: generationCaseType === 'civil' && effectivePartyType === 'organization' && !partyCompose.parties ? form.legalRepPosition.trim() : undefined,
@@ -427,6 +470,77 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
       setGenFingerprint('');
     }
   }, [genResult, activeGenResult]);
+
+  const selectedLawyerNames = selectedLawyerIds
+    .map((lawyerId) => lawyers.find((lawyer) => lawyer.id === lawyerId)?.name || '')
+    .filter(Boolean)
+    .join('、');
+  const profileSyncDiff = buildRetainerProfileSyncDiff(created?.profile, {
+    ourPartyName: form.ourPartyName,
+    oppPartyName: form.oppPartyName,
+    attorney: selectedLawyerNames || form.attorney,
+    court: form.court,
+    stage: form.stage
+  });
+  const selectedSyncFieldSet = new Set<RetainerProfileSyncField>(
+    profileSyncDiff.fields.filter((field) => profileSyncSelection[field] !== false)
+  );
+  const selectedSyncDiff = pickRetainerProfileSyncFields(profileSyncDiff, selectedSyncFieldSet);
+
+  const buildProfileSyncPlan = (
+    diff: typeof selectedSyncDiff,
+    expectedUpdatedAt: string,
+    generatedRecordId?: string,
+    operationId?: string
+  ): RetainerProfileSyncPlan => ({
+    operationId: operationId || crypto.randomUUID(),
+    expectedUpdatedAt,
+    fields: diff.fields,
+    patch: diff.patch,
+    changes: diff.changes,
+    ...(diff.removedParties.length
+      ? { removedPartiesConfirmed: Array.from(new Set(diff.removedParties.map((item) => item.name))) }
+      : {}),
+    ...(generatedRecordId ? { generatedRecordId } : {})
+  });
+
+  const executeProfileSyncPlan = async (plan: RetainerProfileSyncPlan) => {
+    if (!created || profileSyncing || plan.fields.length === 0) return;
+    setProfileSyncing(true);
+    setProfileSyncPlan(plan);
+    try {
+      const result = await api.syncRetainerProfile(created.caseId, { ...plan, authorized: true });
+      if (result.profile) setCreated((previous) => previous ? { ...previous, profile: result.profile! } : previous);
+      setProfileSyncReceipt({
+        status: result.status,
+        message: result.message,
+        fields: result.fields,
+        changes: result.changes,
+        currentUpdatedAt: result.currentUpdatedAt,
+        profile: result.profile,
+        plan
+      });
+      if (result.ok) {
+        setProfileSyncPlan(null);
+        onNotify(result.status === 'replayed' ? '已核实原档案同步操作，未重复写入' : `已更新案件档案 ${result.fields.length} 个所选字段`);
+      } else {
+        onNotify(result.message);
+      }
+    } catch (error) {
+      const knownRejected = error instanceof ApiError && error.status >= 400 && error.status < 500;
+      const message = error instanceof Error ? error.message : String(error);
+      setProfileSyncReceipt({
+        status: knownRejected ? 'failed' : 'unknown',
+        message,
+        fields: plan.fields,
+        changes: plan.changes,
+        plan
+      });
+      onNotify(knownRejected ? `档案同步失败：${message}` : `档案同步结果不明，请核实旧操作后再重试：${message}`);
+    } finally {
+      setProfileSyncing(false);
+    }
+  };
 
   const handleCreateCase = async () => {
     if (created) { setStep(2); return; }
@@ -531,12 +645,19 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
     setPartyDraftNotice('');
     setPartyDrafts((previous) => previous.map((draft) => (draft.id === id ? { ...draft, ...patch } : draft)));
   };
-  const removePartyDraft = (draft: RetainerPartyDraft, position: number) => {
-    const name = draft.name.trim();
-    if (!window.confirm(`确认删除第 ${position} 位当事人${name ? '“' + name + '”' : ''}的本次填写明细吗？`)) return;
-    setPartyDraftNotice('');
-    setPartyDrafts((previous) => previous.filter((item) => item.id !== draft.id));
+  const requestRemovePartyDraft = (id: string) => {
+    const draft = partyDrafts.find((item) => item.id === id);
+    if (!draft) return;
+    setDraftPartyRemovalPrompt({ id, name: draft.name.trim() || '（尚未填写姓名）' });
   };
+  const confirmRemovePartyDraft = () => {
+    const prompt = draftPartyRemovalPrompt;
+    if (!prompt) return;
+    setPartyDraftNotice('');
+    setPartyDrafts((previous) => previous.filter((draft) => draft.id !== prompt.id));
+    setDraftPartyRemovalPrompt(null);
+  };
+  const removePartyDraft = (id: string) => requestRemovePartyDraft(id);
   const prefillPartyDrafts = () => {
     const names = declaredClientNames;
     if (!names.length) { onNotify('请先在上方填写委托方名单，再按名单生成当事人明细'); return; }
@@ -581,13 +702,22 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
     }
   };
 
-  const handleGenerate = async () => {
+  const handleGenerate = async (confirmedRemovalSignature?: string) => {
     if (!created || busy || pendingGeneration.current || !generationCaseType) return;
+    const { payload } = prepared;
+    if (!payload) { onNotify(prepared.error); return; }
+    const plannedSyncDiff = profileSyncEnabled ? selectedSyncDiff : null;
+    if (plannedSyncDiff?.removedParties.length) {
+      const signature = retainerPartyRemovalSignature(plannedSyncDiff.removedParties);
+      if (confirmedSyncRemovalRef.current !== signature && confirmedRemovalSignature !== signature) {
+        setSyncPartyRemovalPrompt({ signature, removed: plannedSyncDiff.removedParties, intent: 'generate' });
+        return;
+      }
+      confirmedSyncRemovalRef.current = signature;
+    }
     setGenResult(null);
     setGenFingerprint('');
     setGenError(null);
-    const { payload } = prepared;
-    if (!payload) { onNotify(prepared.error); return; }
     const attempt = { stale: false };
     pendingGeneration.current = attempt;
     const isCurrent = () => pendingGeneration.current === attempt && !attempt.stale;
@@ -612,16 +742,31 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
       if (!isCurrent()) return;
       if (!check.ok) throw Object.assign(new Error(check.issues[0]?.message || '请核对委托手续资料'), { fieldPaths: check.issues });
       if (!check.intakeProfile || !check.target) throw new Error('未取得最新案件资料或目录，请刷新后重试');
-      const synced = await syncIntakeProfile(payload.expectedLawyerNames.join('、'), isCurrent, check.intakeProfile, check.target);
-      if (!synced || !isCurrent()) return;
+      // B 侧条件保存冲突预检（不写档案；远程 R15/N15 默认只生成文书，档案同步仅由显式勾选触发）
+      const desiredProfile = { ...form, attorney: payload.expectedLawyerNames.join('、') };
+      const planned = planIntakeProfileSync(created.profile, check.intakeProfile, desiredProfile);
+      if (planned.conflicts.length) {
+        if (planned.conflicts.length === 1 && planned.conflicts[0] === '案号') {
+          setCreated({ ...created, profile: { ...created.profile, caseNumber: check.intakeProfile.caseNumber } });
+          throw new Error(`案件资料已变更，案号${check.intakeProfile.caseNumber ? '已更新为' + check.intakeProfile.caseNumber : '已清空'}，请核对后重新生成`);
+        }
+        throw new Error(`案件资料已变更（${planned.conflicts.join('、')}），请关闭向导，刷新案件资料后重新打开核对`);
+      }
       const result = await api.generateRetainerDocuments(created.caseId, {
         ...payload, expectedDirectory: check.target.expectedDirectory, expectedTarget: check.target.expectedTarget,
-        expectedProfile: retainerProfileSnapshot(synced.profile)
+        expectedProfile: retainerProfileSnapshot(check.intakeProfile)
       });
       if (!isCurrent()) return;
       setGenFingerprint(currentGenFingerprint);
       setGenResult(result);
+      setProfileSyncReceipt(null);
+      setProfileSyncPlan(null);
       onNotify(result.success ? `已生成 ${result.files.length} 份文书` : '生成未成功，请核对错误');
+      if (result.success && profileSyncEnabled && plannedSyncDiff && plannedSyncDiff.fields.length > 0) {
+        // 文件已生成、登记并读回后，才按冻结的档案版本与所选字段单独同步档案。
+        const plan = buildProfileSyncPlan(plannedSyncDiff, created.profile.updatedAt, result.recordId);
+        await executeProfileSyncPlan(plan);
+      }
     } catch (error) {
       if (!isCurrent()) return;
       const info = describeRetainerGenerationError(error);
@@ -633,6 +778,54 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
         setBusy(false);
       }
     }
+  };
+
+  const handleSupplementProfileSync = async () => {
+    if (!created || profileSyncing || selectedSyncDiff.fields.length === 0) return;
+    if (selectedSyncDiff.removedParties.length) {
+      const signature = retainerPartyRemovalSignature(selectedSyncDiff.removedParties);
+      if (confirmedSyncRemovalRef.current !== signature) {
+        setSyncPartyRemovalPrompt({ signature, removed: selectedSyncDiff.removedParties, intent: 'sync' });
+        return;
+      }
+    }
+    const plan = buildProfileSyncPlan(selectedSyncDiff, created.profile.updatedAt, activeGenResult?.recordId);
+    await executeProfileSyncPlan(plan);
+  };
+
+  const handleRetryProfileSync = async () => {
+    if (!created || profileSyncing) return;
+    const receipt = profileSyncReceipt;
+    if (!receipt) return;
+    if (receipt.status === 'conflict') {
+      if (selectedSyncDiff.fields.length === 0) {
+        onNotify('请先勾选需要同步的档案字段');
+        return;
+      }
+      if (selectedSyncDiff.removedParties.length) {
+        const signature = retainerPartyRemovalSignature(selectedSyncDiff.removedParties);
+        if (confirmedSyncRemovalRef.current !== signature) {
+          setSyncPartyRemovalPrompt({ signature, removed: selectedSyncDiff.removedParties, intent: 'sync' });
+          return;
+        }
+      }
+      const plan = buildProfileSyncPlan(selectedSyncDiff, created.profile.updatedAt, activeGenResult?.recordId);
+      await executeProfileSyncPlan(plan);
+      return;
+    }
+    if (receipt.plan) {
+      // 结果不明/旧操作必须先沿用原操作号回查；服务器已生效时只返回核实回执，不再写入。
+      await executeProfileSyncPlan(receipt.plan);
+    }
+  };
+
+  const confirmSyncPartyRemoval = () => {
+    const prompt = syncPartyRemovalPrompt;
+    if (!prompt) return;
+    confirmedSyncRemovalRef.current = prompt.signature;
+    setSyncPartyRemovalPrompt(null);
+    if (prompt.intent === 'generate') void handleGenerate(prompt.signature);
+    else void handleSupplementProfileSync();
   };
 
   const goToFiling = async () => {
@@ -991,7 +1184,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
     const position = index + 1;
     const isOrganization = draft.partyType === 'organization';
     return <div key={draft.id} className="rounded border border-slate-200 bg-white p-2">
-      <div className="mb-1 flex items-center justify-between text-[11px] text-slate-500"><span>第 {position} 位当事人</span><button type="button" onClick={() => removePartyDraft(draft, position)} className={buttonCls}>删除本行</button></div>
+      <div className="mb-1 flex items-center justify-between text-[11px] text-slate-500"><span>第 {position} 位当事人</span><button type="button" onClick={() => removePartyDraft(draft.id)} className={buttonCls}>删除本行</button></div>
       <div className="grid grid-cols-4 gap-2">
         <label className={labelCls}>主体类型 *<select aria-label={`第${position}位当事人主体类型`} value={draft.partyType} onChange={(event) => patchPartyDraft(draft.id, { partyType: event.target.value as RetainerPartyDraft['partyType'] })} className={`mt-1 ${inputCls}`}><option value="">请选择</option><option value="individual">个人</option><option value="organization">组织 / 公司</option></select></label>
         <label className={labelCls}>{isOrganization ? '名称' : '姓名'} *<input aria-label={`第${position}位当事人姓名`} value={draft.name} onChange={(event) => patchPartyDraft(draft.id, { name: event.target.value })} placeholder="一人一行，机构名称可保留括注" className={`mt-1 ${inputCls}`} /></label>
@@ -1114,6 +1307,50 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
               {generationCaseType === 'criminal' && <><label className={labelCls}>委托人身份证号<input aria-label="委托人身份证号" value={form.clientIdNo} onChange={(event) => setField('clientIdNo', event.target.value)} className={`mt-1 ${inputCls}`} /></label><label className={labelCls}>委托人电话<input aria-label="委托人电话" value={form.clientPhone} onChange={(event) => setField('clientPhone', event.target.value)} className={`mt-1 ${inputCls}`} /></label><label className={labelCls}>与被告人关系<input aria-label="与被告人关系" value={form.clientRelationship} onChange={(event) => setField('clientRelationship', event.target.value)} className={`mt-1 ${inputCls}`} /></label><label className={labelCls}>看守所<input aria-label="看守所" value={form.detention} onChange={(event) => setField('detention', event.target.value)} className={`mt-1 ${inputCls}`} /></label></>}
             </div></details>}
             {!letterOnly && generationCaseType && <CaseIntakeFeeFields filingEnabled={filingAvailable} allowRisk={generationCaseType === 'civil'} allowPureRisk={!filingAvailable} feeType={form.feeType} feeAmount={form.feeAmount} secondInstanceFee={form.secondInstanceFee} upfrontFee={form.upfrontFee} riskRate={form.riskRate} onChange={updateFeeField} legacyMissingUpfront={progress?.draft?.feeMode === 'risk' && progress.draft.upfrontFeeCents === null} />}
+            {generationCaseType && <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3">
+              <div className="flex items-start gap-2">
+                <input aria-label="生成后同步案件档案" type="checkbox" disabled={busy || profileSyncing} checked={profileSyncEnabled} onChange={(event) => setProfileSyncEnabled(event.target.checked)} />
+                <div>
+                  <div className="font-semibold text-slate-800">生成文件后按授权同步案件档案（默认关闭）</div>
+                  <div className="mt-0.5 text-[11px] text-slate-500">
+                    默认只生成本次文书，绝不改档案；{letterOnly ? '单函抬头只属于本次文书。' : ''}勾选后仅更新下列所选字段，并先核对原档案版本。
+                  </div>
+                </div>
+              </div>
+              {profileSyncEnabled && (
+                <div className="mt-2 space-y-1.5">
+                  {profileSyncDiff.fields.length === 0 && <div className="text-[11px] text-slate-500">当前表单与案件档案一致，无需同步。</div>}
+                  {profileSyncDiff.fields.map((field) => {
+                    const change = profileSyncDiff.changes.find((item) => item.field === field);
+                    return (
+                      <label key={field} className="flex items-start gap-2 rounded border border-slate-200 bg-white px-2 py-1.5 text-[11px] text-slate-700">
+                        <input
+                          aria-label={`同步字段-${field}`}
+                          type="checkbox"
+                          disabled={busy || profileSyncing}
+                          checked={profileSyncSelection[field] !== false}
+                          onChange={(event) => setProfileSyncSelection((previous) => ({ ...previous, [field]: event.target.checked }))}
+                        />
+                        <span>
+                          <span className="font-medium">{RETAINER_PROFILE_SYNC_FIELD_LABELS[field]}</span>：
+                          {describeRetainerProfileSyncValue(change?.before)} → {describeRetainerProfileSyncValue(change?.after)}
+                        </span>
+                      </label>
+                    );
+                  })}
+                  {selectedSyncDiff.removedParties.length > 0 && (
+                    <div className="rounded border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-900">
+                      将移除当事人（需二次确认）：{selectedSyncDiff.removedParties.map((item) => `${item.field === 'ourParties' ? '我方' : '对方'} ${item.name}`).join('、')}。影响仅限案件资料中的当事人记录，不删除案卷文件、历史日志或已生成文书。
+                    </div>
+                  )}
+                  {activeGenResult?.success && !profileSyncReceipt && selectedSyncDiff.fields.length > 0 && (
+                    <button type="button" disabled={busy || profileSyncing} onClick={() => void handleSupplementProfileSync()} className={buttonCls}>
+                      仅同步所选档案字段（不重新生成文书）
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>}
             {generationCaseType && <div className="rounded-lg border border-slate-200 p-3"><div className={labelCls}>委托手续保存位置（必选；默认已填入本案目录）</div><div className="mt-1.5 flex items-start gap-2"><span data-testid="save-target-dir" className="min-w-0 flex-1 break-all rounded border bg-white px-2 py-1.5">{form.saveTargetDir || defaultRetainerTargetDir(created.rootPath)}</span><button type="button" disabled={busy} onClick={() => setPickerMode('saveDir')} className={buttonCls}>选择其他文件夹…</button></div><button type="button" disabled={busy} onClick={() => void handleGenerate()} className={`${primaryCls} mt-3`}>{letterOnly ? '生成所函 Word' : '确认保存到上述位置并生成'}</button></div>}
             {!generationCaseType && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-700">专项非诉暂无委托手续模板，可直接进入下一步。</div>}
             {genError && <div role="alert" className="rounded-lg border border-red-300 bg-red-50 p-3 text-red-800">
@@ -1134,6 +1371,35 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
                   if (file.downloadUrl) void downloadWord(file.downloadUrl, file.fileName);
                 }} className="font-medium text-emerald-900 underline underline-offset-2">{file.fileName} · 下载 Word</a>
                 : file.fileName}<span className="block text-[10px] text-slate-600">{generatedFilePath(created.rootPath, activeGenResult, file)}</span></li>)}</ul></> : activeGenResult.errors.join('；')}{activeGenResult.traceWarning && <div role="alert" className="mt-2 rounded border border-rose-300 bg-rose-50 p-2 text-rose-800">{activeGenResult.traceWarning}。请保留已生成文件并核对保存位置；修复本机数据库后重新生成以取得留痕记录。</div>}{activeGenResult.pendingItems.length > 0 && <div className="mt-2 rounded border border-amber-200 bg-amber-50 p-2 text-amber-800">签署前需补充（pending）：{activeGenResult.pendingItems.join('；')}</div>}{activeGenResult.success && onPreviewGenerated && <button type="button" disabled={busy} onClick={() => void onPreviewGenerated(created.caseId, activeGenResult)} className={`${primaryCls} mt-3`}>完成并预览</button>}</div>}
+            {(profileSyncing || profileSyncReceipt) && (
+              <div className={`rounded-lg border p-3 text-[11px] ${profileSyncReceipt?.status === 'applied' || profileSyncReceipt?.status === 'replayed' ? 'border-emerald-200 bg-emerald-50' : profileSyncReceipt?.status === 'conflict' ? 'border-amber-200 bg-amber-50' : 'border-rose-200 bg-rose-50'}`}>
+                <div className="font-semibold text-slate-800">档案回执（与文书回执分开记录）</div>
+                <div className="mt-1">
+                  {profileSyncing && !profileSyncReceipt ? '正在按所选字段同步档案并核实版本…' : null}
+                  {profileSyncReceipt?.status === 'applied' && '已更新：'}
+                  {profileSyncReceipt?.status === 'replayed' && '已核实原操作：未重复写入。'}
+                  {profileSyncReceipt?.status === 'conflict' && '版本冲突：'}
+                  {profileSyncReceipt?.status === 'failed' && '同步失败：'}
+                  {profileSyncReceipt?.status === 'unknown' && '结果不明，请先核实旧操作：'}
+                  {profileSyncReceipt?.message}
+                </div>
+                {profileSyncReceipt && profileSyncReceipt.changes.length > 0 && (
+                  <ul className="mt-1.5 space-y-0.5">
+                    {profileSyncReceipt.changes.map((change) => (
+                      <li key={change.field}>{change.label}：{describeRetainerProfileSyncValue(change.before)} → {describeRetainerProfileSyncValue(change.after)}</li>
+                    ))}
+                  </ul>
+                )}
+                {profileSyncReceipt?.plan?.generatedRecordId && <div className="mt-1 text-slate-500">关联文书留痕：{profileSyncReceipt.plan.generatedRecordId}（档案操作不会重新生成文书）</div>}
+                {(profileSyncReceipt?.status === 'conflict' || profileSyncReceipt?.status === 'failed' || profileSyncReceipt?.status === 'unknown') && (
+                  <button type="button" disabled={busy || profileSyncing} onClick={() => void handleRetryProfileSync()} className={`${buttonCls} mt-2`}>
+                    {profileSyncReceipt.status === 'conflict'
+                      ? '核对差异后按最新档案版本重新同步（不重新生成文书）'
+                      : '核实并重试旧同步操作（沿用原操作号，不重新生成文书）'}
+                  </button>
+                )}
+              </div>
+            )}
             {filingAvailable && <button type="button" disabled={busy} onClick={() => void goToFiling()} className={primaryCls}>{!generationCaseType ? '跳过委托手续，进入金助理立案 →' : activeGenResult?.success ? '进入金助理立案 →' : '暂不生成，进入金助理立案 →'}</button>}
           </>}
 
@@ -1190,6 +1456,45 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
         </div>
         <div className="flex shrink-0 items-center justify-between border-t border-slate-100 px-4 py-3 text-[11px] text-slate-500"><span>{localOnly || !filingAvailable ? '生成后可下载 Word 或在案内预览。' : '关闭后从案件资料继续办理；线上结果不明时先回查，不重复提交。'}</span><div className="space-x-2">{!localOnly && step > 1 && <button type="button" onClick={() => setStep(step - 1)} className={buttonCls}>上一步</button>}<button type="button" onClick={onClose} className={buttonCls}>关闭</button></div></div>
       </div>
+      {draftPartyRemovalPrompt && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/45 p-4">
+          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-4 shadow-2xl">
+            <h3 className="text-sm font-semibold text-[#9f1e3a]">确认移除当事人明细行</h3>
+            <p className="mt-2 text-xs leading-6 text-slate-600">
+              将移除草稿中的当事人：<b>{draftPartyRemovalPrompt.name}</b>。
+            </p>
+            <p className="mt-1 text-[11px] leading-5 text-slate-500">
+              影响：仅移除本次表单中该行已填写的姓名、证件号 / 信用代码、法定代表人、职务与关系，不会改动已保存的案件档案或案卷文件。取消不会丢失任何字段。
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button type="button" onClick={() => setDraftPartyRemovalPrompt(null)} className={buttonCls}>取消</button>
+              <button type="button" onClick={confirmRemovePartyDraft} className="rounded-md bg-[#9f1e3a] px-3 py-1.5 text-[11px] font-medium text-white cursor-pointer">二次确认移除</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {syncPartyRemovalPrompt && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/45 p-4">
+          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-4 shadow-2xl">
+            <h3 className="text-sm font-semibold text-[#9f1e3a]">二次确认移除档案当事人</h3>
+            <p className="mt-2 text-xs leading-6 text-slate-600">本次档案同步将移除以下自然人 / 机构：</p>
+            <ul className="mt-2 space-y-1 rounded border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">
+              {syncPartyRemovalPrompt.removed.map((item) => (
+                <li key={`${item.field}:${item.name}`}>· {item.field === 'ourParties' ? '我方当事人' : '对方当事人'}：<b>{item.name}</b></li>
+              ))}
+            </ul>
+            <p className="mt-2 text-[11px] leading-5 text-slate-500">
+              影响：仅从案件资料移除上述当事人及别名，不删除案卷文件、历史日志或已生成文书；取消不会丢失已填写内容。
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button type="button" onClick={() => setSyncPartyRemovalPrompt(null)} className={buttonCls}>取消</button>
+              <button type="button" onClick={confirmSyncPartyRemoval} className="rounded-md bg-[#9f1e3a] px-3 py-1.5 text-[11px] font-medium text-white cursor-pointer">
+                {syncPartyRemovalPrompt.intent === 'generate' ? '确认移除并继续生成' : '确认移除并继续同步档案'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       <FolderPickerDialog open={pickerMode !== null} mode="single" initialPath={pickerMode === 'caseDir' ? form.caseParentDir || defaultStorageRoot || '' : form.saveTargetDir || (created ? `${created.rootPath}/01_基础信息与代理手续/01_委托合同与授权委托书` : defaultStorageRoot || '')} title={pickerMode === 'saveDir' ? '选择委托手续保存文件夹' : '选择案件文件夹位置'} confirmLabel="选定为保存位置" onConfirm={(paths) => {
         if (pickerMode === 'caseDir') {
           const dir = paths[0] || '';

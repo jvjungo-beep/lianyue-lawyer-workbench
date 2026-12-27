@@ -126,6 +126,66 @@ test('移入已结案目录的案件自动归为已结案阶段与结案待归�
   assert.equal(falsePositive.stage, '诉讼/仲裁');
 });
 
+test('母文件夹已结案/未收案标记压过人工状态并传给所有子文件夹', () => {
+  const created = createNewCase({ caseName: '母文件夹标记继承测试案' });
+  const manualActive: CaseProfile = {
+    ...created.profile,
+    stage: '诉讼/仲裁',
+    workStatus: 'active',
+    workStatusManuallySet: true
+  };
+  const nestedUnaccepted = resolveStoredCaseProfile(
+    manualActive,
+    path.join(storage, '【未收案】', '分组', '子文件夹', '测试案')
+  );
+  assert.equal(nestedUnaccepted.workStatus, 'preparing');
+  assert.equal(nestedUnaccepted.workStatusManuallySet, false);
+  assert.equal(nestedUnaccepted.stage, '诉讼/仲裁');
+
+  const staleClosedStage: CaseProfile = {
+    ...manualActive,
+    stage: '已结案',
+    workStatus: 'pending_archive',
+    workStatusManuallySet: true
+  };
+  const unaccepted = resolveStoredCaseProfile(
+    staleClosedStage,
+    path.join(storage, '【未收案】', '子文件夹')
+  );
+  assert.equal(unaccepted.workStatus, 'preparing');
+  assert.equal(unaccepted.stage, '诉讼/仲裁');
+  assert.equal(unaccepted.workStatusManuallySet, false);
+
+  const nestedClosed = resolveStoredCaseProfile(
+    manualActive,
+    path.join(storage, '【已结案】', '父案', '子文件夹')
+  );
+  assert.equal(nestedClosed.stage, '已结案');
+  assert.equal(nestedClosed.workStatus, 'pending_archive');
+  assert.equal(nestedClosed.workStatusManuallySet, false);
+
+  const bothMarkers = resolveStoredCaseProfile(
+    manualActive,
+    path.join(storage, '【已结案】', '【未收案】', '子文件夹')
+  );
+  assert.equal(bothMarkers.stage, '已结案');
+  assert.equal(bothMarkers.workStatus, 'pending_archive');
+
+  const shorthandClosed = resolveStoredCaseProfile(
+    manualActive,
+    path.join(storage, '【常法】某项目', '【已结】某案件', '子文件夹')
+  );
+  assert.equal(shorthandClosed.stage, '已结案');
+  assert.equal(shorthandClosed.workStatus, 'pending_archive');
+  assert.equal(shorthandClosed.workStatusManuallySet, false);
+
+  const shorthandUnaccepted = resolveStoredCaseProfile(
+    manualActive,
+    path.join(storage, '【未收】某分组', '子文件夹')
+  );
+  assert.equal(shorthandUnaccepted.workStatus, 'preparing');
+});
+
 test('案卷根目录不存在时拒绝写元数据，不创建幽灵目录', () => {
   const missing = path.join(storage, 'missing-case-root');
   assert.throws(() => writePortableCaseMetadata(missing, {

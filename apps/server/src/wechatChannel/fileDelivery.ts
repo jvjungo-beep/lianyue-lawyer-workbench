@@ -9,9 +9,11 @@ import path from 'node:path';
 import {
   INBOX_FOLDER_PATH,
   type WechatDeliveryExecuteResponse,
+  type WechatDeliveryFindResponse,
   type WechatDeliveryKind,
   type WechatDeliveryPlan,
-  type WechatDeliveryPreviewResponse
+  type WechatDeliveryPreviewResponse,
+  type WechatDeliverySummary
 } from '@litigation/shared';
 import {
   assertValidTargetFolder,
@@ -323,7 +325,13 @@ export async function createWechatDeliveryPreview(
   let existingUnknown: ReturnType<typeof listWechatDeliveryPlans>[number] | undefined;
   try {
     existingUnknown = listWechatDeliveryPlans().find((item) =>
-      item.fileId === id && item.kind === kind && (item.state === 'unknown' || item.state === 'registered'));
+      item.fileId === id &&
+      item.kind === kind &&
+      item.to === source.to &&
+      item.sourceConversation.fromUserId === source.to &&
+      item.sourceConversation.messageId === source.messageId &&
+      item.sourceConversation.bindingEpoch === source.bindingEpoch &&
+      (item.state === 'unknown' || item.state === 'registered'));
   } catch (error) {
     return {
       ok: false,
@@ -335,6 +343,7 @@ export async function createWechatDeliveryPreview(
     return {
       ok: false,
       code: 'DELIVERY_RESULT_UNKNOWN',
+      existing: toWechatDeliverySummary(existingUnknown),
       message: '该文件上一次回发结果未知或正在发送，请先按原操作号核对，不能重新预览发送'
     };
   }
@@ -399,8 +408,75 @@ export async function createWechatDeliveryPreview(
   return { ok: true, plan };
 }
 
+/** 对象查询返回的最小摘要：不包含回发正文、收件凭据或本机路径。 */
+export function toWechatDeliverySummary(plan: WechatDeliveryPlan): WechatDeliverySummary {
+  return {
+    planId: plan.planId,
+    ...(plan.operationId ? { operationId: plan.operationId } : {}),
+    kind: plan.kind,
+    fileId: plan.fileId,
+    fileName: plan.fileName,
+    fileSha256: plan.fileSha256,
+    state: plan.state,
+    to: plan.to,
+    sourceConversation: { ...plan.sourceConversation },
+    sendMethod: plan.sendMethod,
+    createdAt: plan.createdAt,
+    expiresAt: plan.expiresAt,
+    ...(plan.registeredAt ? { registeredAt: plan.registeredAt } : {}),
+    ...(plan.acceptedAt ? { acceptedAt: plan.acceptedAt } : {}),
+    ...(plan.receipt ? { receipt: { ...plan.receipt } } : {}),
+    ...(plan.error ? { error: plan.error } : {})
+  };
+}
+
+/**
+ * 重开页面/重开文件后的受权对象查询：只返回当前绑定代次、原会话和文件指纹都一致的最近意图。
+ * 换绑、来源未知、文件变化、错对象或台账不可读时既不返回摘要，也不触发发送。
+ */
+export function findWechatDeliveryForFile(id: string, kind: WechatDeliveryKind): WechatDeliveryFindResponse {
+  let resolved: { file: WechatDownloadedFile; absPath: string };
+  try {
+    resolved = resolveWechatFile(id);
+  } catch (error) {
+    return { ok: false, code: 'FILE_NOT_FOUND', message: error instanceof Error ? error.message : String(error) };
+  }
+  const { file, absPath } = resolved;
+  const state = readState();
+  const source = verifyDeliverySource(file, state);
+  if (!source.ok) return { ok: false, code: source.code, message: source.message };
+  let digest: string;
+  try {
+    digest = currentFileDigest(absPath);
+  } catch (error) {
+    return { ok: false, code: 'FILE_UNREADABLE', message: error instanceof Error ? error.message : String(error) };
+  }
+  if (!file.sha256?.trim() || file.sha256.trim().toLowerCase() !== digest.toLowerCase()) {
+    return { ok: false, code: 'FILE_CHANGED', message: '文件内容与接收时不一致，无法核对旧回发；请重新核对来源' };
+  }
+  let plans: WechatDeliveryPlan[];
+  try {
+    plans = listWechatDeliveryPlans();
+  } catch (error) {
+    return { ok: false, code: 'DELIVERY_LEDGER_UNREADABLE', message: error instanceof Error ? error.message : '微信回发台账不可读' };
+  }
+  const matched = plans
+    .filter((item) =>
+      item.fileId === id &&
+      item.kind === kind &&
+      item.to === source.to &&
+      item.sourceConversation.fromUserId === source.to &&
+      item.sourceConversation.messageId === source.messageId &&
+      item.sourceConversation.bindingEpoch === source.bindingEpoch &&
+      item.fileSha256.toLowerCase() === digest.toLowerCase())
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  // 新预览不得覆盖原已受理/未决证据；只有完全没有执行记录时才返回最新预览。
+  const evidence = matched.find((item) => item.state !== 'previewed') || matched[0];
+  return evidence ? { ok: true, plan: toWechatDeliverySummary(evidence) } : { ok: true };
+}
+
 /** 通道错误分类：只有协议明确拒绝才算「未发送」，其余一律结果未知、禁止自动重发。 */
-function classifyDeliveryError(error: unknown): 'rejected' | 'unknown' {
+export function classifyDeliveryError(error: unknown): 'rejected' | 'unknown' {
   const message = error instanceof Error ? error.message : String(error);
   if (/ret=\d+/.test(message)) return 'rejected';
   if (/HTTP 4\d\d/.test(message)) return 'rejected';
@@ -622,6 +698,49 @@ export async function executeWechatDelivery(
 /** 按操作号只核对回执，不触发任何发送。 */
 export function getWechatDeliveryByOperationId(operationId: string): WechatDeliveryPlan | null {
   return findWechatDeliveryPlanByOperationId(operationId.trim()) || null;
+}
+
+/**
+ * 受权的原操作号查询：换绑、来源不明、错对象、文件变化或台账异常时不返回回发正文。
+ */
+export function getAuthorizedWechatDeliveryByOperationId(operationId: string):
+  | { ok: true; plan: WechatDeliveryPlan }
+  | { ok: false; code: string; message: string } {
+  const normalized = operationId.trim();
+  if (!normalized) return { ok: false, code: 'OPERATION_REQUIRED', message: '缺少回发操作号' };
+  let plan: WechatDeliveryPlan | null;
+  try {
+    plan = getWechatDeliveryByOperationId(normalized);
+  } catch (error) {
+    return { ok: false, code: 'DELIVERY_LEDGER_UNREADABLE', message: error instanceof Error ? error.message : '微信回发台账不可读' };
+  }
+  if (!plan) return { ok: false, code: 'NOT_FOUND', message: '没有这个操作号的回发记录' };
+  let resolved: { file: WechatDownloadedFile; absPath: string };
+  try {
+    resolved = resolveWechatFile(plan.fileId);
+  } catch (error) {
+    return { ok: false, code: 'FILE_NOT_FOUND', message: error instanceof Error ? error.message : String(error) };
+  }
+  const { file, absPath } = resolved;
+  const state = readState();
+  const source = verifyDeliverySource(file, state);
+  if (!source.ok) return { ok: false, code: source.code, message: source.message };
+  if (
+    plan.to !== source.to ||
+    plan.sourceConversation.fromUserId !== source.to ||
+    plan.sourceConversation.messageId !== source.messageId ||
+    plan.sourceConversation.bindingEpoch !== source.bindingEpoch
+  ) {
+    return { ok: false, code: 'SOURCE_CHANGED', message: '原回发计划与当前可核实来源不一致，已停止核对' };
+  }
+  try {
+    if (currentFileDigest(absPath).toLowerCase() !== plan.fileSha256.toLowerCase()) {
+      return { ok: false, code: 'FILE_CHANGED', message: '文件内容与原回发计划不一致，已停止核对' };
+    }
+  } catch (error) {
+    return { ok: false, code: 'FILE_UNREADABLE', message: error instanceof Error ? error.message : String(error) };
+  }
+  return { ok: true, plan };
 }
 
 /** 只允许读取微信私有暂存区内的绝对路径。 */

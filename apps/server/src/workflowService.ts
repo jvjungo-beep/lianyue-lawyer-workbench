@@ -478,6 +478,74 @@ export function listTasks(caseId?: string, limit = 100): TaskRunRecord[] {
   return (rows as Array<Record<string, unknown>>).map(mapTask);
 }
 
+function collectArtifactIds(value: unknown, result: Set<string>, depth = 0): void {
+  if (depth > 5 || !value) return;
+  if (Array.isArray(value)) {
+    for (const item of value.slice(0, 100)) collectArtifactIds(item, result, depth + 1);
+    return;
+  }
+  if (typeof value !== 'object') return;
+  const record = value as Record<string, unknown>;
+  for (const key of ['docId', 'documentId', 'artifactId', 'timelineDocumentId']) {
+    if (typeof record[key] === 'string' && record[key]) result.add(String(record[key]));
+  }
+  if (typeof record.id === 'string' && record.id && /doc|document|artifact|timeline/i.test(String(record.type || record.kind || ''))) {
+    result.add(record.id);
+  }
+  for (const key of ['toolTrace', 'result', 'results', 'items', 'documents']) collectArtifactIds(record[key], result, depth + 1);
+}
+
+/** R20：任务中心投影补充原线程/审批/成果与事件序号，供前台按序补查而不跳相邻会话。 */
+export function listTaskCenterRecords(caseId?: string, limit = 100, sinceSeq?: number): TaskRunRecord[] {
+  const tasks = listTasks(caseId, limit);
+  const db = getDb();
+  const approvals = (() => {
+    try { return db.prepare('SELECT id, session_key, created_at, args_json, status FROM agent_approvals ORDER BY created_at DESC LIMIT 300').all() as Array<{ id: string; session_key: string; created_at: string; args_json: string; status: string }>; }
+    catch { return []; }
+  })();
+  return tasks.map((task) => {
+    const threadId = task.threadId || 'default';
+    const legacy = !task.threadId && !task.operationId;
+    let approvalId: string | undefined;
+    if (task.status === 'waiting_approval') {
+      const candidates = approvals.filter((item) => item.status === 'pending' && (item.session_key === task.caseId || item.session_key === task.id));
+      approvalId = candidates[0]?.id;
+    }
+    const artifactIds = new Set<string>();
+    try {
+      const rows = db.prepare(`SELECT metadata_json FROM chat_messages
+        WHERE case_id=? AND role='assistant' AND created_at>=? AND created_at<=?
+          AND COALESCE(NULLIF(thread_id,''),'default')=? ORDER BY created_at DESC LIMIT 20`)
+        .all(task.caseId, task.createdAt, task.updatedAt, threadId) as Array<{ metadata_json: string | null }>;
+      for (const row of rows) {
+        if (!row.metadata_json) continue;
+        try {
+          const metadata = JSON.parse(row.metadata_json) as Record<string, unknown>;
+          collectArtifactIds(metadata.toolTrace, artifactIds);
+        } catch { /* ignore malformed legacy metadata */ }
+      }
+    } catch { /* ignore missing chat table */ }
+    const eventSeq = Number.isFinite(Date.parse(task.updatedAt)) ? Date.parse(task.updatedAt) : 0;
+    const allowedActions: NonNullable<TaskRunRecord['allowedActions']> = legacy
+      ? ['view_only']
+      : task.status === 'running' || task.status === 'queued'
+        ? ['cancel', 'view_origin']
+        : task.status === 'waiting_approval'
+          ? ['approve', 'reject', 'view_origin']
+          : ['view_origin'];
+    return {
+      ...task,
+      taskId: task.id,
+      approvalId,
+      artifactIds: [...artifactIds].slice(0, 50),
+      progressUpdatedAt: task.updatedAt,
+      eventSeq,
+      allowedActions,
+      locationState: (legacy ? 'legacy_readonly' : 'exact') as 'exact' | 'legacy_readonly'
+    };
+  }).filter((task) => sinceSeq === undefined || (task.eventSeq || 0) > sinceSeq);
+}
+
 export function createTaskRun(input: {
   caseId: string;
   title: string;

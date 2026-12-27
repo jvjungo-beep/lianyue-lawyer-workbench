@@ -22,6 +22,7 @@ import { directoryIdentity, readPortableCaseMetadata } from './casePortableMetad
 import { normalizeWorkStatus, resolveStoredCaseProfile } from './caseSummary.js';
 import { createConsistentSqliteBackup, runDbMigrations } from './dbMigrations.js';
 import { ensureCollabLocalSchema } from './modules/teamCollab/localStore.js';
+import { ensureLogLocalSchemaV2 } from './modules/teamCollab/logLocalStoreV2.js';
 
 let dbInstance: DatabaseSync | null = null;
 
@@ -508,6 +509,7 @@ export function getDb(): DatabaseSync {
 
   // 协作本地表结构在启动时统一初始化（含旧库升级前备份），避免首次业务调用处于事务中才升级。
   ensureCollabLocalSchema(db, { skipBackup: preChangeBackupCreated });
+  ensureLogLocalSchemaV2(db, { skipBackup: preChangeBackupCreated });
   dbInstance = db;
   return db;
 }
@@ -556,6 +558,8 @@ function normalizeProfileObject(caseId: string, parsed: Partial<CaseProfile> | n
     workStatusManuallySet: typeof value.workStatusManuallySet === 'boolean' ? value.workStatusManuallySet : undefined,
     closedDate: typeof value.closedDate === 'string' ? value.closedDate : undefined,
     workingRootPath: typeof value.workingRootPath === 'string' ? value.workingRootPath : undefined,
+    archiveNo: typeof value.archiveNo === 'string' ? value.archiveNo : undefined,
+    archivedAt: typeof value.archivedAt === 'string' ? value.archivedAt : undefined,
     ourParties: Array.isArray(value.ourParties) ? value.ourParties : [],
     opponentParties: Array.isArray(value.opponentParties) ? value.opponentParties : [],
     thirdParties: Array.isArray(value.thirdParties) ? value.thirdParties : [],

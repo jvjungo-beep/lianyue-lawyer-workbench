@@ -8,7 +8,7 @@ import { writeCollabLocalTransaction } from './localStore.js';
 import { currentLocalLogRevision, ensureLocalLogBaselineInTx, listLocalLogVersions } from './localLogVersions.js';
 
 /** 旧日志首次编辑的显式基线步骤；不在服务启动、读取列表或云端切换时自动运行。 */
-export function establishLocalLogBaseline(caseId: string, logId: string): { versions: CaseLogVersion[]; backupPath?: string } {
+export function establishLocalLogBaseline(caseId: string | null, logId: string): { versions: CaseLogVersion[]; backupPath?: string } {
   const db = getDb();
   const log = getCaseLog(logId);
   if (!log || log.caseId !== caseId) throw new Error('日志不存在或不属于当前案件');

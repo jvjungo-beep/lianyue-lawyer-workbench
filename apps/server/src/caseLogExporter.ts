@@ -48,6 +48,12 @@ interface TimelineRenderInput {
 
 type TimelineRenderer = (input: TimelineRenderInput) => Promise<void>;
 
+function assertNoInternalLogs(logs: CaseLogEntry[]): void {
+  if (logs.some((log) => log.clientVisible === false)) {
+    throw new CaseLogError('内部记录默认不可对客，禁止进入客户版导出', 409, 'EXPORT_INTERNAL_CONTENT_BLOCKED');
+  }
+}
+
 function toClientEntries(logs: CaseLogEntry[]): ClientWorkLogEntry[] {
   return [...logs]
     .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
@@ -300,6 +306,7 @@ export async function exportCaseWorkLogs(params: {
   const { caseId, caseName, rootPath } = params;
   const logs = params.logs ?? listCaseLogs(caseId);
   if (!logs.length) throw new CaseLogError('本案暂无工作日志，请先保存后再导出');
+  assertNoInternalLogs(logs);
   const entries = toClientEntries(logs);
   const targetDir = resolveSafeCasePath(rootPath, WORK_LOG_EXPORT_FOLDER);
   fs.mkdirSync(targetDir, { recursive: true });
@@ -406,6 +413,7 @@ export async function exportTimelineOnly(params: {
   const { caseId, caseName, rootPath, existingWordDocument } = params;
   const logs = params.logs;
   if (!logs.length) throw new CaseLogError('本案暂无工作日志，请先保存后再导出');
+  assertNoInternalLogs(logs);
   const entries = toClientEntries(logs);
   const targetDir = resolveSafeCasePath(rootPath, WORK_LOG_EXPORT_FOLDER);
   if (!fs.existsSync(targetDir)) throw new Error('客户工作日志目录已不存在，无法补生成时间轴');

@@ -60,6 +60,25 @@ test('微信回发必须先预览，再带计划、操作号与确认执行', as
   ]);
 });
 
+test('重开按文件与类型对象查询回发意图，不触发发送', async () => {
+  const originalFetch = globalThis.fetch;
+  const calls: Array<{ url: string; method: string }> = [];
+  globalThis.fetch = async (input, init) => {
+    calls.push({ url: String(input), method: init?.method || 'GET' });
+    return Response.json({ ok: true, plan: { planId: 'wdp_lookup', state: 'unknown', operationId: 'op-lookup' } });
+  };
+  try {
+    const found = await api.wechatDeliveryFind('file/法院 一', 'summary');
+    assert.equal(found.plan?.operationId, 'op-lookup');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.deepEqual(calls, [{
+    url: '/api/wechat/files/file%2F%E6%B3%95%E9%99%A2%20%E4%B8%80/deliveries?kind=summary',
+    method: 'GET'
+  }]);
+});
+
 test('最近下载文件卡片只提供预览后回发，且展示来源会话与实际内容', () => {
   const source = fs.readFileSync(new URL('./components/WechatAssistantCard.tsx', import.meta.url), 'utf8');
   assert.match(source, /预览后回发原件/);
@@ -68,6 +87,10 @@ test('最近下载文件卡片只提供预览后回发，且展示来源会话�
   assert.match(source, /api\.wechatDeliveryExecute\(preview\.fileId, preview\.kind/);
   assert.match(source, /实际将发送的内容/);
   assert.match(source, /来源会话/);
+  assert.match(source, /api\.wechatDeliveryFind\(id, kind\)/);
+  assert.match(source, /再次发送/);
+  assert.match(source, /核对结果（不重发）/);
+  assert.match(source, /法院 PDF 自动发回/);
   assert.match(source, /已提交后台识别，完成后请重新预览/);
   assert.match(source, /pendingCourtIntakes/);
   assert.match(source, /api\.wechatArchiveCourtIntake\(batchId, caseId\)/);

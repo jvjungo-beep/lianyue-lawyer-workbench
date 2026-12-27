@@ -240,3 +240,17 @@ test('watchCaseDirectory 采用 LRU 上限回收，避免大量案件占满 FD �
   assert.ok(getActiveWatcherCount() <= MAX_ACTIVE_CASE_WATCHERS);
   assert.equal(getActiveWatcherCount(), MAX_ACTIVE_CASE_WATCHERS);
 });
+
+test('已结案/未收案母文件夹标记禁止人工把子文件夹改回在办', () => {
+  const closedRoot = path.join(root, '【已结案】', '分组', '母文件夹已结案子案');
+  const unacceptedRoot = path.join(root, '【未收案】', '分组', '母文件夹未收案子案');
+  fs.mkdirSync(closedRoot, { recursive: true });
+  fs.mkdirSync(unacceptedRoot, { recursive: true });
+  const closed = registerExistingCaseFolder({ rootPath: closedRoot, caseName: '母文件夹已结案子案', businessCategory: 'civil' });
+  const unaccepted = registerExistingCaseFolder({ rootPath: unacceptedRoot, caseName: '母文件夹未收案子案', businessCategory: 'civil' });
+  assert.equal(getCaseRow(closed.profile.caseId)?.profile.stage, '已结案');
+  assert.equal(getCaseRow(closed.profile.caseId)?.profile.workStatus, 'pending_archive');
+  assert.equal(getCaseRow(unaccepted.profile.caseId)?.profile.workStatus, 'preparing');
+  assert.throws(() => updateCaseWorkStatus(closed.profile.caseId, 'active'), /母文件夹/);
+  assert.throws(() => updateCaseWorkStatus(unaccepted.profile.caseId, 'active'), /母文件夹/);
+});

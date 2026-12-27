@@ -25,6 +25,7 @@ import type {
   IncrementalScanConfig,
   IncrementalScanCandidate,
   IncrementalScanStatus,
+  AutoReconcileStatus,
   LitigationTemplateKey,
   LocalScanCounts,
   LocalScanSummary,
@@ -117,11 +118,34 @@ export const casesAndDashboardApi = {
     req<{ profile: CaseProfile; rootPath: string; documents: CaseDocument[] }>(`/api/cases/${encodeURIComponent(caseId)}`),
   getCaseDirectory: (caseId: string) =>
     req<{ profile: CaseProfile; rootPath: string; directoryToken: string }>(`/api/cases/${encodeURIComponent(caseId)}/directory`),
-  updateCaseProfile: (caseId: string, patch: Partial<CaseProfile>, condition?: CaseProfileWriteCondition) =>
+  getCaseArchive: (caseId: string) =>
+    req<{ checklist: import('@litigation/shared').CaseArchiveChecklist; latestArchive: import('@litigation/shared').CaseArchiveRecord | null }>(
+      `/api/cases/${encodeURIComponent(caseId)}/formal-archive`
+    ),
+  previewCaseArchive: (caseId: string, checklistDigest: string) =>
+    req<{ preview: import('@litigation/shared').CaseArchivePreview }>(
+      `/api/cases/${encodeURIComponent(caseId)}/formal-archive/preview`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ checklistDigest }) }
+    ),
+  confirmCaseArchive: (caseId: string, input: { previewId: string; operationId: string; checklistDigest: string; confirmed: true }) =>
+    req<import('@litigation/shared').CaseArchiveConfirmResult>(
+      `/api/cases/${encodeURIComponent(caseId)}/formal-archive/confirm`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }
+    ),
+  reopenCaseArchive: (caseId: string, input: { operationId: string; archiveNo: string; reason: string; confirmed: true }) =>
+    req<import('@litigation/shared').CaseArchiveConfirmResult>(
+      `/api/cases/${encodeURIComponent(caseId)}/formal-archive/reopen`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }
+    ),
+  updateCaseProfile: (
+    caseId: string,
+    patch: Partial<CaseProfile>,
+    conditionOrOptions?: Partial<CaseProfileWriteCondition> & { confirmRemovedParties?: string[] }
+  ) =>
     req<{ profile: CaseProfile }>(`/api/cases/${encodeURIComponent(caseId)}/profile`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...patch, ...condition })
+      body: JSON.stringify({ ...patch, ...conditionOrOptions })
     }),
   updateCaseWorkStatus: (caseId: string, workStatus: CaseWorkStatus) =>
     req<{ profile: CaseProfile; rootPath: string }>(`/api/cases/${encodeURIComponent(caseId)}/status`, {
@@ -464,6 +488,8 @@ export const casesAndDashboardApi = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input)
     }),
+  getAutoReconcileStatus: () => req<AutoReconcileStatus>('/api/scan/auto-reconcile/status'),
+  runAutoReconcile: () => req<AutoReconcileStatus>('/api/scan/auto-reconcile/run', { method: 'POST' }),
   resolveDuplicateCaseIdentity: (input: { caseId?: string; targetPath: string; resolution: 'reissue_new' | 'relocate_existing'; confirmed: true }) =>
     req<{ ok: true; resolution: string; portableCaseId: string; rootPath: string }>(
       '/api/cases/identity/resolve-duplicate',

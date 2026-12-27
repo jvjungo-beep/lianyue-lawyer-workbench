@@ -314,7 +314,8 @@ test('A-3: PATCH /api/cases/:caseId/profile 仅登记真正变化的六字段，
       causeOfAction: '建设工程施工合同纠纷',
       ourParties: [{ name: '甲公司', aliases: ['甲方'] }, { name: '乙公司', aliases: [] }],
       opponentParties: [{ name: '丙公司', aliases: [] }],
-      thirdParties: [{ name: '丁自然人', aliases: [] }]
+      thirdParties: [{ name: '丁自然人', aliases: [] }],
+      confirmRemovedParties: ['初始原告']
     }
   });
   assert.equal(editRes.statusCode, 200);

@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type {
   CaseDocument,
+  FactChronologyAttempt,
   FactChronologyBatchView,
   FactChronologyChecklistKey,
   FactChronologyExcerpt,
@@ -106,6 +107,7 @@ export const FactChronologyPanel: React.FC<Props> = ({ caseId, documents, onNoti
   const [running, setRunning] = useState(false);
   const [runMessage, setRunMessage] = useState('');
   const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState('');
   const [reviewTarget, setReviewTarget] = useState<FactChronologyBatchView | null>(null);
   const [finalizeTarget, setFinalizeTarget] = useState<FactChronologyBatchView | null>(null);
   const latestLoad = useRef(0);
@@ -121,7 +123,7 @@ export const FactChronologyPanel: React.FC<Props> = ({ caseId, documents, onNoti
   const load = useCallback(async (requestCaseId: string, citation?: CitationRequest) => {
     const request = ++latestLoad.current;
     setLoading(true);
-    setError('');
+    setLoadError('');
     try {
       const result = await api.getFactChronology(requestCaseId);
       if (request !== latestLoad.current) return;
@@ -141,8 +143,11 @@ export const FactChronologyPanel: React.FC<Props> = ({ caseId, documents, onNoti
       if (request !== latestLoad.current) return;
       const reason = err instanceof Error ? err.message : String(err);
       const message = citation ? `原件核对失败，未跳转。${reason}` : reason;
-      setError(message);
-      citation?.onNotify?.(message);
+      setLoadError(reason);
+      if (citation) {
+        setError(message);
+        citation.onNotify?.(message);
+      }
     } finally {
       if (request === latestLoad.current) setLoading(false);
     }
@@ -153,24 +158,28 @@ export const FactChronologyPanel: React.FC<Props> = ({ caseId, documents, onNoti
     setSelectedBatchFolder('');
     setRunMessage('');
     setError('');
+    setLoadError('');
     setRunning(false);
     setReviewTarget(null);
     setFinalizeTarget(null);
     void load(caseId);
   }, [caseId, load]);
 
-  const runExtraction = async () => {
-    if (!selectedDocId) {
+  const runExtraction = async (documentIdOverride?: string) => {
+    const targetDocId = documentIdOverride || selectedDocId;
+    if (!targetDocId) {
       setError('请先选择一份已登记的 PDF 材料');
       return;
     }
+    if (documentIdOverride) setSelectedDocId(documentIdOverride);
     setRunning(true);
     setError('');
     setRunMessage('正在调用工作台 PRO 4000 逐页 OCR，并由文本模型抽取人物、原文与事实；时间取决于页数，请保持页面打开…');
     try {
-      const result = await api.runFactChronology(caseId, selectedDocId);
+      const result = await api.runFactChronology(caseId, targetDocId);
       await load(caseId);
       if (result.batch?.batchFolder) setSelectedBatchFolder(result.batch.batchFolder);
+      if (result.ok) setError('');
       setRunMessage(result.ok
         ? `候选已生成（${statusLabel(result.status as FactChronologyBatchView['status'])}）。尚未经律师确认，不导出“已确认事实”。`
         : (result.message || '抽取未完成'));
@@ -186,6 +195,11 @@ export const FactChronologyPanel: React.FC<Props> = ({ caseId, documents, onNoti
     }
   };
 
+  const attempts: FactChronologyAttempt[] = view?.attempts || [];
+  const attemptStatusLabel = (status: FactChronologyAttempt['status']) => status === 'completed'
+    ? '已完成（待律师核实）'
+    : status === 'partial' ? '部分完成（待核实）'
+      : status === 'ocr_completed' ? 'OCR 完成，抽取中' : status === 'running' ? '识别中' : '失败';
   const batch = view?.caseId === caseId
     ? view.batches.find((item) => item.batchFolder === selectedBatchFolder) || view.batches[0] || null
     : null;
@@ -287,6 +301,34 @@ export const FactChronologyPanel: React.FC<Props> = ({ caseId, documents, onNoti
             <div className="mt-3 flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-900">
               <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span className="whitespace-pre-wrap break-words">{error}</span>
+            </div>
+          )}
+          {loadError && (
+            <div role="alert" data-testid="fact-load-error" className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+              列表刷新失败（不影响失败尝试记录）：{loadError}
+            </div>
+          )}
+          {attempts.length > 0 && (
+            <div className="mt-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-[11px]" data-testid="fact-attempt-history">
+              <div className="font-semibold text-slate-700">识别与抽取尝试（按尝试 ID 持久保留，刷新列表不清除失败）</div>
+              <ul className="mt-1.5 space-y-1.5">
+                {attempts.slice(0, 8).map((attempt) => (
+                  <li key={attempt.attemptId} className={`rounded border bg-white p-1.5 ${attempt.status === 'failed' ? 'border-rose-200' : 'border-slate-200'}`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono text-[10px] text-slate-500">{attempt.attemptId}</span>
+                      <span className={`rounded px-1.5 py-0.5 text-[10px] ${attempt.status === 'failed' ? 'bg-rose-100 text-rose-800' : attempt.status === 'completed' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>{attemptStatusLabel(attempt.status)}</span>
+                    </div>
+                    <div className="mt-0.5 text-slate-600">{attempt.documentName} · {new Date(attempt.startedAt).toLocaleString('zh-CN')}{attempt.totalPages ? ` · 共 ${attempt.totalPages} 页` : ''}{attempt.pageRange ? ` · 页段 ${attempt.pageRange.from}-${attempt.pageRange.to}` : ''}{attempt.failedPages?.length ? ` · 失败页 ${attempt.failedPages.join('、')}` : ''}</div>
+                    {attempt.message && <div className={attempt.status === 'failed' ? 'mt-0.5 text-rose-700' : 'mt-0.5 text-slate-600'}>{attempt.message}</div>}
+                    {attempt.recovered && attempt.retriedFromAttemptId && (
+                      <div className="mt-0.5 text-emerald-700">本次重试已恢复；原失败尝试 {attempt.retriedFromAttemptId} 仍保留供核对。</div>
+                    )}
+                    {attempt.status === 'failed' && (
+                      <button type="button" disabled={running} onClick={() => void runExtraction(attempt.documentId)} className="btn-secondary mt-1 px-2 py-0.5 text-[10px] cursor-pointer disabled:opacity-50">按原材料续办重试</button>
+                    )}
+                  </li>
+                ))}
+              </ul>
             </div>
           )}
         </section>

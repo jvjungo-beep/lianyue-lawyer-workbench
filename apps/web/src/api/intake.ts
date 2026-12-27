@@ -13,6 +13,7 @@ import type {
   WechatChannelStatus,
   WechatConversationPage,
   WechatDeliveryExecuteResponse,
+  WechatDeliveryFindResponse,
   WechatDeliveryKind,
   WechatDeliveryPlan,
   WechatDeliveryPreviewResponse,
@@ -66,6 +67,11 @@ export const intakeApi = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(input)
       }
+    ),
+  /** 按当前主体、绑定代次、原会话、文件与类型查最近回发意图，不触发发送。 */
+  wechatDeliveryFind: (id: string, kind: WechatDeliveryKind) =>
+    req<WechatDeliveryFindResponse>(
+      `/api/wechat/files/${encodeURIComponent(id)}/deliveries?kind=${encodeURIComponent(kind)}`
     ),
   /** 按操作号只核对回执，不触发发送。 */
   wechatDeliveryLookup: (operationId: string) =>

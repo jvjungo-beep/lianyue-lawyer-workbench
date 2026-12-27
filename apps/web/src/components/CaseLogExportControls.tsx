@@ -37,6 +37,7 @@ function PlanDetails({ plan, scope, clientSelection, onClientSelectionChange }: 
     <p><strong>范围：</strong>{plan.caseIds.length === 1 ? '本案' : `${plan.caseIds.length} 个案件`} · {plan.shareScopeLabel || (scope === 'team' ? '团队中央授权快照' : '本机私有（仅本机）')} · 落点：{plan.destinationLabel || plan.destinationId}</p>
     <p><strong>来源：</strong>{plan.source === 'remote' ? '团队中央日志' : '本机日志'}；<strong>日期范围：</strong>{plan.dateRange ? `${plan.dateRange.from} 至 ${plan.dateRange.to}` : '无日期'}；<strong>格式：</strong>{(plan.formats || ['docx', 'jpg']).join(' + ')}</p>
     <p><strong>数量：</strong>有效 {plan.entryCount} 条{plan.versionCount !== undefined ? ` · 历史 ${plan.versionCount} 版` : ''}{plan.deletedCount !== undefined ? ` · 删除 ${plan.deletedCount} 条` : ''} · 预计 {formatBytes(plan.estimatedBytes)}</p>
+    {plan.purpose === 'log_backup' && <p><strong>空间：</strong>生成＋验包峰值约 {formatBytes(plan.estimatedPeakBytes)}；目标余量 {plan.availableBytes === null ? '未知' : plan.availableBytes === undefined ? '未知' : formatBytes(plan.availableBytes)}；新旧包并存：{plan.newOldCoexist ? '是（不清理旧包）' : '否/未知'}；同盘风险：本机目录与主机故障可能同时丢失。</p>}
     <p><strong>快照：</strong>{new Date(plan.capturedAt).toLocaleString('zh-CN')} · 计划 {plan.planId}{plan.watermark !== undefined ? ` · H=${plan.watermark}` : ''} · 有效至 {new Date(plan.expiresAt).toLocaleString('zh-CN')}</p>
     {plan.exclusions.length > 0 && <div className="rounded bg-amber-50 p-2 text-amber-900"><strong>排除项：</strong>{plan.exclusions.map((item, index) => <p key={`${item.code}-${index}`}>{item.message}（{item.count}）</p>)}</div>}
     {(plan.suspectedDuplicates || []).length > 0 && <div className="rounded bg-rose-50 p-2 text-rose-800"><strong>疑似重复（导出前请逐条确认）：</strong>{(plan.suspectedDuplicates || []).map((item) => <p key={item.logIds.join(',')}>{item.date} · {item.message}</p>)}</div>}
@@ -107,6 +108,8 @@ interface Props {
   onDocumentsChanged: () => Promise<void>;
   onPreviewDocument: (docId: string) => void;
   onNotify?: (message: string) => void;
+  /** 存在个人空间 V2 分区时，客户版导出改走 V2 中央过滤清单接口。 */
+  personalV2ProfileId?: string;
 }
 
 export function CaseLogExportControls({
@@ -119,7 +122,8 @@ export function CaseLogExportControls({
   onInitialClientPlanConsumed,
   onDocumentsChanged,
   onPreviewDocument,
-  onNotify
+  onNotify,
+  personalV2ProfileId
 }: Props) {
   const [clientPlan, setClientPlan] = useState<LogExportPreview | null>(null);
   const [clientSelection, setClientSelection] = useState<Record<string, ClientEntryDraft>>({});
@@ -185,17 +189,22 @@ export function CaseLogExportControls({
   }, [backupJob]);
 
   async function previewClient() {
-    if (!hasCustomerLogs || busy) return;
+    if ((!hasCustomerLogs && !personalV2ProfileId) || busy) return;
     const seq = ++sequence.current;
     setBusy('client-plan');
     setError('');
     try {
-      const plan = await api.createLogExportPreview({
-        scope,
-        purpose: 'client_report',
-        caseIds: [caseId],
-        destinationId: `case-client-report:${caseId}`
-      });
+      const plan = personalV2ProfileId
+        ? await api.previewWorkLogV2Export({
+          profileId: personalV2ProfileId, purpose: 'client_report',
+          caseId, destinationId: `case-client-report:${caseId}`
+        }).then((response) => response.plan)
+        : await api.createLogExportPreview({
+          scope,
+          purpose: 'client_report',
+          caseIds: [caseId],
+          destinationId: `case-client-report:${caseId}`
+        });
       if (seq !== sequence.current) return;
       applyClientPlan(plan);
     } catch (err) {
@@ -223,12 +232,17 @@ export function CaseLogExportControls({
         setBusy(null);
         return;
       }
-      const result = await api.exportCaseWorkLogs(caseId, {
-        operationId,
-        planId: plan.planId,
-        confirmedManifestDigest: plan.manifestDigest,
-        confirmedEntries
-      });
+      const result = personalV2ProfileId
+        ? await api.executeWorkLogV2Export(caseId, {
+          profileId: personalV2ProfileId, operationId, planId: plan.planId,
+          confirmedManifestDigest: plan.manifestDigest, confirmedEntries
+        })
+        : await api.exportCaseWorkLogs(caseId, {
+          operationId,
+          planId: plan.planId,
+          confirmedManifestDigest: plan.manifestDigest,
+          confirmedEntries
+        });
       if (seq !== sequence.current) return;
       setExportResult(result);
       try {
@@ -257,7 +271,9 @@ export function CaseLogExportControls({
     setBusy('client-timeline');
     setError('');
     try {
-      const result = await api.retryClientExportTimeline(caseId, { operationId, planId });
+      const result = personalV2ProfileId
+        ? await api.retryWorkLogV2ExportTimeline(caseId, { profileId: personalV2ProfileId, operationId, planId })
+        : await api.retryClientExportTimeline(caseId, { operationId, planId });
       if (seq !== sequence.current) return;
       setExportResult(result);
       await onDocumentsChanged().catch(() => undefined);
@@ -276,12 +292,17 @@ export function CaseLogExportControls({
     setBusy('backup-plan');
     setError('');
     try {
-      const plan = await api.createLogExportPreview({
-        scope,
-        purpose: 'log_backup',
-        caseIds: [caseId],
-        destinationId: `case-log-backup:${caseId}`
-      });
+      const plan = personalV2ProfileId
+        ? await api.previewWorkLogV2Export({
+          profileId: personalV2ProfileId, purpose: 'log_backup',
+          caseId, destinationId: `case-log-backup:${caseId}`
+        }).then((response) => response.plan)
+        : await api.createLogExportPreview({
+          scope,
+          purpose: 'log_backup',
+          caseIds: [caseId],
+          destinationId: `case-log-backup:${caseId}`
+        });
       if (seq !== sequence.current) return;
       backupOperation.current = newLogOperationId('log-backup');
       setBackupPlan(plan);
@@ -296,6 +317,10 @@ export function CaseLogExportControls({
   }
 
   async function startBackup() {
+    if (personalV2ProfileId) {
+      setError('个人空间 V2 加密备份包（.lhb 新格式）生成尚未实施；本轮仅提供权限与洁净清单预览，未生成任何备份文件。');
+      return;
+    }
     if (!backupPlan || busy || backupPassword.length < 12) return;
     const plan = backupPlan;
     const operationId = backupOperation.current || (backupOperation.current = newLogOperationId('log-backup'));
@@ -340,8 +365,10 @@ export function CaseLogExportControls({
   }
 
   return <div className={`${compact ? 'mt-2 max-h-[50vh] space-y-2 overflow-y-auto pr-0.5 text-xs thin-scroll' : 'mt-3 space-y-2 text-xs'}`} data-testid="case-log-export-controls">
+    <p className="rounded border border-sky-200 bg-sky-50 px-2 py-1 text-[10.5px] leading-4 text-sky-800">个人空间 V2 日志默认不对客；内部记录或未获准正文由中央先排除，绝不进入清单或成品。生成与发布分开，不自动发送；已改为不可对客后旧计划立即失效。</p>
+    {personalV2ProfileId && <p className="rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[10.5px] leading-4 text-amber-800">V2 客户版导出已接入中央过滤清单；V2 备份当前仅提供权限与洁净清单预览，.lhb 新格式打包尚未实施，不会生成备份文件。</p>}
     <div className="flex flex-wrap items-center gap-1.5">
-      <button type="button" disabled={!hasCustomerLogs || Boolean(busy)} onClick={() => void previewClient()} className="btn-secondary flex items-center gap-1 px-2.5 py-1 text-[11px] cursor-pointer disabled:opacity-45">
+      <button type="button" disabled={(!hasCustomerLogs && !personalV2ProfileId) || Boolean(busy)} onClick={() => void previewClient()} className="btn-secondary flex items-center gap-1 px-2.5 py-1 text-[11px] cursor-pointer disabled:opacity-45">
         {busy === 'client-plan' ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}导出客户版
       </button>
       <button type="button" disabled={Boolean(busy)} onClick={() => void previewBackup()} className="btn-secondary flex items-center gap-1 px-2.5 py-1 text-[11px] cursor-pointer disabled:opacity-45">

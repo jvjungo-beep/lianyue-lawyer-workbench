@@ -4,6 +4,7 @@ import { newLogOperationId } from './caseLogRecovery';
 
 export interface ToLogPendingRecord {
   operationId: string;
+  ownerKey?: string;
   request: Required<Pick<ConvertDeadlineToLogInput, 'date' | 'content' | 'completeDeadline'>> & {
     authorId: string | null;
     expectedUpdatedAt: string;
@@ -13,10 +14,10 @@ export interface ToLogPendingRecord {
   createdAt: string;
 }
 
-const STORAGE_KEY = 'litigation.toLog.pending.v1';
+const STORAGE_KEY = 'litigation.toLog.pending.v2';
 
-export function toLogPendingKey(caseId: string, deadlineId: string): string {
-  return `${caseId}:${deadlineId}`;
+export function toLogPendingKey(ownerKey: string, caseId: string, deadlineId: string): string {
+  return `${ownerKey}|${caseId}|${deadlineId}`;
 }
 
 /** 与服务端一致的客户可读文本，用于首次确认时展示和冻结正文。 */
@@ -40,30 +41,37 @@ function readAll(): Record<string, ToLogPendingRecord> {
   }
 }
 
-function writeAll(map: Record<string, ToLogPendingRecord>): void {
+function writeAll(map: Record<string, ToLogPendingRecord>): boolean {
   try {
     if (Object.keys(map).length === 0) window.localStorage.removeItem(STORAGE_KEY);
     else window.localStorage.setItem(STORAGE_KEY, JSON.stringify(map));
+    return true;
   } catch {
-    // 本机存储不可用时不阻断提交，只是无法跨刷新保留未决提示
+    // 网页缓存只是加速；持久化由本机私有层接口负责，失败时向上层如实报告。
+    return false;
   }
 }
 
-export function readToLogPending(caseId: string, deadlineId: string): ToLogPendingRecord | null {
-  const record = readAll()[toLogPendingKey(caseId, deadlineId)];
-  return record && typeof record.operationId === 'string' ? record : null;
+/** 旧缓存归属不明时不读取、不自动重交；仅同主体精确键可读。 */
+export function readToLogPending(ownerKey: string, caseId: string, deadlineId: string): ToLogPendingRecord | null {
+  const record = readAll()[toLogPendingKey(ownerKey, caseId, deadlineId)];
+  if (!record || typeof record.operationId !== 'string') return null;
+  if (record.ownerKey !== undefined && record.ownerKey !== ownerKey) return null;
+  return record;
 }
 
-export function saveToLogPending(caseId: string, deadlineId: string, record: ToLogPendingRecord): void {
+export function saveToLogPending(ownerKey: string, caseId: string, deadlineId: string, record: ToLogPendingRecord): boolean {
   const map = readAll();
-  map[toLogPendingKey(caseId, deadlineId)] = record;
-  writeAll(map);
+  map[toLogPendingKey(ownerKey, caseId, deadlineId)] = { ...record, ownerKey };
+  return writeAll(map);
 }
 
-export function clearToLogPending(caseId: string, deadlineId: string): void {
+export function clearToLogPending(ownerKey: string, caseId: string, deadlineId: string): boolean {
   const map = readAll();
-  delete map[toLogPendingKey(caseId, deadlineId)];
-  writeAll(map);
+  const key = toLogPendingKey(ownerKey, caseId, deadlineId);
+  if (!(key in map)) return true;
+  delete map[key];
+  return writeAll(map);
 }
 
 export function newToLogOperationId(): string {
@@ -162,4 +170,11 @@ export function isUnknownToLogError(error: unknown): boolean {
   const status = (error as { status?: number } | null)?.status;
   if (status === undefined) return true;
   return status === 0 || status >= 500;
+}
+
+/** 撤权/无权限/网络异常不解锁未决；不得把它解释为「明确未执行」。 */
+export function isPendingLockingError(error: unknown): boolean {
+  const status = (error as { status?: number } | null)?.status;
+  if (status === undefined) return true;
+  return status === 0 || status === 401 || status === 403 || status >= 500;
 }

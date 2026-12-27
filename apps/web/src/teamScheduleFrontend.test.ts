@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type {
@@ -36,6 +37,9 @@ const scheduleHelpers = teamTodoHelpers as typeof teamTodoHelpers & {
     operationId: string
   ) => AddTeamTodoEventInput;
   getAvailableTeamTodoOperator?: (overview: TeamTodoOverview | null) => string;
+  ACTING_COMPLETE_CONFIRM_MESSAGE?: string;
+  isActingForOtherAssignee?: (todo: TeamTodoItem, operatorPersonKey: string) => boolean;
+  getTeamTodoCompleteActionLabel?: (todo: TeamTodoItem, operatorPersonKey: string) => string;
   createTeamTodoOverviewGuard?: () => OverviewGuard;
 };
 
@@ -97,6 +101,10 @@ function renderSchedule(
   } as never));
 }
 
+function findButton(html: string, text: string): string {
+  return (html.match(/<button[^>]*>[\s\S]*?<\/button>/g) || []).find((button) => button.includes(text)) || '';
+}
+
 test('排期非 comment 请求强制当前 base，初始状态显式 null，comment 不带状态基线', () => {
   const build = scheduleHelpers.buildTeamTodoEventRequest;
   assert.equal(typeof build, 'function', '应提供排期与待办面板共用的事件请求构建 helper');
@@ -108,13 +116,15 @@ test('排期非 comment 请求强制当前 base，初始状态显式 null，comm
     content: undefined,
     assigneePersonKey: undefined,
     requireCurrentBase: true,
-    baseStatusEventId: null
+    baseStatusEventId: null,
+    expectedStatusVersion: 0
   });
   const withBase = build!(makeTodo({
     events: [{ eventId: 'event-1', type: 'reassigned', operator: 'p1', operationId: 'event-op', createdAt: '2026-12-21T09:00:00.000Z' }]
   }), { type: 'reassigned', assigneePersonKey: 'p2' }, 'p1', 'operation-2');
   assert.equal(withBase.requireCurrentBase, true);
   assert.equal(withBase.baseStatusEventId, 'event-1');
+  assert.equal(withBase.expectedStatusVersion, 1);
   const comment = build!(makeTodo(), { type: 'comment', content: '补充说明' }, 'p1', 'operation-3');
   assert.equal('requireCurrentBase' in comment, false);
   assert.equal('baseStatusEventId' in comment, false);
@@ -127,7 +137,7 @@ test('排期操作人只接受目录中明确可用的 currentOperator，不使�
   assert.equal(getOperator!(makeOverview({ currentOperator: members[1] })), '');
   assert.equal(getOperator!(makeOverview({ currentOperator: undefined })), '');
   const html = renderSchedule(makeOverview({ currentOperator: members[1] }));
-  const createButton = html.match(/<button[^>]*>[\s\S]*?新增任务 \/ 派活[\s\S]*?<\/button>/)?.[0] || '';
+  const createButton = findButton(html, '新增任务');
   assert.match(createButton, /disabled=""/, 'currentOperator 不可用时不得回退到首位成员开放创建');
   assert.doesNotMatch(html, /draggable="true"/);
 });
@@ -136,9 +146,9 @@ test('目录 degraded 时排期创建、办结与拖拽全部锁写并明确提�
   const html = renderSchedule(makeOverview({
     issues: [{ code: 'todo_root_unavailable', message: '模拟团队目录离线' }]
   }));
-  const createButton = html.match(/<button[^>]*>[\s\S]*?新增任务 \/ 派活[\s\S]*?<\/button>/)?.[0] || '';
+  const createButton = findButton(html, '新增任务');
   assert.match(createButton, /disabled=""/);
-  const completeButton = html.match(/<button[^>]*>[\s\S]*?办结[\s\S]*?<\/button>/)?.[0] || '';
+  const completeButton = findButton(html, '办结');
   assert.match(completeButton, /disabled=""/);
   assert.doesNotMatch(html, /draggable="true"/);
   assert.match(html, /团队目录不可用|离线快照/);
@@ -147,7 +157,7 @@ test('目录 degraded 时排期创建、办结与拖拽全部锁写并明确提�
 test('存在服务端或本地 conflict 时排期创建也整体锁写，不只隐藏冲突卡片', () => {
   const conflictTodo = makeTodo({ status: 'conflict', active: false });
   const html = renderSchedule(makeOverview({ activeItems: [], historyItems: [conflictTodo] }));
-  const createButton = html.match(/<button[^>]*>[\s\S]*?新增任务 \/ 派活[\s\S]*?<\/button>/)?.[0] || '';
+  const createButton = findButton(html, '新增任务');
   assert.match(createButton, /disabled=""/);
   assert.match(html, /状态待核对|冲突/);
 });
@@ -207,4 +217,69 @@ test('P1-06 人员视图消费统一投影并展示待分配/待核对案件事�
   assert.match(calendar, /max-h-20 overflow-y-auto/);
   const today = fs.readFileSync(new URL('./components/TodayDashboard.tsx', import.meta.url), 'utf8');
   assert.match(today, /businessDateOf\(new Date\(\)\.toISOString\(\)\)/);
+});
+
+test('UX1/UX6 排期卡展示待接手/已接手/待核对徽标、直接确认接手与明确关键节点口径', () => {
+  const pendingHtml = renderSchedule(makeOverview());
+  assert.match(pendingHtml, /data-takeover-badge="待接手"/);
+  assert.match(pendingHtml, /确认接手/);
+  assert.match(pendingHtml, /开庭与保全关键节点/);
+  assert.match(pendingHtml, /团队任务见下方排期/);
+  assert.match(pendingHtml, /改派/);
+  assert.match(pendingHtml, /拖拽卡片或点击「改派」都可以重新分配负责人/);
+  assert.doesNotMatch(pendingHtml, /Append-Only|不可变事件流/);
+
+  const acceptedHtml = renderSchedule(makeOverview({
+    activeItems: [makeTodo({
+      events: [{ eventId: 'e-accept', type: 'accepted', operator: 'p1', createdAt: '2026-12-21T09:00:00.000Z', operationId: 'op-accept' }]
+    })]
+  }));
+  assert.match(acceptedHtml, /data-takeover-badge="已接手"/);
+  assert.doesNotMatch(acceptedHtml, /确认接手/);
+
+  const conflictHtml = renderSchedule(makeOverview({
+    activeItems: [],
+    historyItems: [makeTodo({ status: 'conflict', active: false })]
+  }));
+  assert.match(conflictHtml, /待核对/);
+});
+
+test('UX2/UX4 非负责人显示代为办结并要求轻确认；显式改派弹窗与统一任务文案存在', () => {
+  const availableMembers = [
+    { personKey: 'p1', name: '张律师', workLogFolder: '/virtual/zhang', available: true },
+    { personKey: 'p2', name: '李律师', workLogFolder: '/virtual/li', available: true }
+  ];
+  const actingHtml = renderSchedule(makeOverview({
+    members: availableMembers,
+    currentOperator: availableMembers[1],
+    activeItems: [makeTodo({ assignee: 'p1' })]
+  }));
+  assert.match(actingHtml, /代为办结/);
+  assert.doesNotMatch(actingHtml, /<button[^>]*>[\s\S]*?<Check[^>]*\/>办结[\s\S]*?<\/button>/);
+  const page = fs.readFileSync(new URL('./components/TeamSchedulePage.tsx', import.meta.url), 'utf8');
+  assert.match(page, /ACTING_COMPLETE_CONFIRM_MESSAGE/);
+  assert.match(page, /window\.confirm\(message\)/);
+  assert.match(page, /改派任务/);
+  assert.match(page, /选择新负责人/);
+  assert.match(page, /确认改派/);
+  assert.match(page, /openReassign/);
+  assert.match(page, /为他人分配|新增任务/);
+  assert.match(page, /创建任务/);
+  assert.equal(teamTodoHelpers.ACTING_COMPLETE_CONFIRM_MESSAGE, '你不是当前负责人，将代为办结该任务。');
+  assert.equal(teamTodoHelpers.isActingForOtherAssignee!(makeTodo({ assignee: 'p1' }), 'p2'), true);
+  assert.equal(teamTodoHelpers.isActingForOtherAssignee!(makeTodo({ assignee: 'p1' }), 'p1'), false);
+  assert.equal(teamTodoHelpers.getTeamTodoCompleteActionLabel!(makeTodo({ assignee: 'p1' }), 'p2'), '代为办结');
+  assert.equal(teamTodoHelpers.getTeamTodoCompleteActionLabel!(makeTodo({ assignee: 'p1' }), 'p1'), '完成待办');
+});
+
+test('v0.187 P2-4 待分配池中的未分配团队任务卡片提供显式改派按钮', () => {
+  const html = renderSchedule(makeOverview({
+    activeItems: [makeTodo({ todoId: 'unassigned-todo', assignee: '', content: '未分配任务' })]
+  }));
+  assert.match(html, /待分配 \/ 未立项/);
+  const card = (html.match(/<article[^>]*>[\s\S]*?未分配任务[\s\S]*?<\/article>/g) || []).find((item) => item.includes('未分配任务')) || '';
+  assert.ok(card, '未分配任务应出现在待分配池');
+  const reassignButton = (card.match(/<button[^>]*>[\s\S]*?<\/button>/g) || []).find((button) => button.includes('改派')) || '';
+  assert.match(reassignButton, />\s*改派\s*<\/button>/);
+  assert.doesNotMatch(reassignButton, /disabled=""/);
 });

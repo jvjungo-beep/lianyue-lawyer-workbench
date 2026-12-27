@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, CheckSquare, ChevronDown, FolderPlus, RefreshCw, ScanSearch, Search, Square, Trash2, X } from 'lucide-react';
-import type { BulkDismissResult, CaseBusinessCategory, CaseReconcileItem, CaseSummary, CaseWorkStatus } from '@litigation/shared';
+import type { AutoReconcilePendingItem, BulkDismissResult, CaseBusinessCategory, CaseReconcileItem, CaseSummary, CaseWorkStatus } from '@litigation/shared';
 import { summarizeCaseCategories } from '../caseCategorySummary';
 import {
   UNASSIGNED_ATTORNEY as UNASSIGNED_SENTINEL,
@@ -128,6 +128,7 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
     items: CaseReconcileItem[];
     checkedCount: number;
     checkedAt: string;
+    autoPendingReview?: AutoReconcilePendingItem[];
   } | null>(null);
   const [manageMode, setManageMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -232,13 +233,22 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
     setReconcileNotice('');
     setReconcileResult(null);
     try {
-      const res = await onReconcileCases();
+      const [res, auto] = await Promise.all([
+        onReconcileCases(),
+        api.getAutoReconcileStatus().catch(() => null)
+      ]);
       const abnormal = res.items.filter((item) => item.status !== 'ok');
       const parts = [`已检查 ${res.checkedCount} 个案件目录`];
       parts.push(abnormal.length ? `${abnormal.length} 个需要核对位置` : '全部正常');
       if (res.unmountedSkipped > 0) parts.push(`${res.unmountedSkipped} 个外置盘未挂载`);
+      if ((auto?.pendingReview?.length || 0) > 0) parts.push(`后台自动梳理待核对 ${auto!.pendingReview.length} 条`);
       setReconcileNotice(parts.join('，'));
-      setReconcileResult({ items: res.items, checkedCount: res.checkedCount, checkedAt: res.checkedAt });
+      setReconcileResult({
+        items: res.items,
+        checkedCount: res.checkedCount,
+        checkedAt: res.checkedAt,
+        autoPendingReview: auto?.pendingReview || []
+      });
     } catch (err) {
       setReconcileNotice(`检查失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -457,6 +467,7 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
           items={reconcileResult.items}
           checkedCount={reconcileResult.checkedCount}
           checkedAt={reconcileResult.checkedAt}
+          autoPendingReview={reconcileResult.autoPendingReview}
           onRelocated={async () => {
             await onCasesChanged?.();
           }}

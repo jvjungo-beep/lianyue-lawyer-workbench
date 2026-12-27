@@ -154,10 +154,10 @@ export function TeamLogControls({
   return <details open className={`shrink-0 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs leading-5 text-slate-600 ${compact ? 'mx-3 my-2' : ''}`}>
     <summary className="flex cursor-pointer flex-wrap items-center gap-2 select-none">
       <strong className="text-slate-800">坚果云协作</strong>
-      <span>{state.member ? `${state.member} · ${state.enabled ? state.degraded ? '同步异常' : '本案已开启' : '本案未开启'}` : '尚未配置团队记录人'}</span>
+      <span>{state.member ? `${state.member} · ${state.enabled ? state.degraded ? '同步异常' : '本案已开启' : '本案未开启'}` : '尚未配置当前操作人'}</span>
     </summary>
     <div className="mt-2 space-y-2 border-t border-slate-200 pt-2">
-      {!state.member ? <p>请先在设置 → 团队待办选择目录和记录人</p> : <div className="flex flex-wrap items-center justify-end gap-2">
+      {!state.member ? <p>请先在设置 → 团队任务选择目录和当前操作人</p> : <div className="flex flex-wrap items-center justify-end gap-2">
         <button type="button" className={button} disabled={busy} onClick={() => void run(state.degraded ? undefined : { action: 'sync' })}>立即刷新</button>
         {state.enabled && <button type="button" className={button} disabled={busy || state.degraded} onClick={() => void run({ action: 'preview' })}>预览历史日志</button>}
         <button type="button" className={button} disabled={busy || state.degraded} onClick={() => {
@@ -168,19 +168,19 @@ export function TeamLogControls({
       </div>}
       {state.enabled && <>
         <p>已写入共享目录 {state.published} 次 · 待发送 {state.pending} 次 · 对方是否收到尚未确认</p>
-        {author?.normalize('NFC') !== state.member?.normalize('NFC') && <p className="text-amber-800">当前署名与团队记录人不一致，新增日志不会自动共享。</p>}
+        {author?.normalize('NFC') !== state.member?.normalize('NFC') && <p className="text-amber-800">当前署名与当前操作人不一致，新增日志不会自动共享。</p>}
         {state.unmapped.length > 0 && <details>
           <summary className="cursor-pointer text-[#a61e3c]">{state.unmapped.length} 个团队案件未匹配，请仅关联本案</summary>
           {state.unmapped.map(item => <div className="my-1 flex items-center justify-between gap-2" key={item.portableCaseId}>
             <span className="break-all">{item.name} {item.number} · {item.portableCaseId}</span>
             <button type="button" className={button} disabled={busy || state.degraded} onClick={() => {
-              if (window.confirm(`确认「${item.name} ${item.number}」就是当前案件？关联后将合并展示其团队日志和待办归属。`))
+              if (window.confirm(`确认「${item.name} ${item.number}」就是当前案件？关联后将合并展示其团队日志和任务归属。`))
                 void run({ action: 'link', portableCaseId: item.portableCaseId });
             }}>关联本案</button>
           </div>)}
         </details>}
         {state.preview && <div className="space-y-2 border-t pt-2">
-          <p>本案有 {state.preview.length} 条本人或未署名的本地记录可选。未署名记录将以当前记录人发布。仅勾选可供团队阅读的内容。</p>
+          <p>本案有 {state.preview.length} 条本人或未署名的本地记录可选。未署名记录将以当前操作人发布。仅勾选可供团队阅读的内容。</p>
           <div className="max-h-60 space-y-1 overflow-auto">
             {state.preview.map(row => <label key={row.id} className="flex items-start gap-2 rounded bg-white p-2">
               <input type="checkbox" className="mt-1" checked={tokens.includes(row.token)} onChange={e => setTokens(e.target.checked ? [...tokens, row.token] : tokens.filter(t => t !== row.token))}/>

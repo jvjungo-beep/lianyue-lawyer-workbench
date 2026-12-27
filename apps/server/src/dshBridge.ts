@@ -14,7 +14,8 @@ import {
 } from '@litigation/shared';
 import { RETAINER_AGENT_TOOL_DESCRIPTION, RETAINER_AGENT_TOOL_NAME, RETAINER_AGENT_TOOL_PARAMETERS } from '@litigation/shared';
 import { getEffectiveChatApiKey, runtimeConfig, WORKSPACE_ROOT } from './config.js';
-import { listCaseLogs } from './caseLogService.js';
+import { listWorkLogsForAgentContext } from './modules/teamCollab/logQuery.js';
+import { getDb } from './db.js';
 import { listDeadlines } from './workflowService.js';
 import {
   canUseDshRuntime,
@@ -456,6 +457,40 @@ function normalizeGuardMs(value: number | undefined, fallback: number, label: st
   return Math.floor(resolved);
 }
 
+/**
+ * P1-B：构造隔离的 dsh 子进程环境。
+ * - 删除 DEEPSEEK_BASE_URL，保持官方 DeepSeek native endpoint；
+ * - 绝不向 dsh/MCP 子进程传递工作台一次性启动票据、会话 Cookie/CSRF、代理会话令牌等本机管理凭据；
+ * - 本机管理接口只接受桌面票据换取的 HttpOnly Cookie + CSRF，子进程即使访问回环地址也无法取得或代签。
+ */
+export function buildDshChildEnv(
+  baseEnv: NodeJS.ProcessEnv,
+  dshHome: string,
+  apiKey: string,
+  localRoute: boolean
+): NodeJS.ProcessEnv {
+  const childEnv: NodeJS.ProcessEnv = {
+    ...baseEnv,
+    DSH_HOME: dshHome,
+    DEEPSEEK_API_KEY: localRoute ? '' : apiKey,
+    DSH_TELEMETRY_DISABLED: '1',
+    DSH_MAX_TOKENS_AS_SUCCESS: 'false'
+  };
+  delete childEnv.DEEPSEEK_BASE_URL;
+  for (const key of Object.keys(childEnv)) {
+    if (key.startsWith('WORKBENCH_')
+      || /WORKBENCH.*(SESSION|TICKET|CSRF|COOKIE)/i.test(key)
+      || /LITIGATION.*(CSRF|BOOTSTRAP|WORKBENCH_SESSION)/i.test(key)) {
+      delete childEnv[key];
+    }
+  }
+  if (localRoute) {
+    // pi-ai 按请求通过 apiKeyEnv 解析本地路由凭据；无 Key 的本地服务给个占位值即可
+    childEnv[DSH_LOCAL_KEY_ENV] = apiKey || 'local-no-key';
+  }
+  return childEnv;
+}
+
 async function getOrCreateDshHarness(
   caseId: string,
   caseRootPath: string,
@@ -481,19 +516,7 @@ async function getOrCreateDshHarness(
   const patchPath = profile?.patchPath || writeDshPatch(dshHome, `legal-${caseId}`, buildLegalPatchYaml(caseId, plan));
   const dshLaunch = resolveDshLaunch();
 
-  const childEnv: NodeJS.ProcessEnv = {
-    ...process.env,
-    DSH_HOME: dshHome,
-    DEEPSEEK_API_KEY: plan.localRoute ? '' : apiKey,
-    DSH_TELEMETRY_DISABLED: '1',
-    DSH_MAX_TOKENS_AS_SUCCESS: 'false'
-  };
-  // Official DeepSeek API inside dsh uses native deepseek-messages endpoints; do not override with OpenAI baseURL
-  delete childEnv.DEEPSEEK_BASE_URL;
-  if (plan.localRoute) {
-    // pi-ai 按请求通过 apiKeyEnv 解析本地路由凭据；无 Key 的本地服务给个占位值即可
-    childEnv[DSH_LOCAL_KEY_ENV] = apiKey || 'local-no-key';
-  }
+  const childEnv = buildDshChildEnv(process.env, dshHome, apiKey, Boolean(plan.localRoute));
 
   const harness = dshHarnessFactory({
     launch: {
@@ -670,7 +693,7 @@ function buildCaseContextPreamble(
 
   if (options?.channel === 'todos_logs') {
     const deadlines = listDeadlines(profile.caseId);
-    const logs = listCaseLogs(profile.caseId);
+    const logs = listWorkLogsForAgentContext(getDb(), profile.caseId);
     const deadlineLines = deadlines.length
       ? deadlines.map((d) =>
           `- [${d.id}] (${d.status === 'pending' ? '待办' : d.status === 'done' ? '已办结' : '已取消'}) ${d.eventDate}${d.eventTime ? ` ${d.eventTime}` : ''} | ${d.eventType} | ${d.title}${d.place ? ` | 地点:${d.place}` : ''}${d.result ? ` | 结果:${d.result}` : d.notes ? ` | 备注:${d.notes}` : ''}`

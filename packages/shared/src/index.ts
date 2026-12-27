@@ -13,6 +13,7 @@ export * from './extraction.js';
 export * from './draftingTemplate.js';
 export * from './personalStyle.js';
 export * from './collabProtocol.js';
+export * from './workLogProtocolV2.js';
 export * from './caseFolderTag.js';
 export * from './lendingTrial.js';
 export * from './lendingRules.js';

@@ -19,10 +19,19 @@ import type {
   DailyCaseLogBatch,
   DeadlineRecord,
   LocalLogDraft,
+  LocalPendingIntentRecord,
+  LogBackupInventory,
   LogBackupJob,
+  LogBackupSelectionResponse,
+  LogBackupVerificationParts,
   LogExportPreview,
   LogRestorePreview,
   TeamLogAction,
+  WorkLogOutboxRecordV2,
+  WorkLogProfileInfo,
+  WorkLogProfileStatus,
+  WorkLogV2ClientLog,
+  WorkLogV2Draft,
   TeamLogStatus,
   TeamTodoConfig,
   TeamTodoConfigPatch,
@@ -69,6 +78,8 @@ export interface LocalLogDraftInput {
   baseRevision?: number;
   date: string;
   content: string;
+  clientVisible?: boolean;
+  operationId?: string;
   expectedVersion?: number;
 }
 
@@ -131,6 +142,7 @@ export interface LogBackupVerification {
   };
   limitations?: string[];
   message?: string;
+  verificationParts?: LogBackupVerificationParts;
 }
 
 export type CollabOperationResult = CollabOperationRecord | CollabOperationReceipt | {
@@ -273,6 +285,71 @@ export const teamCollabApi = {
   }) => req<{ state: 'committed' | 'processing' | 'unknown'; scope: CollabScope; operationId: string; revision?: number }>(
     `/api/cases/${encodeURIComponent(caseId)}/logs/${encodeURIComponent(logId)}/restore`, jsonRequest('POST', input)
   ),
+  // R10c：未委托日志（case_id IS NULL）独立入口，不与 caseIds 混传。
+  listUnassignedCaseLogs: () => req<{ logs: CaseLogEntry[] }>('/api/team-collab/unassigned-logs'),
+  listUnassignedDeletedLogs: () => req<{ logs: CaseLogVersion[] }>('/api/team-collab/unassigned-logs/deleted'),
+  listUnassignedLogVersions: (unassignedLogIds: string[]) =>
+    req<{ items: Array<{ logId: string; versions: CaseLogVersion[] }> }>(
+      '/api/team-collab/unassigned-logs/versions',
+      jsonRequest('POST', { unassignedLogIds })
+    ),
+  establishUnassignedLogBaseline: (logId: string) =>
+    req<{ versions: CaseLogVersion[]; backupPath?: string }>(
+      `/api/team-collab/unassigned-logs/${encodeURIComponent(logId)}/baseline`,
+      { method: 'POST' }
+    ),
+  createUnassignedRestorePreview: (logId: string, input: {
+    sourceRevision: number;
+    expectedRevision: number;
+    backupId?: string;
+  }) => req<{ preview: LogRestorePreview }>(
+    '/api/team-collab/unassigned-logs/restore-preview',
+    jsonRequest('POST', { logId, ...input })
+  ),
+  confirmUnassignedRestore: (input: {
+    previewId: string;
+    operationId: string;
+    reason: string;
+    userConfirmed: true;
+  }) => req<{ confirmation: CollabConfirmation }>(
+    '/api/team-collab/unassigned-logs/confirm',
+    jsonRequest('POST', input)
+  ),
+  restoreUnassignedLog: (logId: string, input: {
+    previewId: string;
+    operationId: string;
+    sourceRevision: number;
+    expectedRevision: number;
+    reason: string;
+    confirmationId?: string;
+  }) => req<{ state: 'committed' | 'processing' | 'unknown'; scope: CollabScope; operationId: string; revision?: number }>(
+    '/api/team-collab/unassigned-logs/restore',
+    jsonRequest('POST', { logId, ...input })
+  ),
+  listPendingIntents: (query: { ownerKey: string; caseId?: string; sourceKind?: string; sourceId?: string }) => {
+    const params = new URLSearchParams({ ownerKey: query.ownerKey });
+    if (query.caseId) params.set('caseId', query.caseId);
+    if (query.sourceKind) params.set('sourceKind', query.sourceKind);
+    if (query.sourceId) params.set('sourceId', query.sourceId);
+    return req<{ intents: LocalPendingIntentRecord[] }>(`/api/team-collab/pending-intents?${params.toString()}`);
+  },
+  savePendingIntent: (input: {
+    operationId: string;
+    ownerKey: string;
+    scope: CollabScope;
+    workspaceId?: string;
+    epoch?: number;
+    caseId: string;
+    sourceKind: string;
+    sourceId: string;
+    intent: string;
+    request: unknown;
+    state?: 'processing' | 'unknown';
+  }) => req<{ intent: LocalPendingIntentRecord }>('/api/team-collab/pending-intents', jsonRequest('POST', input)),
+  clearPendingIntent: (operationId: string, ownerKey: string) =>
+    req<{ ok: boolean }>(`/api/team-collab/pending-intents/${encodeURIComponent(operationId)}`, {
+      method: 'DELETE', headers: jsonHeaders, body: JSON.stringify({ ownerKey })
+    }),
   getCollabOperation: (operationId: string) =>
     req<CollabOperationResult>(`/api/team-collab/operations/${encodeURIComponent(operationId)}`),
 
@@ -292,13 +369,14 @@ export const teamCollabApi = {
     return 'job' in response ? response.job : response;
   },
   listVerifiedBackupSources: () => req<{ sources: VerifiedBackupSource[] }>('/api/team-collab/log-backups/verified-sources'),
-  verifyLogBackup: async (input: VerifyLogBackupInput): Promise<LogBackupVerification> => {
-    const response = await req<LogBackupVerification | { verification: LogBackupVerification } | { backup: LogBackupVerification }>(
+  getLogBackupInventory: () => req<{ inventory: LogBackupInventory }>('/api/team-collab/log-backups/inventory'),
+  selectLogBackup: (input: { candidateId?: string; sourceBackupId?: string; listOnly?: boolean } = {}) =>
+    req<LogBackupSelectionResponse>('/api/team-collab/log-backups/select', jsonRequest('POST', input)),
+  verifyLogBackup: async (input: { selectionId: string; password: string }): Promise<LogBackupVerification> => {
+    const response = await req<{ backup: LogBackupVerification }>(
       '/api/team-collab/log-backups/verify', jsonRequest('POST', input)
     );
-    if ('verification' in response) return response.verification;
-    if ('backup' in response) return response.backup;
-    return response;
+    return response.backup;
   },
 
   // Team todos: local/private configuration and append-only shared records.
@@ -320,5 +398,132 @@ export const teamCollabApi = {
   bindWechatUser: (input: { fromUserId: string; personKey: string }) =>
     req<TeamTodoConfig>('/api/team-todos/bindings', {
       method: 'POST', headers: { ...jsonHeaders, 'X-Litigation-Workbench': '1' }, body: JSON.stringify(input)
-    })
+    }),
+
+  // ─── V2 个人工作日志（仅传 profileId；K、角色、作者由本机服务解析） ──────────
+  listWorkLogV2Profiles: () => req<{ profiles: WorkLogProfileInfo[] }>('/api/team-collab/v2/profiles'),
+  bindWorkLogV2Profile: (input: { baseUrl: string; workspaceId: string; token: string; deviceId: string }) =>
+    req<{ profile: WorkLogProfileInfo; member: { memberUuid: string; displayName: string; role: string; bindingKind: string }; epoch: number; authzVersion: number; deviceId: string; serverInstanceId: string }>(
+      '/api/team-collab/v2/profiles/bind', jsonRequest('POST', input)
+    ),
+  linkWorkLogV2Case: (profileId: string, input: { localCaseId: string; portableCaseId: string; confirmed: true }) =>
+    req<{ ok: boolean; localCaseId: string; portableCaseId: string }>(
+      `/api/team-collab/v2/profiles/${encodeURIComponent(profileId)}/case-links`, jsonRequest('POST', input)
+    ),
+  getWorkLogV2Status: (profileId: string) =>
+    req<{ status: WorkLogProfileStatus }>(`/api/team-collab/v2/status?profileId=${encodeURIComponent(profileId)}`),
+  syncWorkLogV2: (profileId: string) =>
+    req<{ applied: number; rebuilt: boolean; snapshotId?: string; cursor: string; watermark: number; acked: boolean; status: WorkLogProfileStatus }>(
+      '/api/team-collab/v2/sync', jsonRequest('POST', { profileId })
+    ),
+  listWorkLogV2Logs: (profileId: string, query: { localCaseId?: string; portableCaseId?: string; date?: string }) => {
+    const params = new URLSearchParams({ profileId });
+    if (query.localCaseId) params.set('localCaseId', query.localCaseId);
+    if (query.portableCaseId) params.set('portableCaseId', query.portableCaseId);
+    if (query.date) params.set('date', query.date);
+    return req<{ items: WorkLogV2ClientLog[]; sources: { local_only: number; personal_sync: number }; mapping: unknown }>(
+      `/api/team-collab/v2/logs?${params.toString()}`
+    );
+  },
+  getWorkLogV2Log: (profileId: string, logId: string) =>
+    req<{ log: WorkLogV2ClientLog; allowedActions: string[] }>(
+      `/api/team-collab/v2/logs/${encodeURIComponent(logId)}?profileId=${encodeURIComponent(profileId)}`
+    ),
+  listWorkLogV2Deleted: (profileId: string, portableCaseId: string) =>
+    req<{ logs: Array<{ logId: string; portableCaseId: string; logDate: string; deletionRevision: number }> }>(
+      `/api/team-collab/v2/logs/deleted?profileId=${encodeURIComponent(profileId)}&portableCaseId=${encodeURIComponent(portableCaseId)}`
+    ),
+  listWorkLogV2Versions: (profileId: string, logId: string, query: { pageToken?: string; limit?: number } = {}) => {
+    const params = new URLSearchParams({ profileId });
+    if (query.pageToken) params.set('pageToken', query.pageToken);
+    if (query.limit) params.set('limit', String(query.limit));
+    return req<{ logId: string; currentRevision: number; currentDeleted: boolean; versions: CaseLogVersion[]; nextPageToken: string | null }>(
+      `/api/team-collab/v2/logs/${encodeURIComponent(logId)}/versions?${params.toString()}`
+    );
+  },
+  createWorkLogV2Log: (input: {
+    profileId: string; localCaseId?: string; portableCaseId?: string; logId?: string; operationId?: string;
+    logDate: string; content: string; clientVisible?: boolean; sourceReference?: string; offline?: boolean;
+  }) => req<{ outbox: WorkLogOutboxRecordV2 }>('/api/team-collab/v2/logs', jsonRequest('POST', input)),
+  updateWorkLogV2Log: (logId: string, input: {
+    profileId: string; expectedRevision: number; logDate?: string; content?: string;
+    clientVisible?: boolean; reason?: string; operationId?: string; offline?: boolean;
+  }) => req<{ outbox: WorkLogOutboxRecordV2 }>(
+    `/api/team-collab/v2/logs/${encodeURIComponent(logId)}`, jsonRequest('PATCH', input)
+  ),
+  previewWorkLogV2Restore: (profileId: string, logId: string, input: { expectedRevision: number; sourceRevision: number }) =>
+    req<{ preview: LogRestorePreview; previewToken: string; previewExpiresAt: string }>(
+      `/api/team-collab/v2/logs/${encodeURIComponent(logId)}/restore-preview`,
+      jsonRequest('POST', { profileId, ...input })
+    ),
+  previewWorkLogV2Delete: (profileId: string, logId: string, expectedRevision: number) =>
+    req<{ preview: { logId: string; date: string; content: string; revision: number; clientVisible: boolean; caseName: string | null }; previewToken: string; previewExpiresAt: string }>(
+      `/api/team-collab/v2/logs/${encodeURIComponent(logId)}/delete-preview`,
+      jsonRequest('POST', { profileId, expectedRevision })
+    ),
+  deleteWorkLogV2Log: (profileId: string, logId: string, input: {
+    expectedRevision: number; reason: string; operationId?: string; previewToken: string;
+  }) => req<{ outbox: WorkLogOutboxRecordV2; confirmation: { expiresAt?: string } }>(
+    `/api/team-collab/v2/logs/${encodeURIComponent(logId)}/delete`, jsonRequest('POST', { profileId, ...input })
+  ),
+  restoreWorkLogV2Log: (profileId: string, logId: string, input: {
+    expectedRevision: number; sourceRevision: number; sourceDigest: string; reason: string;
+    operationId?: string; previewToken: string;
+  }) => req<{ outbox: WorkLogOutboxRecordV2 }>(
+    `/api/team-collab/v2/logs/${encodeURIComponent(logId)}/restore`, jsonRequest('POST', { profileId, ...input })
+  ),
+  listWorkLogV2Outbox: (profileId: string) =>
+    req<{ outbox: WorkLogOutboxRecordV2[] }>(`/api/team-collab/v2/outbox?profileId=${encodeURIComponent(profileId)}`),
+  reconcileWorkLogV2Operation: (profileId: string, operationId: string, resend = false) =>
+    req<{ outbox: WorkLogOutboxRecordV2 }>(
+      `/api/team-collab/v2/outbox/${encodeURIComponent(operationId)}/reconcile`, jsonRequest('POST', { profileId, resend })
+    ),
+  listWorkLogV2Drafts: (profileId: string, caseId?: string) => {
+    const params = new URLSearchParams({ profileId });
+    if (caseId) params.set('caseId', caseId);
+    return req<{ drafts: WorkLogV2Draft[] }>(`/api/team-collab/v2/drafts?${params.toString()}`);
+  },
+  saveWorkLogV2Draft: (profileId: string, draftId: string, input: {
+    caseId?: string | null; portableCaseId?: string | null; logId?: string | null; baseRevision?: number;
+    date: string; content: string; clientVisible?: boolean; operationId?: string; expectedVersion?: number;
+  }) => req<{ draft: WorkLogV2Draft }>(
+    `/api/team-collab/v2/drafts/${encodeURIComponent(draftId)}`, jsonRequest('PUT', { profileId, ...input })
+  ),
+  previewWorkLogV2DraftClear: (profileId: string, draftId: string) =>
+    req<{ preview: { draftId: string; version: number; date: string; content: string; updatedAt: string }; previewToken: string; previewExpiresAt: string }>(
+      `/api/team-collab/v2/drafts/${encodeURIComponent(draftId)}/clear-preview`, jsonRequest('POST', { profileId })
+    ),
+  discardWorkLogV2Draft: (profileId: string, draftId: string, input: {
+    expectedVersion: number; previewToken: string; operationId?: string;
+  }) => req<{ ok: boolean }>(
+    `/api/team-collab/v2/drafts/${encodeURIComponent(draftId)}`,
+    { method: 'DELETE', headers: jsonHeaders, body: JSON.stringify({ profileId, ...input }) }
+  ),
+  listWorkLogV2Devices: (profileId: string) =>
+    req<{ devices: Array<{ deviceId: string; deviceLabel?: string | null; sessionRevision: number; issuedAt?: string; expiresAt?: string; revokedAt?: string | null; current?: boolean }> }>(
+      `/api/team-collab/v2/profiles/${encodeURIComponent(profileId)}/devices`
+    ),
+  previewWorkLogV2DeviceRevoke: (profileId: string, deviceId: string) =>
+    req<{ preview: { deviceId: string; deviceLabel?: string | null; sessionRevision: number; isCurrent?: boolean; expiresAt?: string | null }; previewToken: string; previewExpiresAt: string }>(
+      `/api/team-collab/v2/profiles/${encodeURIComponent(profileId)}/devices/${encodeURIComponent(deviceId)}/revoke-preview`,
+      jsonRequest('POST', {})
+    ),
+  revokeWorkLogV2Device: (profileId: string, deviceId: string, input: {
+    expectedRevision: number; reason: string; previewToken: string; operationId?: string;
+  }) => req<{ revoked: boolean; result: Record<string, unknown> }>(
+    `/api/team-collab/v2/profiles/${encodeURIComponent(profileId)}/devices/${encodeURIComponent(deviceId)}/revoke`,
+    jsonRequest('POST', input)
+  ),
+  previewWorkLogV2Export: (input: {
+    profileId: string; purpose: 'client_report' | 'log_backup'; destinationId: string;
+    caseId?: string; localCaseId?: string; portableCaseId?: string;
+  }) => req<{ plan: LogExportPreview }>('/api/team-collab/v2/log-export-preview', jsonRequest('POST', input)),
+  executeWorkLogV2Export: (caseId: string, input: {
+    profileId: string; operationId: string; planId: string;
+    confirmedManifestDigest: string;
+    confirmedEntries: Array<{ logId: string; included: boolean; clientContent?: string }>;
+  }) => req<CaseWorkLogExportResult>(`/api/cases/${encodeURIComponent(caseId)}/logs/export-v2`, jsonRequest('POST', input)),
+  retryWorkLogV2ExportTimeline: (caseId: string, input: { profileId: string; operationId: string; planId: string }) =>
+    req<CaseWorkLogExportResult>(`/api/cases/${encodeURIComponent(caseId)}/logs/export-v2/timeline`, jsonRequest('POST', input)),
+
 };

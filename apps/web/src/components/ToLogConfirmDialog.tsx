@@ -7,6 +7,7 @@ import {
   clearToLogPending,
   formatDeadlineAsLogContent,
   interpretToLogLookup,
+  isPendingLockingError,
   isUnknownToLogError,
   readToLogPending,
   saveToLogPending,
@@ -49,6 +50,7 @@ export const ToLogConfirmDialog: React.FC<ToLogConfirmDialogProps> = ({
   onNotify,
   onViewLog
 }) => {
+  const ownerKey = author?.id || 'local:default';
   const [intent, setIntent] = useState<'default' | 'new'>(initialIntent || (converted ? 'new' : 'default'));
   const [date, setDate] = useState(() => toScheduleIsoDate(new Date()));
   const [content, setContent] = useState(() => formatDeadlineAsLogContent(deadline));
@@ -57,7 +59,7 @@ export const ToLogConfirmDialog: React.FC<ToLogConfirmDialogProps> = ({
   const [error, setError] = useState('');
   const [result, setResult] = useState<ConvertDeadlineToLogResult | null>(null);
   const [lookup, setLookup] = useState<ToLogLookupView | null>(null);
-  const [pending, setPending] = useState<ToLogPendingRecord | null>(() => readToLogPending(caseId, deadline.id));
+  const [pending, setPending] = useState<ToLogPendingRecord | null>(() => readToLogPending(ownerKey, caseId, deadline.id));
   const requestIdentity = useRef<{ key: string; operationId: string } | null>(null);
 
   const draftKey = useMemo(
@@ -80,17 +82,54 @@ export const ToLogConfirmDialog: React.FC<ToLogConfirmDialogProps> = ({
     };
   }
 
+  const applyPending = (record: ToLogPendingRecord) => {
+    setIntent(record.request.intent);
+    setDate(record.request.date);
+    setContent(record.request.content);
+    setCompleteDeadline(record.request.completeDeadline);
+  };
+
   useEffect(() => {
-    const restored = readToLogPending(caseId, deadline.id);
-    if (restored) {
-      setPending(restored);
-      // 重开未决弹窗时回填原草稿内容与选项，直接点「核对结果」即可。
-      setIntent(restored.request.intent);
-      setDate(restored.request.date);
-      setContent(restored.request.content);
-      setCompleteDeadline(restored.request.completeDeadline);
+    let active = true;
+    const restoredLocal = readToLogPending(ownerKey, caseId, deadline.id);
+    if (restoredLocal) {
+      setPending(restoredLocal);
+      applyPending(restoredLocal);
     }
-  }, [caseId, deadline.id]);
+    void api.listPendingIntents({ ownerKey, caseId, sourceKind: 'deadline', sourceId: deadline.id }).then(({ intents }) => {
+      if (!active) return;
+      const record = intents.find((item) =>
+        item.caseId === caseId && item.sourceKind === 'deadline' && item.sourceId === deadline.id);
+      if (!record) {
+        clearToLogPending(ownerKey, caseId, deadline.id);
+        setPending(null);
+        return;
+      }
+      let request: ToLogPendingRecord['request'] | null = null;
+      try { request = JSON.parse(record.requestJson) as ToLogPendingRecord['request']; } catch { request = null; }
+      if (!request || typeof request.date !== 'string' || typeof request.content !== 'string') return;
+      const restored: ToLogPendingRecord = {
+        operationId: record.operationId,
+        ownerKey,
+        request: {
+          date: request.date,
+          content: request.content,
+          completeDeadline: Boolean(request.completeDeadline),
+          authorId: request.authorId ?? null,
+          expectedUpdatedAt: String(request.expectedUpdatedAt || ''),
+          intent: request.intent === 'new' ? 'new' : 'default'
+        },
+        state: record.state,
+        createdAt: record.createdAt
+      };
+      setPending(restored);
+      applyPending(restored);
+      saveToLogPending(ownerKey, caseId, deadline.id, restored);
+    }).catch(() => {
+      // 本机私有层不可用时保留网页缓存或内存输入；提交前会再次强制持久化校验。
+    });
+    return () => { active = false; };
+  }, [ownerKey, caseId, deadline.id]);
 
   const submit = async () => {
     if (busy) return;
@@ -121,6 +160,7 @@ export const ToLogConfirmDialog: React.FC<ToLogConfirmDialogProps> = ({
     const request = { ...baseRequest, operationId };
     const record: ToLogPendingRecord = {
       operationId,
+      ownerKey,
       request: {
         date: request.date || date,
         content: trimmed,
@@ -132,11 +172,32 @@ export const ToLogConfirmDialog: React.FC<ToLogConfirmDialogProps> = ({
       state: 'processing',
       createdAt: new Date().toISOString()
     };
-    saveToLogPending(caseId, deadline.id, record);
+    try {
+      // 同一意图先持久化到本机私有层并读回成功，才允许提交；网页缓存仅作加速。
+      await api.savePendingIntent({
+        operationId,
+        ownerKey,
+        scope: 'private',
+        workspaceId: 'local',
+        epoch: 0,
+        caseId,
+        sourceKind: 'deadline',
+        sourceId: deadline.id,
+        intent,
+        request: record.request,
+        state: 'processing'
+      });
+    } catch (saveErr) {
+      setError(`未决状态无法保存到本机私有层：${saveErr instanceof Error ? saveErr.message : String(saveErr)}；当前输入已保留，可复制后重试，未发出转日志请求。`);
+      setBusy(false);
+      return;
+    }
+    saveToLogPending(ownerKey, caseId, deadline.id, record);
     setPending(record);
     try {
       const res = await api.convertDeadlineToLog(caseId, deadline.id, { ...request, operationId });
-      clearToLogPending(caseId, deadline.id);
+      await api.clearPendingIntent(operationId, ownerKey).catch(() => undefined);
+      clearToLogPending(ownerKey, caseId, deadline.id);
       setPending(null);
       setResult(res);
       onNotify(
@@ -148,13 +209,29 @@ export const ToLogConfirmDialog: React.FC<ToLogConfirmDialogProps> = ({
       );
       onCompleted(res);
     } catch (err) {
-      if (isUnknownToLogError(err)) {
+      if (isUnknownToLogError(err) || isPendingLockingError(err)) {
         const unknownState: ToLogPendingRecord = { ...record, state: 'unknown' };
-        saveToLogPending(caseId, deadline.id, unknownState);
+        await api.savePendingIntent({
+          operationId,
+          ownerKey,
+          scope: 'private',
+          workspaceId: 'local',
+          epoch: 0,
+          caseId,
+          sourceKind: 'deadline',
+          sourceId: deadline.id,
+          intent,
+          request: record.request,
+          state: 'unknown'
+        }).catch(() => undefined);
+        saveToLogPending(ownerKey, caseId, deadline.id, unknownState);
         setPending(unknownState);
-        setError('发送结果待核实：可能已经保存。请点「核对结果」，不要重复提交。');
+        setError(isUnknownToLogError(err)
+          ? '发送结果待核实：可能已经保存。请点「核对结果」，不要重复提交。'
+          : `权限不足或已撤权（${err instanceof Error ? err.message : String(err)}），结果待核实；已保留原操作号，不会自动重发。`);
       } else {
-        clearToLogPending(caseId, deadline.id);
+        await api.clearPendingIntent(operationId, ownerKey).catch(() => undefined);
+        clearToLogPending(ownerKey, caseId, deadline.id);
         setPending(null);
         setError(err instanceof Error ? err.message : String(err));
       }
@@ -165,6 +242,10 @@ export const ToLogConfirmDialog: React.FC<ToLogConfirmDialogProps> = ({
 
   const recheck = async () => {
     if (!pending) return;
+    if (pending.ownerKey && pending.ownerKey !== ownerKey) {
+      setError('该未决请求归属其他主体，已隔离；当前身份不能核对或解除。');
+      return;
+    }
     setBusy(true);
     setError('');
     try {
@@ -173,18 +254,29 @@ export const ToLogConfirmDialog: React.FC<ToLogConfirmDialogProps> = ({
       setLookup(view);
       if (view.logSaved) {
         // 日志已有权威回执即解除本机未决锁（办结冲突/人工核对由 lookup 警示呈现），并刷新列表。
-        clearToLogPending(caseId, deadline.id);
+        await api.clearPendingIntent(pending.operationId, ownerKey).catch(() => undefined);
+        clearToLogPending(ownerKey, caseId, deadline.id);
         setPending(null);
         onRefreshed?.();
       } else if (view.canRetry) {
-        // 只有权威端明确 not_found 才解除 pending；原操作号保留，用户可重新提交同一请求。
-        clearToLogPending(caseId, deadline.id);
+        // 只有同主体权威端明确 not_found 才解除 pending；撤权/无权限/网络异常保持锁定。
+        await api.clearPendingIntent(pending.operationId, ownerKey).catch(() => undefined);
+        clearToLogPending(ownerKey, caseId, deadline.id);
         setPending(null);
       }
     } catch (err) {
-      setError(`核对失败：${err instanceof Error ? err.message : String(err)}`);
+      setError(`核对失败：${err instanceof Error ? err.message : String(err)}；未解除未决状态，不会自动重发。`);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const copyCurrentInput = async () => {
+    try {
+      await navigator.clipboard.writeText(content);
+      onNotify('已复制当前日志内容');
+    } catch {
+      // 剪贴板不可用时保留输入框原文供手工复制
     }
   };
 
@@ -304,6 +396,7 @@ export const ToLogConfirmDialog: React.FC<ToLogConfirmDialogProps> = ({
               核对结果
             </button>
           )}
+          <button type="button" onClick={() => void copyCurrentInput()} className="rounded border border-slate-300 bg-white px-3 py-1.5 cursor-pointer">复制当前输入</button>
           <button type="button" onClick={onClose} disabled={busy} className="rounded border border-slate-300 bg-white px-3 py-1.5 cursor-pointer disabled:opacity-50">取消</button>
           <button
             type="button"

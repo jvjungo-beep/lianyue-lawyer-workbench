@@ -193,6 +193,31 @@ test('扫描登记拒绝独立合同审查，并把非诉合同审查改成常�
   assert.equal(getCaseRow(body.results[1].caseId)?.profile.businessCategory, 'retainer');
 });
 
+
+test('扫描登记继承未收案与已结案母文件夹标记，子文件夹不会登记为在办', async () => {
+  const unacceptedCase = path.join(root, '【未收案】', '分组', '未收案子文件夹虚构案件');
+  fs.mkdirSync(unacceptedCase, { recursive: true });
+  const unacceptedResponse = await app.inject({
+    method: 'POST', headers: { host: '127.0.0.1:3090', 'x-litigation-workbench': '1' }, url: '/api/scan/register',
+    payload: { items: [{ absPath: unacceptedCase, caseName: '未收案母文件夹登记测试案', category: 'civil' }] }
+  });
+  assert.equal(unacceptedResponse.statusCode, 200);
+  const unacceptedCaseId = unacceptedResponse.json().results[0].caseId as string;
+  assert.equal(getCaseRow(unacceptedCaseId)?.profile.workStatus, 'preparing');
+  assert.equal(getCaseRow(unacceptedCaseId)?.profile.stage, '诉讼/仲裁');
+
+  const closedCase = path.join(root, '【已结案】', '分组', '已结案子文件夹虚构案件');
+  fs.mkdirSync(closedCase, { recursive: true });
+  const closedResponse = await app.inject({
+    method: 'POST', headers: { host: '127.0.0.1:3090', 'x-litigation-workbench': '1' }, url: '/api/scan/register',
+    payload: { items: [{ absPath: closedCase, caseName: '已结案母文件夹登记测试案', category: 'civil' }] }
+  });
+  assert.equal(closedResponse.statusCode, 200);
+  const closedCaseId = closedResponse.json().results[0].caseId as string;
+  assert.equal(getCaseRow(closedCaseId)?.profile.workStatus, 'pending_archive');
+  assert.equal(getCaseRow(closedCaseId)?.profile.stage, '已结案');
+});
+
 test('扫描登记由服务端按完整路径补判已结案，不依赖浏览器提交 closed', async () => {
   const closedCase = path.join(root, '服务端已结案目录', '子目录中的虚构案件');
   fs.mkdirSync(closedCase, { recursive: true });

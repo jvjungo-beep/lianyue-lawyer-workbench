@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type {
@@ -207,4 +208,35 @@ test('验包 ID 只绑定明确案件范围，不保存正文路径或凭据', (
   assert.equal(stored.includes('正文'), false);
   assert.equal(stored.includes('/private/'), false);
   assert.equal(stored.includes('password'), false);
+});
+
+test('N04 手写日志草稿保存内部标志与提交号，切换/重开恢复', () => {
+  const panel = fs.readFileSync(new URL('./components/CaseLogPanel.tsx', import.meta.url), 'utf8');
+  assert.match(panel, /clientVisible: false/);
+  assert.match(panel, /restored\.clientVisible === false/);
+  assert.match(panel, /operationId: operation\.operationId/);
+  assert.match(panel, /operationId\?: string/);
+  assert.match(panel, /saveLogDraft\(draftId,[\s\S]{0,500}operationId/);
+  assert.match(panel, /改用途|不可对客（内部记录，导出客户版时排除）/);
+  const recovery = fs.readFileSync(new URL('./caseLogRecovery.ts', import.meta.url), 'utf8');
+  assert.match(recovery, /\(submitted\.clientVisible === false\) === \(latest\.clientVisible === false\)/);
+});
+
+
+test('M0.1 旧日志入口与默认功能开关：旧模式来源/版本保留，新功能开关全部默认关闭', async () => {
+  const shared = await import('@litigation/shared');
+  const flags = shared.defaultWorkLogFeatureFlags();
+  assert.deepEqual(flags, { personalSync: false, teamLogs: false, caseChannels: false, importEnabled: false });
+  const localLog = entry('local-m0', { revision: 1 });
+  const view = buildCaseLogView(caseId, [localLog], undefined, 'private');
+  assert.equal(view.totalCount, 1);
+  assert.equal(view.customerExport[0]?.id, 'local-m0');
+  assert.equal(view.customerExport[0]?.authorId, 'lawyer-a');
+  assert.equal(view.customerExport[0]?.revision, 1);
+  const panelSource = fs.readFileSync(new URL('./components/CaseLogPanel.tsx', import.meta.url), 'utf8');
+  assert.match(panelSource, /保存办案日志/);
+  assert.match(panelSource, /确认删除所见版本/);
+  const audit = fs.readFileSync(new URL('./components/LogAudiencePicker.tsx', import.meta.url), 'utf8');
+  assert.match(audit, /团队互读（稳定团队，首版暂未开放）/);
+  assert.match(audit, /默认不对客/);
 });

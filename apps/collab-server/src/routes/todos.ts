@@ -26,7 +26,7 @@ const createSchema = z.object({
 const eventSchema = z.object({
   ...writeRequestFields,
   eventId: z.string().uuid(),
-  type: z.enum(['completed', 'reopened', 'comment', 'cancelled', 'reassigned']),
+  type: z.enum(['accepted', 'completed', 'reopened', 'comment', 'cancelled', 'reassigned']),
   baseStatusEventId: z.string().uuid().nullable().optional(),
   expectedStatusVersion: z.number().int().nonnegative().optional(),
   comment: preservedText(4_000).nullable().optional(),

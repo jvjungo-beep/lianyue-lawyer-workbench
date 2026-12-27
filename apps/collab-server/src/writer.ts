@@ -7,9 +7,15 @@ import type { DbPool } from './db.js';
 import { AppError } from './errors.js';
 import { requestFingerprint } from './fingerprint.js';
 import { assertOperationRead } from './permissions.js';
+import { authorizeLog } from './logPolicy.js';
+import { assertDurability, assertContinuousDurability, durabilityEvidence } from './durabilityFence.js';
+
+export { assertDurability } from './durabilityFence.js';
 
 export interface OperationReceipt {
   workspaceId: string;
+  memberUuid?: string;
+  requestFingerprint?: string;
   operationId: string;
   status: 'committed';
   state: 'committed';
@@ -108,28 +114,23 @@ export interface WriteOutcome<T> {
   value?: T;
 }
 
-export async function assertDurability(client: PoolClient | DbPool, config: CollabConfig): Promise<void> {
-  if (config.productionProtectionError) {
-    throw new AppError(503, 'DURABILITY_NOT_READY', config.productionProtectionError);
-  }
-  if (config.durabilityMode === 'isolated') {
-    if (config.env === 'production') throw new AppError(503, 'DURABILITY_NOT_READY', 'Isolated durability is forbidden in production.');
-    return;
-  }
-  if (config.durabilityMode !== 'postgres-sync' || !config.durabilityStandbyName) {
-    throw new AppError(503, 'DURABILITY_NOT_READY', 'No protected durability mode is configured.');
-  }
-  const settings = await client.query<{ synchronous_commit: string }>('SHOW synchronous_commit');
-  if (!['on', 'remote_apply'].includes(settings.rows[0]?.synchronous_commit ?? '')) {
-    throw new AppError(503, 'DURABILITY_NOT_READY', 'synchronous_commit must be on or remote_apply.');
-  }
-  const replica = await client.query(`
-    SELECT 1 FROM pg_stat_replica
-    WHERE application_name = $1 AND state = 'streaming' AND sync_state = 'sync'
-    LIMIT 1
-  `, [config.durabilityStandbyName]);
-  if (replica.rowCount !== 1) {
-    throw new AppError(503, 'DURABILITY_NOT_READY', 'The configured synchronous replica is not currently persistent and streaming.');
+async function assertOperationReadV2(
+  client: PoolClient,
+  auth: AuthContext,
+  targetType: string,
+  targetId: string | null,
+  receipt: { objectVersions: Array<{ objectType: string; objectId: string }> } | null
+): Promise<void> {
+  const objects = (receipt?.objectVersions ?? [])
+    .filter((entry) => entry.objectType === 'work_log')
+    .map((entry) => entry.objectId);
+  if (targetType === 'work_log' && targetId && !objects.includes(targetId)) objects.push(targetId);
+  for (const logId of objects) {
+    const read = await authorizeLog({ client, auth, action: 'read', resource: { logId } });
+    if (read.allow) continue;
+    const deleted = await authorizeLog({ client, auth, action: 'view_deleted', resource: { logId } });
+    if (deleted.allow) continue;
+    throw new AppError(403, 'OPERATION_NOT_VISIBLE', 'The operation is outside the current authorized scope.');
   }
 }
 
@@ -195,6 +196,13 @@ async function inspectOperationEvidence(
         'SELECT confirmation_id FROM action_confirmations WHERE workspace_id = $1 AND confirmation_id = $2',
         [workspaceId, event.object_id]
       );
+      if (result.rowCount === 0) {
+        // P2-4：V2 一次性确认写入 log_change_confirmations，同一事件类型回查需覆盖两张表。
+        result = await client.query<{ confirmation_id: string }>(
+          'SELECT confirmation_id FROM log_change_confirmations WHERE workspace_id = $1 AND confirmation_id = $2',
+          [workspaceId, event.object_id]
+        );
+      }
     } else {
       projectionsConsistent = false;
       continue;
@@ -234,8 +242,8 @@ async function registerAttempt(
   try {
     await client.query('BEGIN');
     await recheckAuthentication(client, request.auth);
-    const workspace = await client.query<{ epoch: string; authz_version: string }>(`
-      SELECT w.epoch, w.authz_version FROM workspaces w
+    const workspace = await client.query<{ epoch: string; authz_version: string; head_seq: string; durable_seq: string }>(`
+      SELECT w.epoch, w.authz_version, h.head_seq, h.durable_seq FROM workspaces w
       JOIN workspace_heads h ON h.workspace_id = w.workspace_id
       WHERE w.workspace_id = $1 FOR UPDATE OF h
     `, [request.auth.workspaceId]);
@@ -250,6 +258,7 @@ async function registerAttempt(
     `, [request.auth.workspaceId, request.operationId]);
     let existing = (await find()).rows[0];
     if (!existing) {
+      assertContinuousDurability(config, Number(workspace.rows[0].head_seq), Number(workspace.rows[0].durable_seq));
       if (Number(workspace.rows[0].epoch) !== request.epoch) {
         throw new AppError(409, 'EPOCH_MISMATCH', 'The workspace epoch has changed.');
       }
@@ -376,9 +385,13 @@ export async function writeOperation<T>(
         throw new AppError(409, 'IDEMPOTENCY_MISMATCH', 'The operation key was already used for a different request.');
       }
       if (previous.status === 'committed' && previous.receipt) {
-        await assertOperationRead(
-          client, request.auth, request.targetType, request.targetId ?? null, previous.receipt
-        );
+        if (request.auth.policyMode === 'strict_v2') {
+          await assertOperationReadV2(client, request.auth, request.targetType, request.targetId ?? null, previous.receipt);
+        } else {
+          await assertOperationRead(
+            client, request.auth, request.targetType, request.targetId ?? null, previous.receipt
+          );
+        }
         await client.query('COMMIT');
         return { replayed: true, receipt: previous.receipt };
       }
@@ -407,6 +420,7 @@ export async function writeOperation<T>(
         currentAuthzVersion: Number(head.authz_version)
       });
     }
+    assertContinuousDurability(config, safeSequence(head.head_seq), safeSequence(head.durable_seq));
     if (request.lock) await request.lock(client);
     const eventCount = typeof request.eventCount === 'function'
       ? await request.eventCount(client)
@@ -432,8 +446,11 @@ export async function writeOperation<T>(
     if (context.objectVersions.length !== eventCount) {
       throw new Error(`Route declared ${eventCount} events but emitted ${context.objectVersions.length}.`);
     }
+    const evidence = durabilityEvidence(config);
     const receipt: OperationReceipt = {
       workspaceId: request.auth.workspaceId,
+      memberUuid: request.auth.memberUuid,
+      requestFingerprint: fingerprint,
       operationId: request.operationId,
       status: 'committed',
       state: 'committed',
@@ -446,8 +463,8 @@ export async function writeOperation<T>(
       lastSeq: newHead,
       durableWatermark: newHead,
       committedAt: new Date().toISOString(),
-      protectionLevel: config.durabilityMode === 'postgres-sync' ? 'protected' : 'isolated',
-      nonProduction: config.env !== 'production',
+      protectionLevel: evidence.protectionLevel,
+      nonProduction: evidence.nonProduction,
       ...(context.confirmationIds.length ? { confirmationIds: [...context.confirmationIds] } : {})
     };
     const committed = await client.query(`

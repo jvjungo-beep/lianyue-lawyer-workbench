@@ -87,13 +87,16 @@ export function writeCommandDraft(input: {
   }
 }
 
-/** 只有在草稿仍等于捕获版本时才清除；后续输入不受旧结果影响。 */
-export function clearCommandDraftIfRevision(key: string, expectedRevision: number): boolean {
+/**
+ * 只有在草稿仍等于捕获版本与原文时才清除；同案另一窗口的不同原文即使版本号相同也不得被旧结果删除。
+ */
+export function clearCommandDraftIfRevision(key: string, expectedRevision: number, expectedText?: string): boolean {
   const storage = safeStorage();
   if (!storage) return false;
   try {
     const current = readCommandDraft(key);
     if (!current || current.revision !== expectedRevision) return false;
+    if (expectedText !== undefined && current.text !== expectedText) return false;
     storage.removeItem(key);
     return true;
   } catch {
@@ -134,13 +137,19 @@ export function readStoredCommandCards<T>(key: string): T[] {
   }
 }
 
-export function writeStoredCommandCards<T>(key: string, cards: T[]): void {
+export function writeStoredCommandCards<T>(key: string, cards: T[]): boolean {
   const storage = safeStorage();
-  if (!storage) return;
+  if (!storage) return false;
   try {
-    if (cards.length === 0) storage.removeItem(key);
-    else storage.setItem(key, JSON.stringify(cards));
+    if (cards.length === 0) {
+      storage.removeItem(key);
+      return true;
+    }
+    storage.setItem(key, JSON.stringify(cards));
+    // 读回校验成功才算卡片已持久化。
+    const readBack = storage.getItem(key);
+    return Boolean(readBack && Array.isArray(JSON.parse(readBack)));
   } catch {
-    // ignore storage errors
+    return false;
   }
 }

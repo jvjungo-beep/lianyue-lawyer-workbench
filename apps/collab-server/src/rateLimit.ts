@@ -7,7 +7,7 @@ interface Bucket { startedAt: number; count: number }
 export function registerRateLimit(app: FastifyInstance, config: CollabConfig): void {
   const buckets = new Map<string, Bucket>();
   app.addHook('onRequest', async (request) => {
-    if (!request.url.startsWith('/v1/')) return;
+    if (!request.url.startsWith('/v1/') && !request.url.startsWith('/v2/')) return;
     const key = request.collabAuth
       ? `${request.collabAuth.workspaceId}:${request.collabAuth.memberUuid}`
       : request.ip;

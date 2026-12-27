@@ -109,14 +109,30 @@ export const TeamCollabSettings: React.FC<TeamCollabSettingsProps> = ({ onNotify
 
         <div className="grid grid-cols-3 gap-2 rounded-lg border border-slate-100 bg-stone-50 p-3 text-[11px] text-slate-600">
           <div>当前运行模式：<span className="font-mono font-medium text-slate-800">{status?.mode || config?.mode || 'local'}</span></div>
+          <div>保护级别：<span className="font-mono font-medium text-slate-800">{status?.protectionLevel === 'team_central' ? '中央团队（需核权）' : status?.protectionLevel === 'local_private' ? '仅本机私有' : '未知'}</span></div>
+          <div>状态：<span className="font-mono font-medium text-slate-800">{status?.accessState === 'verified' ? '已验证' : status?.accessState === 'configured_unverified' ? '已配置未验证' : status?.accessState === 'degraded' ? '降级/待核实' : '仅本机'}</span></div>
+          <div>已配置：<span className="font-mono font-medium text-slate-800">{status?.configured ? '是' : '否'}</span> · 验证：{status?.accessState === 'verified' ? '已验证' : '未验证/待核'}</div>
+          <div>目录已写：<span className="font-mono font-medium text-slate-800">{status?.directoryWritten ? '是（不代表中央已收）' : '否/未知'}</span></div>
+          <div>试点受理：<span className="font-mono font-medium text-slate-800">{status?.pilotAccepted ? '已受理' : '未记录'}</span></div>
+          <div>中央持久确认：<span className="font-mono font-medium text-slate-800">{status?.centralDurableConfirmed ? '已确认' : '未确认/未知'}</span></div>
+          <div>设备版本确认：<span className="font-mono font-medium text-slate-800">{status?.deviceVersionConfirmed ? '已确认' : `未知（${status?.deviceVersionState || 'unknown'}）`}</span></div>
+          <div>接手状态：<span className="font-mono font-medium text-slate-800">{status?.takeoverState === 'accepted' ? '已接手' : status?.takeoverState === 'pending' ? '待接手' : status?.takeoverState === 'unassigned' ? '待分配' : '不适用/未知'}</span></div>
           <div>待核实操作：<span className="font-mono font-medium text-slate-800">{status?.pendingCount ?? 0}</span></div>
           <div>冲突条目：<span className="font-mono font-medium text-slate-800">{status?.conflictCount ?? 0}</span></div>
+          <div>授权有效期至：<span className="font-mono font-medium text-slate-800">{status?.effectiveAuthorizationUntil ? new Date(status.effectiveAuthorizationUntil).toLocaleString('zh-CN') : '未知'}</span></div>
+          <div>凭证到期：<span className="font-mono font-medium text-slate-800">{status?.credentialExpiresAt ? new Date(status.credentialExpiresAt).toLocaleString('zh-CN') : '未记录'}</span></div>
+          <div>部署时限：<span className="font-mono font-medium text-slate-800">{status?.deploymentLimitUntil ? new Date(status.deploymentLimitUntil).toLocaleString('zh-CN') : '未设置'}</span></div>
+          <div>接手建议上限：<span className="font-mono font-medium text-slate-800">{status?.recommendedTakeoverMaxHours ?? 8} 小时</span></div>
+          <div>同步截至：<span className="font-mono font-medium text-slate-800">{status?.watermarkThrough !== undefined ? `watermark ${status.watermarkThrough}` : '未同步/未知'}</span></div>
+          <div>案件映射：<span className="font-mono font-medium text-slate-800">{status?.caseMappings?.length ?? 0} 条</span></div>
+          <div>逐条回执：<span className="font-mono font-medium text-slate-800">{status?.receipts?.length ?? 0} 条</span></div>
           {config?.memberUuid && (
             <div className="col-span-3">
               成员 UUID：<span className="font-mono text-slate-800">{config.memberUuid}</span>
               {status?.lastSyncedAt && <span className="ml-3">最近同步：{status.lastSyncedAt}</span>}
             </div>
           )}
+          {status?.message && <div className="col-span-3 text-amber-800">{status.message}</div>}
         </div>
 
         <form onSubmit={(e) => void handleSave(e)} className="space-y-3">

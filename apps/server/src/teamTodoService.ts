@@ -17,12 +17,14 @@ import type {
   TeamTodoEventType,
   TeamTodoItem,
   TeamTodoIssue,
+  TeamTodoMemberFolderCandidate,
   TeamTodoOverview
 } from '@litigation/shared';
 import {
   appendTeamTodoEventRecord,
   createTeamTodoItemRecord,
   readTeamTodoConfig,
+  normalizeExcludedMemberFolderNames,
   readTeamTodoStore,
   teamTodoConfigPath,
   teamTodoError,
@@ -32,7 +34,7 @@ import {
   type TeamTodoStoreSnapshot
 } from './teamTodoStore.js';
 
-const EVENT_TYPES = new Set<TeamTodoEventType>(['completed', 'reopened', 'comment', 'cancelled', 'reassigned']);
+const EVENT_TYPES = new Set<TeamTodoEventType>(['accepted', 'completed', 'reopened', 'comment', 'cancelled', 'reassigned']);
 const ROOT_STATUS = '__team_todo_initial_status__';
 const locks = new Map<string, Promise<void>>();
 
@@ -59,9 +61,83 @@ function storeLockKey(todoRoot: string): string {
 function cloneConfig(config: TeamTodoConfig): TeamTodoConfig {
   return {
     ...config,
+    memberFolders: config.memberFolders ? [...config.memberFolders] : undefined,
+    excludedMemberFolders: [...(config.excludedMemberFolders || [])],
+    ...(config.memberFolderCandidates
+      ? { memberFolderCandidates: config.memberFolderCandidates.map((candidate) => ({ ...candidate })) }
+      : {}),
     wechatBindings: { ...config.wechatBindings },
     members: config.members.map((member) => ({ ...member }))
   };
+}
+
+/** 被排除的历史成员只留在本机私有快照中用于恢复身份，不对外作为成员展示。 */
+function visibleMembers(members: TeamPerson[]): TeamPerson[] {
+  return members
+    .filter((member) => !member.excluded)
+    .map((member) => {
+      const { excluded: _excluded, ...rest } = member;
+      return { ...rest };
+    });
+}
+
+function isDirectChildOf(root: string, folder: string): boolean {
+  const resolvedRoot = normalizedPersonPath(root);
+  const resolvedFolder = normalizedPersonPath(folder);
+  return resolvedFolder !== resolvedRoot && normalizedPersonPath(path.dirname(resolvedFolder)) === resolvedRoot;
+}
+
+function memberFolderCandidatesForConfig(config: TeamTodoConfig, members: TeamPerson[]): TeamTodoMemberFolderCandidate[] {
+  if (!config.workLogRoot) return [];
+  const root = path.resolve(config.workLogRoot);
+  const excludedNames = new Set((config.excludedMemberFolders || []).map((name) => name.normalize('NFC')));
+  const names = new Set<string>();
+  const diskAvailable = new Set<string>();
+  try {
+    const stat = fs.lstatSync(root);
+    if (!stat.isSymbolicLink() && stat.isDirectory()) {
+      for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+        if (isIgnoredSyncNoiseFile(entry.name) || ignoredWorkLogDirectory(entry.name) || entry.isSymbolicLink()) continue;
+        if (!entry.isDirectory()) continue;
+        const name = entry.name.normalize('NFC');
+        names.add(name);
+        diskAvailable.add(name);
+      }
+    }
+  } catch {
+    // 根目录暂不可用时仍保留已排除名称与历史成员目录，避免排除项从界面消失而无法恢复。
+  }
+  for (const name of excludedNames) names.add(name);
+  const byName = new Map<string, TeamPerson>();
+  for (const member of members) {
+    if (!member.workLogFolder || !isDirectChildOf(root, member.workLogFolder)) continue;
+    const name = path.basename(normalizedPersonPath(member.workLogFolder)).normalize('NFC');
+    names.add(name);
+    const previous = byName.get(name);
+    if (!previous || (!member.excluded && member.available)) byName.set(name, member);
+  }
+  return [...names]
+    .sort((a, b) => a.localeCompare(b, 'zh-Hans-CN'))
+    .map((name) => {
+      const member = byName.get(name);
+      // 显式 memberFolders 纳入的同一目录优先于根目录排除名单。
+      const excluded = excludedNames.has(name) && !(member && member.available);
+      return {
+        name,
+        excluded,
+        available: diskAvailable.has(name),
+        ...(member ? { personKey: member.personKey, memberName: member.name } : {})
+      };
+    });
+}
+
+/** 返回给前端的配置：只含可见成员，并附带不落盘的候选成员文件夹。 */
+function publicTeamTodoConfig(config: TeamTodoConfig): TeamTodoConfig {
+  const cloned = cloneConfig(config);
+  const candidates = memberFolderCandidatesForConfig(cloned, cloned.members);
+  cloned.members = visibleMembers(cloned.members);
+  cloned.memberFolderCandidates = candidates;
+  return cloned;
 }
 
 function requiredText(value: unknown, label: string, maxLength: number): string {
@@ -152,12 +228,15 @@ async function discoverMembersForConfig(config: TeamTodoConfig): Promise<Discove
 
   const previous = new Map(config.members.map((member) => [member.personKey, member]));
   const roster = await rosterNameMatches();
+  const excludedNames = new Set((config.excludedMemberFolders || []).map((name) => name.normalize('NFC')));
   const discovered: TeamPerson[] = [];
   let issue: TeamTodoIssue | undefined;
   const folders = new Set<string>();
   for (const entry of entries) {
     if (isNutstoreConflictFileName(entry.name)) issue = { code: 'worklog_root_unavailable', message: '成员目录存在冲突副本，请先核对' };
     if (isIgnoredSyncNoiseFile(entry.name) || ignoredWorkLogDirectory(entry.name) || entry.isSymbolicLink()) continue;
+    // 排除名单只作用于 workLogRoot 直接子目录；显式 memberFolders 在下方独立追加，不受影响。
+    if (entry.isDirectory() && excludedNames.has(entry.name.normalize('NFC'))) continue;
     if (entry.isDirectory()) folders.add(normalizedPersonPath(path.join(root, entry.name)));
   }
   for (const extra of config.memberFolders || []) folders.add(normalizedPersonPath(extra));
@@ -196,9 +275,23 @@ async function discoverMembersForConfig(config: TeamTodoConfig): Promise<Discove
     });
   }
   const currentKeys = new Set(discovered.map((member) => member.personKey));
+  const isExcludedMemberFolder = (folder: string): boolean => {
+    if (!excludedNames.size || !folder) return false;
+    if (!isDirectChildOf(root, folder)) return false;
+    return excludedNames.has(path.basename(normalizedPersonPath(folder)).normalize('NFC'));
+  };
   const members = [
     ...discovered,
-    ...config.members.filter((member) => !currentKeys.has(member.personKey) && !discovered.some(m => m.aliases?.includes(member.personKey))).map((member) => ({ ...member, available: false }))
+    ...config.members
+      .filter((member) => !currentKeys.has(member.personKey) && !discovered.some(m => m.aliases?.includes(member.personKey)))
+      .map((member) => {
+        const { excluded: _previousExcluded, ...rest } = member;
+        return {
+          ...rest,
+          available: false,
+          ...(isExcludedMemberFolder(member.workLogFolder) ? { excluded: true } : {})
+        };
+      })
   ].sort((a, b) => Number(b.available) - Number(a.available) || a.name.localeCompare(b.name, 'zh-Hans-CN') || a.workLogFolder.localeCompare(b.workLogFolder));
   return { members, issue };
 }
@@ -216,14 +309,14 @@ async function discoverMembersInternal(): Promise<DiscoveryResult> {
 }
 
 export async function discoverTeamMembers(): Promise<TeamPerson[]> {
-  return (await discoverMembersInternal()).members;
+  return visibleMembers((await discoverMembersInternal()).members);
 }
 
 export async function getTeamTodoConfig(): Promise<TeamTodoConfig> {
   // 读取配置即完成一次成员发现：设置页「刷新」只调本接口，若不重新发现，
   // 工作日志目录里新建的成员文件夹要等下次保存或打开待办面板才可见。
   const discovery = await discoverMembersInternal();
-  const config = cloneConfig(readTeamTodoConfig());
+  const config = publicTeamTodoConfig(readTeamTodoConfig());
   if (discovery.issue) config.discoveryWarning = discovery.issue.message;
   return config;
 }
@@ -247,8 +340,12 @@ export async function updateTeamTodoConfig(patch: TeamTodoConfigPatch): Promise<
     const next: TeamTodoConfig = {
       ...current,
       todoRoot: patch.todoRoot === undefined ? current.todoRoot : normalizeDirectory(patch.todoRoot, 'todoRoot'),
-      workLogRoot: patch.workLogRoot === undefined ? current.workLogRoot : normalizeDirectory(patch.workLogRoot, 'workLogRoot')
+      workLogRoot: patch.workLogRoot === undefined ? current.workLogRoot : normalizeDirectory(patch.workLogRoot, 'workLogRoot'),
+      excludedMemberFolders: [...(current.excludedMemberFolders || [])]
     };
+    if (patch.excludedMemberFolders !== undefined) {
+      next.excludedMemberFolders = normalizeExcludedMemberFolderNames(patch.excludedMemberFolders);
+    }
     if (patch.memberFolders !== undefined) {
       if (!Array.isArray(patch.memberFolders) || patch.memberFolders.length > 100) throw teamTodoError('请核对独立成员目录');
       next.memberFolders = [...new Set(patch.memberFolders.map(dir => {
@@ -257,7 +354,11 @@ export async function updateTeamTodoConfig(patch: TeamTodoConfigPatch): Promise<
       }))];
     } else if (next.workLogRoot !== current.workLogRoot) next.memberFolders = [];
     const workLogRootChanged = next.workLogRoot !== current.workLogRoot;
-    if (workLogRootChanged) next.currentOperatorPersonKey = null;
+    if (workLogRootChanged) {
+      // 换根目录后旧的排除名单属于旧目录，必须清空；同时沿用清空当前操作人与独立成员映射的语义。
+      next.excludedMemberFolders = [];
+      next.currentOperatorPersonKey = null;
+    }
 
     // 保存目录的同一次调用就完成成员发现，调用方无需再点一次“同步”才能选择记录人。
     const discovery = await discoverMembersForConfig(next);
@@ -279,7 +380,7 @@ export async function updateTeamTodoConfig(patch: TeamTodoConfigPatch): Promise<
     }
     if (patch.wechatBindings !== undefined) next.wechatBindings = normalizeBindingRecord(patch.wechatBindings, next.members);
     writeTeamTodoConfig(next);
-    return cloneConfig(next);
+    return publicTeamTodoConfig(next);
   });
 }
 
@@ -294,7 +395,7 @@ export async function bindWechatUser(fromUserId: string, personKey: string): Pro
     const entries = Object.entries(config.wechatBindings).filter(([key]) => key !== normalizedFromUserId);
     entries.push([normalizedFromUserId, normalizedPersonKey]);
     writeTeamTodoConfig({ ...config, wechatBindings: Object.fromEntries(entries) });
-    return cloneConfig(readTeamTodoConfig());
+    return publicTeamTodoConfig(readTeamTodoConfig());
   });
 }
 
@@ -303,7 +404,7 @@ export async function resolveWechatUser(fromUserId: string): Promise<TeamPerson 
   const binding = readTeamTodoConfig().wechatBindings[normalizedFromUserId];
   if (!binding) return null;
   const discovery = await discoverMembersInternal();
-  const person = discovery.members.find((member) => member.personKey === binding);
+  const person = discovery.members.find((member) => member.personKey === binding && !member.excluded);
   return person ? { ...person } : null;
 }
 
@@ -767,6 +868,14 @@ export async function addTeamTodoEvent(todoId: string, input: AddTeamTodoEventIn
     if (normalized.type !== 'comment' && normalized.baseStatusEventId !== (currentMaterialized.statusEventId ?? null)) {
       throw teamTodoError('负责人或状态已变化，请刷新后再确认操作', 409);
     }
+    if (normalized.type === 'accepted') {
+      if (currentMaterialized.item.assignee !== normalized.operatorPersonKey) {
+        throw teamTodoError('只有当前受派人可以确认接手', 403);
+      }
+      if (currentMaterialized.item.status !== 'pending') {
+        throw teamTodoError('待办已办结或取消，不能再确认接手', 409);
+      }
+    }
     if (currentMaterialized.item.status === 'conflict' && normalized.type !== 'comment') {
       throw teamTodoError('该待办存在并发状态冲突，状态待核对；只允许追加评论说明', 409);
     }
@@ -818,18 +927,37 @@ export async function getTeamTodoOverview(): Promise<TeamTodoOverview> {
   const snapshot = config.todoRoot ? readTeamTodoStore(config.todoRoot) : { records: [], issues: [] };
   const materialized = materializeStore(snapshot);
   const issues = [...snapshot.issues, ...materialized.issues, ...(discovery.issue ? [discovery.issue] : [])];
+  const members = visibleMembers(discovery.members);
+  const excludedMembers = discovery.members.filter((member) => member.excluded);
   materialized.items = materialized.items.map(item => localItem(item, discovery.members));
+  const excludedFolderName = (member: TeamPerson) => path.basename(normalizedPersonPath(member.workLogFolder));
   for (const item of materialized.items) {
     if (item.portableCaseId && !item.caseId) issues.push({ code: 'case_unbound', todoId: item.todoId, message: '待办关联案件尚未映射，请在对应案件的日志面板核对' });
-    if (item.assignee !== WECHAT_UNBOUND_PERSON_KEY && !discovery.members.some(m => m.personKey === item.assignee && m.available))
+    const excludedAssignee = excludedMembers.find((member) => member.personKey === item.assignee);
+    if (excludedAssignee) {
+      issues.push({
+        code: 'excluded_member',
+        todoId: item.todoId,
+        message: `待办负责人「${excludedAssignee.name}」所在文件夹「${excludedFolderName(excludedAssignee)}」已被排除为团队成员目录；历史归属保留，重新纳入后恢复显示`
+      });
+    } else if (item.assignee !== WECHAT_UNBOUND_PERSON_KEY && !discovery.members.some(m => m.personKey === item.assignee && m.available)) {
       issues.push({ code: 'unknown_member', todoId: item.todoId, message: '旧待办负责人无法识别，请核对后改派' });
+    }
+    const excludedRecorder = excludedMembers.find((member) => member.personKey === item.recordedBy);
+    if (excludedRecorder) {
+      issues.push({
+        code: 'excluded_member',
+        todoId: item.todoId,
+        message: `待办派活人「${excludedRecorder.name}」所在文件夹「${excludedFolderName(excludedRecorder)}」已被排除为团队成员目录；历史归属保留，重新纳入后恢复显示`
+      });
+    }
   }
   const currentOperator = config.currentOperatorPersonKey
-    ? discovery.members.find((member) => member.personKey === config.currentOperatorPersonKey && member.available)
+    ? members.find((member) => member.personKey === config.currentOperatorPersonKey && member.available)
     : undefined;
   return {
     configured: Boolean(config.todoRoot && config.workLogRoot),
-    members: discovery.members,
+    members,
     activeItems: sortActiveItems(materialized.items.filter((item) => item.active && item.status === 'pending')),
     historyItems: [...materialized.items.filter((item) => !item.active)]
       .sort((a, b) => compareInstants(b.createdAt, a.createdAt) || a.todoId.localeCompare(b.todoId)),
