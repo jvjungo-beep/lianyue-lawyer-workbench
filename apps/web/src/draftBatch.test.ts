@@ -138,6 +138,24 @@ test('M7-22 并列第二人继承同一案件范围，不因逗号将外案人�
   assert.deepEqual(compareDocs([pair]).find(r => r.title === '被告 · 主体')?.items.map(e => e.value), ['丙']);
 });
 
+test('M7-22 相邻名称可带本案注记和明示栏名，分号或斜线不能证明唯一主体', () => {
+  for (const line of [
+    '原告：【姓名】（本案）、【单位名称】（本案）',
+    '原告：【姓名】、单位名称：【单位名称】',
+    '原告：姓名：【姓名】以及（法人）单位名称：【单位名称】',
+    '原告：【姓名】；【单位名称】',
+    '原告：【姓名】/【单位名称】',
+  ]) {
+    const source = doc('来源', [line, '【案号】']);
+    source.values = ['甲', '乙公司', '本号'];
+    const target = doc('单人', ['原告：【姓名】', '【案号】']);
+    assert.deepEqual(share([source, target], 0)[1].values, ['', '本号'], line);
+    const people = compareDocs([source]).find(r => r.title === '原告 · 主体')!.items;
+    assert.deepEqual(people.map(e => e.value), ['甲', '乙公司'], line);
+    assert(people.every(e => !e.key && e.reuseNote));
+  }
+});
+
 test('原审和另案字段不作为本案补填的来源或目标', () => {
   const a = doc('甲', ['案号：【案号】', '法院：【法院全称】']);
   a.values = ['本案号', '本院'];

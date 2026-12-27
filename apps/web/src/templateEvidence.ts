@@ -4,17 +4,23 @@ export type Source = { name: string; text: string; docId?: string };
 export type Hit = { index: number; value: string; quote: string; location: string; source: number };
 export const TEMPLATE_PARTY_ROLES = DRAFTING_PARTY_ROLES;
 const partyNote = String.raw`(?:[（(]\s*(?:自然人|法人|非法人组织)\s*[）)]\s*)?`;
-const roleHead = '(' + DRAFTING_PARTY_ROLE_PATTERN + ')\\s*' + partyNote + '[：:]\\s*' + partyNote;
+const nameLabels = '姓名|名称|姓名或名称|姓名或者名称|单位名称|主体全称|主体名称';
+const nameLabel = new RegExp('^(?:' + nameLabels + ')$');
+const labelPrefix = '(?:(' + nameLabels + ')\\s*[：:]\\s*)?';
+const roleHead = '(' + DRAFTING_PARTY_ROLE_PATTERN + ')\\s*' + partyNote + '[：:]\\s*' + partyNote + labelPrefix;
 const leadingRole = new RegExp('^' + roleHead + '【');
 const adjacentRole = new RegExp(roleHead + '$');
 const connector = '(?:[、，,]?(?:以及|及|与|和)|[、，,])';
 const afterParty = new RegExp('】' + partyNote + connector + '?' + partyNote + '$');
-const parallelName = new RegExp('^' + partyNote + connector + partyNote + '$');
+const parallelName = new RegExp('^' + partyNote + '(?:' + connector + '|[；;／/])' + partyNote + labelPrefix + '$');
 
 // 只检查两个相邻占位之间的连接词和身份短注，代理人、一般说明和独立栏位均会中断。
-export function joinsPartyNames(between: string, nextRole: string) {
+export function joinsPartyNames(between: string, nextRole: string, label: string) {
   const gap = nextRole ? between.replace(adjacentRole, '') : between;
-  return parallelName.test(gap.replace(/\s/g, ''));
+  if (nextRole && /[；;／/]/.test(gap)) return false;
+  // 仅两个连续名称栏时，斜线等也不能证明首人是唯一主体。保留两栏供核对。
+  const match = parallelName.exec(gap.replace(/\s/g, '').replace(/[（(](?:本案|当前案)[）)]/g, ''));
+  return !!match && (!match[1] || match[1] === label);
 }
 export function roleAt(line: string) {
   return draftingRoleText(leadingRole.exec(line)?.[1] ?? '');
@@ -26,6 +32,7 @@ export function roleBefore(line: string, offset: number) {
   // 先匹配完整角色再检查左侧边界，不能在“被”后的软换行处退回匹配另一方。
   const match = adjacentRole.exec(before);
   if (!match) return '';
+  if (match[2] && line[offset] === '【' && match[2] !== line.slice(offset).match(/^【\s*([^【】]+?)\s*】/)?.[1]) return '';
   const left = before.slice(0, match.index);
   if (left && !/[\s，,。；;、：:]$/.test(left) && !afterParty.test(left.replace(/\s/g, ''))) return '';
   return draftingRoleText(match[1]);
@@ -43,7 +50,7 @@ const identityLabels = [
 ];
 
 export function isPartyNameLabel(label: string) {
-  return /^(姓名|名称|姓名或名称|姓名或者名称|单位名称|主体全称|主体名称)$/.test(label.replace(/\s/g, ''));
+  return nameLabel.test(label.replace(/\s/g, ''));
 }
 
 /** 只认有明确标签的身份信息或同段独立栏位，不按逗号拆人名、单位名。 */

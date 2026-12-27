@@ -77,7 +77,7 @@ function caseAfterSlot(after: string, label: string): boolean | undefined {
   let start = 0;
   while (start < text.length) {
     const grouped = /[（(]/.test(text[start]);
-    if (!grouped && !/^(?:即|为|是|系|属于)/.test(text.slice(start))) break;
+    if (!grouped && !/^(?:案号|法院全称|法院)?(?:即|为|是|系|属于)/.test(text.slice(start))) break;
     const begin = grouped ? start + 1 : start;
     let depth = 0, end = begin;
     for (; end < text.length; end++) {
@@ -110,6 +110,9 @@ function currentCaseSlot(before: string, after: string, label: string) {
 
   // “另案（…）”只限定新组，“原审案号：（【案号】）”的限定则属于外组。
   const prefix = before.replace(/\s/g, '').replace(/【[^【】]*】/g, '【】');
+  // 两栏中间的裸限定（如“【案号】（原审）法院：…”）归属不明，两栏均待核。
+  const between = /【】[（(]([^（）()]*)[）)](?:法院全称|法院|案号)[：:]?$/.exec(prefix);
+  if (between && otherCase.exec(between[1])?.[0] === between[1]) return false;
   const scopes: { outer: boolean; suffix: boolean; hasSlot: boolean }[] = [];
   let current = true, afterSlot = false, outer = true;
   for (const part of prefix.split(/([（()）；;。，,／/]|【】)/)) {
@@ -163,7 +166,7 @@ export function fieldsFor(lines: string[], profile?: { caseNumber: string; court
       const before = line.slice(0, m.index);
       const isName = isPartyNameLabel(label) || (!label && !/^[年月日]/.test(after));
       const directRole = roleBefore(line, m.index);
-      const parallel = isName && previousNameRole && joinsPartyNames(line.slice(previousEnd, m.index), directRole);
+      const parallel = isName && previousNameRole && joinsPartyNames(line.slice(previousEnd, m.index), directRole, label);
       const partyRole = directRole || (parallel ? previousNameRole : '');
       // 并列姓名之间的逗号是人员分隔，不能单独恢复本案作用域。
       const currentCase: boolean = (!parallel || previousCurrent) && currentCaseSlot(before, after, label);
