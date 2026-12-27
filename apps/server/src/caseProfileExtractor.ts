@@ -21,7 +21,7 @@ import {
   parseCaseNumber,
   validateCaseNumberWithCourt
 } from '@litigation/shared';
-import { getCaseRow, getDocumentPages, listDocuments } from './db.js';
+import { getCaseRow, getDb, getDocumentPages, listDocuments } from './db.js';
 import { isIgnoredSyncNoiseFile } from './nutstoreGuard.js';
 import { updateCaseProfile } from './caseManager.js';
 import { parseDocumentForUse } from './documentAccess.js';
@@ -179,7 +179,29 @@ function prioritizeDocuments(documents: CaseDocument[]): CaseDocument[] {
   });
 }
 
-function collectDiskCandidates(rootPath: string): Array<{ name: string; absPath: string }> {
+function materialPathKey(relPath: string): string {
+  return relPath.replace(/\\/g, '/').normalize('NFC');
+}
+
+function convertedReviewOutputs(caseId: string): Set<string> {
+  const paths = new Set<string>();
+  const rows = getDb().prepare(
+    "SELECT converted_artifacts_json FROM temp_projects WHERE converted_case_id = ? AND status = 'converted'"
+  ).all(caseId);
+  for (const row of rows) {
+    let artifacts: unknown;
+    try { artifacts = JSON.parse(String(row.converted_artifacts_json)); } catch { continue; }
+    if (!Array.isArray(artifacts)) continue;
+    for (const item of artifacts) {
+      if (typeof item?.caseRelPath === 'string' && ['redline', 'clean', 'report'].includes(item.kind)) {
+        paths.add(materialPathKey(item.caseRelPath));
+      }
+    }
+  }
+  return paths;
+}
+
+function collectDiskCandidates(rootPath: string, excluded: Set<string>): Array<{ name: string; absPath: string }> {
   const candidates: Array<{ name: string; absPath: string; informative: boolean }> = [];
   const walk = (directory: string, depth: number) => {
     if (depth > 5 || candidates.length >= 80) return;
@@ -192,10 +214,11 @@ function collectDiskCandidates(rootPath: string): Array<{ name: string; absPath:
       if (entry.isDirectory()) {
         walk(absPath, depth + 1);
       } else if (entry.isFile() && !SKIP_FILE_NAMES.has(entry.name) && SUPPORTED_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) {
+        const name = path.relative(rootPath, absPath).split(path.sep).join('/');
+        if (excluded.has(materialPathKey(name))) continue;
         try {
           const stat = fs.statSync(absPath);
           if (stat.size > 0 && stat.size <= MAX_FILE_BYTES) {
-            const name = path.relative(rootPath, absPath).split(path.sep).join('/');
             candidates.push({ name, absPath, informative: INFORMATIVE_FILE_PATTERN.test(name) });
           }
         } catch { /* Skip unreadable files. */ }
@@ -238,8 +261,9 @@ async function gatherMaterials(
   rootPath: string,
   warnings: string[]
 ): Promise<{ materials: ExtractionMaterial[]; truncated: boolean }> {
+  const excluded = convertedReviewOutputs(caseId);
   const docs = prioritizeDocuments(listDocuments(caseId).filter((doc) =>
-    !doc.relPath.split(/[\\/]/).some(isIgnoredSyncNoiseFile)
+    !excluded.has(materialPathKey(doc.relPath)) && !doc.relPath.split(/[\\/]/).some(isIgnoredSyncNoiseFile)
   ));
   const docByRel = new Map<string, CaseDocument>();
   for (const doc of docs) docByRel.set(doc.relPath.replace(/\\/g, '/'), doc);
@@ -279,7 +303,7 @@ async function gatherMaterials(
   }
 
   if (materials.length < MAX_MATERIALS) {
-    for (const candidate of collectDiskCandidates(rootPath)) {
+    for (const candidate of collectDiskCandidates(rootPath, excluded)) {
       if (materials.length >= MAX_MATERIALS) { truncated = true; break; }
       const source = candidate.name.replace(/\\/g, '/');
       if (seenSources.has(source)) continue;

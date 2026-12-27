@@ -10,7 +10,7 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-profile-pipeline-'))
 process.env.CASE_STORAGE_ROOT = root;
 
 const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
-const { closeDb, getCaseRow } = await import('../db.js');
+const { closeDb, getCaseRow, getDb } = await import('../db.js');
 const { registerCaseFile } = await import('../wordEditor.js');
 const { extractCaseProfileFromMaterials } = await import('../caseProfileExtractor.js');
 const {
@@ -36,6 +36,37 @@ function writeMaterial(caseRoot: string, relPath: string, content: string): void
 function extraction(overrides: Partial<CaseProfileExtraction>): CaseProfileExtraction {
   return { confidence: 0.9, ...overrides };
 }
+
+test('概况读取登记页和磁盘时只跳过本案转正清单的三类审查生成稿', async () => {
+  const insert = getDb().prepare(`INSERT INTO temp_projects
+    (id, name, original_file_name, original_sha256, original_file_path, temp_root_path,
+     status, converted_case_id, converted_artifacts_json, created_at, updated_at)
+    VALUES (?, '合成项目', '原件.txt', '合成摘要', '原件.txt', 'temp', 'converted', ?, ?, '2026-12-27', '2026-12-27')`);
+  for (const registered of [true, false]) {
+    const { profile: { caseId }, rootPath } = createNewCase({ caseName: '合成转正取材' + registered });
+    const artifacts = ['original', 'redline', 'clean', 'report'].map(kind => ({
+      kind, caseRelPath: `审查/${kind}.txt`
+    }));
+    const extra = ['审查/另行提交.txt', '其他/clean.txt'];
+    for (const rel of [...artifacts.map(item => item.caseRelPath), ...extra]) {
+      const original = rel === artifacts[0].caseRelPath;
+      const text = original ? '合成甲区人民法院' : extra.includes(rel) ? '另行提交的合同' : '合成乙区人民法院';
+      writeMaterial(rootPath, rel, '受理通知书。' + text);
+      if (registered) await registerCaseFile(caseId, rel, { previewOnly: true });
+    }
+    insert.run(caseId, caseId, JSON.stringify(artifacts));
+    insert.run(caseId + '-other', '另一案件', JSON.stringify([{ kind: 'clean', caseRelPath: extra[1] }]));
+    const seen: string[] = [];
+    const report = await extractCaseProfileFromMaterials(caseId, async ({ materials }) => {
+      seen.push(materials.split('】')[0].slice(4));
+      const court = materials.match(/合成[甲乙]区人民法院/)?.[0];
+      return court ? extraction({ court }) : {};
+    });
+    assert.deepEqual(seen.sort(), [artifacts[0].caseRelPath, ...extra].sort());
+    assert.equal(report.diskReadCount, registered ? 0 : 3);
+    assert.equal(getCaseRow(caseId)?.profile.court, '合成甲区人民法院');
+  }
+});
 
 test('六段管线：本地材料直写六字段并记录核验引文，响应补齐新字段', async () => {
   const created = createNewCase({ caseName: '管线直写测试案' });
