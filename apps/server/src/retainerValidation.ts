@@ -335,7 +335,10 @@ export function collectRetainerFieldIssues(input: Partial<RetainerGenerateReques
     } else if (partyType !== 'individual' && partyType !== 'organization') {
       add(issue('partyType', '主体类型', '民事委托方主体类型必须明确选择 individual 或 organization'));
     }
-    if (isPlaceholder(text(request.stage))) add(issue('stage', '代理阶段', '代理阶段不能为空或使用占位内容，必须依据真实案件事实填写'));
+    const stage = text(request.stage);
+    // 与 3.4.2 民事生成器移除“阶段”、拆分并滤空的规则一致，在向导写档前反馈。
+    const noStage = request.contentVersion === '342' && !stage.replaceAll('阶段', '').split(/[、，,；;/]+/).some((item) => item.trim());
+    if (isPlaceholder(stage) || noStage) add(issue('stage', '代理阶段', '代理阶段不能为空或使用占位内容，必须依据真实案件事实填写'));
     if (!hasFee && !(letterOnly && !hasFee)) add(issue('feeAmount', '律师费', '固定律师费金额不能为空'));
   } else if (caseType === 'criminal') {
     if (isPlaceholder(text(request.stage))) add(issue('stage', '代理阶段', '代理阶段不能为空或使用占位内容，必须依据真实案件事实填写'));

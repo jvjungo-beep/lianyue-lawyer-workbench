@@ -167,6 +167,29 @@ test('两版出件与预检均拒绝空名单和刑事多签约方，保留民�
   }
 });
 
+test('3.4.2 民事代理阶段在预检时按生成器清洗，保留有内容的自由填写项和旧版规则', async () => {
+  const ctx = fixture();
+  const input = { ...letter, contentVersion: '342', includeIntakeProfile: true };
+  for (const stage of ['阶段', '、、', '阶段 、 阶段，,；; / \n阶段阶段']) {
+    const check = (await ctx.validate({ ...input, stage })).json();
+    assert.equal(check.ok, false);
+    assert.deepEqual(check.issues.map((item: { field: string }) => item.field), ['stage']);
+    assert.equal(check.intakeProfile, undefined);
+    const generated = await ctx.generate({ ...input, stage });
+    assert.equal(generated.statusCode, 400, generated.body);
+    assert.match(generated.json().message, /代理阶段不能为空/);
+  }
+  ctx.untouched();
+  assert.equal((await ctx.validate({ ...letter, contentVersion: 'legacy', stage: '阶段' })).json().ok, true);
+  for (const stage of ['一审阶段', '阶段、 / 仲裁阶段，和解磋商；']) {
+    const check = (await ctx.validate({ ...input, stage })).json();
+    assert.ok(check.ok && check.intakeProfile);
+    const generated = await ctx.generate({ ...input, stage });
+    assert.equal(generated.statusCode, 200, generated.body);
+    assert.equal(generated.json().files.length, 1);
+  }
+});
+
 test('预检和两版逐人核对占位姓名，民事对方与案由使用同一规则', async () => {
   const criminal = { ...letter, caseType: 'criminal', cause: undefined, crime: '盗窃罪', feeAmount: '8000', documentKinds: ['criminal_authorization'] };
   for (const contentVersion of ['legacy', '342']) {
