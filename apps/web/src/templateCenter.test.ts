@@ -184,6 +184,46 @@ test('M7-21 逐栏后注与嵌套案别决定概况依赖，含单稿、混合�
     ['', '新院', '新号', '', '新院', '', '', '新号',
       '', '新院', '', '新院', '', '新号', '', '新院']);
 });
+test('M7-21 相邻括注逐分句判定所指栏，纯异案免读且旧材料与新目标共同匹配', async () => {
+  const profile = { caseId: '合成', caseNumber: '本号', court: '本院' } as CaseProfile;
+  const lines = [
+    '【案号】（本栏系另案案号）', '【法院全称】（本栏为原审法院）',
+    '【案号】（所填案号系另案）', '【法院全称】（此处即原审法院）',
+    '【案号】（注，案号系另案）', '【法院全称】（全称，即原审法院）',
+    '【案号】（说明（原文），此处填写的是另案案号）', '【法院全称】(法院全称,此栏所指为原审法院(全称))',
+    '【案号】本栏系另案案号', '【法院全称】（本案原审法院）',
+  ];
+  const a = item('other', '异案'), b = item('other', '异案乙', 'b');
+  for (const group of [[a], [a, b]])
+    await readDraftInputs(group, profile, async () => ({ lines }), async () => assert.fail('纯异案不读取本案概况'));
+  for (const line of lines) {
+    const [field] = fieldsFor([line], profile);
+    assert.deepEqual([field.value, field.reuseKey, field.caseField], ['', '', false], line);
+  }
+  for (const [line, values] of [
+    ['【案号】（注，本栏系另案案号）及法院：【法院全称】', ['', '本院']],
+    ['【案号】（说明，原审法院：【法院全称】）', ['本号', '']],
+    ['【法院全称】（全称，原审法院，案号：【案号】）', ['', '']],
+    ['【法院全称】（全称，另案案号）', ['本院']],
+    ['另案（案号：【案号】（本栏为本案案号），法院：【法院全称】）', ['本号', '']],
+    ['【案号】（本案，非另案）', ['本号']],
+    ['【法院全称】（非原审法院）', ['本院']],
+    ['另案案号：【案号】（非本案）', ['']],
+  ] as const) assert.deepEqual(fieldsFor([line], profile).map(f => f.value), values, line);
+  const good = '申请人：【姓名】', foreign = good + '（本栏系另案申请人）';
+  const old = { key: '申请人/姓名', docId: '旧', location: '页', value: '乙', quote: '乙' };
+  for (const text of ['申请人：乙（本栏系另案申请人）', '申请人：乙（说明，本栏为原审申请人）']) {
+    for (const origin of [undefined, { lines: [good], index: 0 }]) {
+      for (const value of ['乙', text.slice('申请人：'.length)])
+        assert(!confirmedSourceMatches({ ...old, origin, text, value, quote: text }, text, fieldsFor([good]), 0));
+    }
+  }
+  const text = '申请人：乙';
+  for (const [from, to] of [[good, foreign], [foreign, good], [good, good]])
+    assert.equal(confirmedSourceMatches({ ...old, text, origin: { lines: [from], index: 0 } }, text, fieldsFor([to]), 0),
+      from === good && to === good);
+});
+
 test('判型只采用服务端确认的 Item.docType，不被文件名覆盖', () => {
   assert.equal(docTypeOf(item('preserve', '任意自定义名称.docx')), 'preserve');
   assert.equal(docTypeOf(item('withdraw', '申请书（申请诉讼财产保全用）')), 'withdraw');
