@@ -1244,8 +1244,12 @@ function transferBatch(caseId: string, projectId: string, expected?: string) {
       const bytes = file.reportBytes ?? readReviewArtifact(file.sourcePath, file.digest, file.artifact.kind === 'original').bytes;
       recheck();
       try {
-        atomicPublishImmutableFile(target, bytes);
+        atomicPublishImmutableFile(target, bytes, recheck);
       } catch (error) {
+        if (error instanceof ContractReviewError || (error as { code?: string }).code === 'IMMUTABLE_PUBLISH_UNCERTAIN') {
+          uncertain = true;
+          throw error;
+        }
         if ((error as { statusCode?: number }).statusCode !== 409) {
           uncertain = true;
           recheck();

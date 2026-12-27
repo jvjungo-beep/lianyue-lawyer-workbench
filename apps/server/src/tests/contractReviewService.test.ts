@@ -412,6 +412,43 @@ test('M4-37 竞争后不盲返成功，登记失败只撤回本批未变新增�
   }
 });
 
+test('M4-37 硬链接发布后换主，不沿旧路径尝试清理隐藏临时文件', async () => {
+  const a = makeCase('转正发布甲'), b = makeCase('转正发布乙');
+  const contract = await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为合成市。']);
+  const upload = await uploadReview(contract, { role: '甲方' });
+  assert.equal(upload.statusCode, 201, upload.body);
+  const { id, tempProjectId } = upload.json().review;
+  const link = fs.linkSync, unlink = fs.unlinkSync;
+  let swapped = false, wrongAttempts = 0;
+  fs.linkSync = (from, to) => {
+    link(from, to);
+    if (!String(to).includes(tempProjectId) || swapped) return;
+    fs.renameSync(a.rootPath, a.rootPath + '-原案');
+    fs.renameSync(b.rootPath, a.rootPath);
+    swapped = true;
+  };
+  fs.unlinkSync = file => {
+    if (swapped && String(file).includes(tempProjectId)) {
+      wrongAttempts++;
+      throw new Error('不允许跟随已换主的路径清理');
+    }
+    return unlink(file);
+  };
+  try {
+    const result = await app.inject({ method: 'POST', url: `/api/temp-projects/${tempProjectId}/convert`,
+      headers: UI_HEADERS, payload: { mode: 'link_case', caseId: a.profile.caseId, confirm: true } });
+    assert.equal(swapped, true);
+    assert.equal(wrongAttempts, 0);
+    assert.equal(result.statusCode, 409, result.body);
+    assert.equal(result.json().code, 'CONTRACT_TRANSFER_VERIFY_REQUIRED');
+    assert.equal(getDb().prepare('SELECT case_id FROM contract_reviews WHERE id=?').get(id)?.case_id, null);
+    assert.ok(!fs.readdirSync(a.rootPath, { recursive: true }).some(name => String(name).includes(tempProjectId)));
+  } finally {
+    fs.linkSync = link;
+    fs.unlinkSync = unlink;
+  }
+});
+
 test('M4 转正预检全批版本和同名目标，离线不建根，随案底稿只保留相对位置', async () => {
   const fileName = '转正e\u0301.docx';
   const buffer = await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为北京。']);
