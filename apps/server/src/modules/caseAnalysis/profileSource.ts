@@ -4,6 +4,7 @@ import type { CaseDocument, DocumentPage, PartyPosition, ProfileExtractionField 
 import { inspectSafeCasePath, readSafeCaseFile } from '../../caseFiles.js';
 import { readOcrOutputOrigin, type ProtectedCaseOcrFileEntry, OCR_MANIFEST_REL, OCR_OUTPUT_DIR } from '../../caseOcrService.js';
 import { isIgnoredSyncNoiseFile } from '../../nutstoreGuard.js';
+import { listTemplateGenerationRecords } from '../../templateRegistry.js';
 import { splitPlainTextByLines } from '../../docParser.js';
 
 export const MAX_PROFILE_DISK_BYTES = 20 * 1024 * 1024;
@@ -11,6 +12,22 @@ interface OcrOrigin { path: string; sha: string; stamp: string }
 export interface ProfileSourceVersion { sha: string; stamp: string; ocr?: OcrOrigin }
 export interface ProfileSourceSnapshot extends ProfileSourceVersion { pages?: DocumentPage[] }
 export interface CandidateBasis extends ProfileSourceVersion { context: string }
+
+/** 取材、展示与采纳各自重读本案留痕。只排除原路径、原摘要均匹配的生成件。 */
+export function profileGeneratedFiles(caseId: string, rootPath: string, warnings: string[] = []) {
+  const outputs = new Map<string, Set<string>>();
+  for (const record of listTemplateGenerationRecords(caseId, rootPath, warnings, { backfill: false })) {
+    for (const file of record.outputFiles) {
+      if (typeof file?.relPath !== 'string' || !file.relPath ||
+          typeof file.sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(file.sha256)) continue;
+      const key = file.relPath.replace(/\\/g, '/').normalize('NFC');
+      const digests = outputs.get(key) ?? new Set<string>();
+      digests.add(file.sha256.toLowerCase());
+      outputs.set(key, digests);
+    }
+  }
+  return outputs;
+}
 
 export function fileStamp(stat: Stats): string {
   return createHash('sha256').update([stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':')).digest('hex');

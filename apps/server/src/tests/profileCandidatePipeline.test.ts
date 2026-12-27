@@ -74,6 +74,52 @@ test('概况读取登记页和磁盘时只跳过本案转正清单的三类审�
   }
 });
 
+test('M6-38 再现同号完整留痕后拒绝旧候选与等待中生成件，独立通知仍可用', async () => {
+  for (const registered of [false, true]) for (const during of [false, true]) {
+    const { profile: { caseId }, rootPath } = createNewCase({ caseName: '合成留痕恢复' });
+    const relPath = '手续/旧所函.txt';
+    const court = '合成旧区人民法院';
+    const old = '程序所函。' + court;
+    writeMaterial(rootPath, relPath, old);
+    if (registered) await registerCaseFile(caseId, relPath, { previewOnly: true });
+    const original = JSON.stringify([{ relPath }]);
+    getDb().prepare(`INSERT INTO template_generation_records
+      (id, case_id, registry_version, template_snapshot_json, inputs_snapshot_json, output_files_json, batch_dir_rel_path, created_at)
+      VALUES (?, ?, 'test', '[]', '{}', ?, '', '2026-12-27')`).run(caseId, caseId, original);
+    const dir = templateGenerationRecordsDir(rootPath);
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'legacy.json');
+    const legacy = JSON.stringify({ id: caseId, caseId, registryVersion: 'test', templateSnapshot: [],
+      inputsSnapshot: {}, createdAt: '2026-12-27', batchDirRelPath: '手续',
+      outputFiles: [{ relPath, sha256: createHash('sha256').update(old).digest('hex') }] });
+    const first = await extractCaseProfileFromMaterials(caseId, async () => {
+      if (during) fs.writeFileSync(file, legacy);
+      return extraction({ court, confidence: during ? 0.99 : 0.35, evidence: [{ field: 'court', quote: court }] });
+    });
+    assert.equal(first.profile.court, '');
+    if (during) assert.deepEqual(first.candidates, []);
+    else {
+      const id = first.candidates[0].id;
+      fs.writeFileSync(file, legacy);
+      assert.equal(acceptProfileCandidate(caseId, id, { overwriteManual: true }).ok, false);
+      const stored = listProfileCandidateViews(caseId)[0];
+      assert.equal(stored.sourceChanged, true);
+      assert.equal(stored.quoteVerified, false);
+      assert.equal(getCaseRow(caseId)?.profile.court, '');
+    }
+    const next = '上海市合成乙区人民法院';
+    writeMaterial(rootPath, '通知书.txt', '受理通知书。' + next);
+    const report = await extractCaseProfileFromMaterials(caseId, async () => extraction({ court: next }));
+    assert.equal(report.profile.court, next);
+    assert.deepEqual(report.conflicts, []);
+    assert.deepEqual(report.candidates, []);
+    assert.equal(fs.readFileSync(file, 'utf8'), legacy);
+    assert.equal(getDb().prepare('SELECT output_files_json FROM template_generation_records WHERE case_id=?')
+      .get(caseId)?.output_files_json, original);
+  }
+});
+
+
 test('概况在取材限额和案号聚类前排除本案原出件，保留异目录、换稿与独立通知', async () => {
   const record = getDb().prepare(`INSERT INTO template_generation_records
     (id, case_id, registry_version, template_snapshot_json, inputs_snapshot_json, output_files_json, batch_dir_rel_path, created_at)
