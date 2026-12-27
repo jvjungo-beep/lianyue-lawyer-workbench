@@ -362,6 +362,23 @@ test('写回失败优先显示技能原因，历史与接口均不携带进程�
   assert.equal(history.json().review.error, error);
 });
 
+test('损坏合同的文件名包含双连字符时仍显示包错误，并隐藏路径', async () => {
+  __setContractReviewCompletionForTests(async () => assert.fail('损坏包不应调用模型'));
+  for (const fileName of ['agreement-v2.docx', 'agreement--v2.docx']) {
+    const failure = await submitContractReview({
+      fileName, buffer: Buffer.from('not-docx'), role: '乙方', mode: 'full-fix'
+    }).then(() => null, (error) => error);
+    assert.ok(failure instanceof ContractReviewError);
+    assert.equal(failure.statusCode, 500);
+    assert.equal(failure.code, 'CONTRACT_LLM_TOOL_FAILED');
+    assert.match(failure.message, /Package not found/);
+    assert.doesNotMatch(failure.message, /agreement|llm_review\.py|--file/);
+    assert.ok(!failure.message.includes(root));
+    const history = await app.inject({ method: 'GET', url: '/api/contract-reviews/' + failure.reviewId });
+    assert.equal(history.json().review.error, failure.message);
+  }
+});
+
 test('仅追加条款是有效真实修订：有 w:ins 与批注即可，不强迫 w:del', async () => {
   const draft = baseDraft();
   draft.findings = (draft.findings as Array<Record<string, unknown>>).filter((f) => f.id === 'F3');

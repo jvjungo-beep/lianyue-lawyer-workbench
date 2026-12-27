@@ -107,10 +107,11 @@ function parseTrailingJson(text: string): Record<string, unknown> | null {
 function failureDetail(parsed: Record<string, unknown> | null, fallback: string): string {
   // 只展示技能明确给出的原因。进程异常消息和 stderr 可能含整条命令或本机目录。
   const message = parsed?.success === false && typeof parsed.error === 'string' ? parsed.error.trim() : '';
-  if (!message || /Command failed|llm_review\.py|--[a-z]/i.test(message)) return fallback;
-  return message.split(/[\r\n]/, 1)[0]
-    .replace(/(?:^|[\s"'（(：:])(?:[a-z]:[\\/]|\\\\|\/|~[\\/]|file:\/\/).*$/i, '（本地文件）')
-    .slice(0, 800);
+  const line = message.split(/[\r\n]/, 1)[0];
+  const detail = line.replace(/(?:^|[\s"'（(：:])(?:[a-z]:[\\/]|\\\\|\/|~[\\/]|file:\/\/).*$/i, '（本地文件）');
+  // 脚本命令可能以绝对路径开头。仅在遮蔽路径后判断参数，避免误判文件名里的双连字符。
+  if (!detail || /Command failed|llm_review\.py/i.test(line) || /--[a-z]/i.test(detail)) return fallback;
+  return detail.slice(0, 800);
 }
 
 export async function buildContractReviewPrompt(
