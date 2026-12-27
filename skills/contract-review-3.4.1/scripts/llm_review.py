@@ -104,21 +104,33 @@ _GENERIC_GUIDANCE = (
     '最终报告须在 questions 的同一项中以「审查立场」为事项并实际询问代表哪一方或是否保持中立双视角。'
 )
 _PARTISAN = re.compile(r'我方|我司|我公司|我单位|本公司|本司|己方|(?<!相)对方')
+_ONE_SIDED_DIRECTION = re.compile(
+    r'(?:^|[，,。；;：:！？])(?:本次审查|本次|此处|本报告|本条)?(?:建议|应当|应|必须|务必|须|请)?'
+    r'(?:(?:无条件|一律|只|仅|单独|专门|优先|首先)+(?:维护|保护|保障|考虑|支持|照顾|偏向)[甲乙]方'
+    r'|(?:仅|只)?以[甲乙]方的?(?:利益|权益)为(?:先|重|唯一)'
+    r'|(?:不予|无需|不必|不用|不再)(?:考虑|顾及|兼顾|保护)[甲乙]方的?(?:权益|利益)'
+    r'|[甲乙]方的?(?:利益|权益)(?:不予|无需|不必|不用|不再)(?:考虑|顾及|兼顾|保护))')
 
 
 def _asks_stance(question):
     if '审查立场' not in question.get('issue', ''):
         return False
-    ask = re.sub(r'\s+', '', question.get('ask', ''))
-    # The choice must be the object of the question, not merely its topic.
-    choice = r'(?:甲方(?:[、，,／/]?(?:还是|或是|或)|[、，,／/])乙方|乙方(?:还是|或|[、，,／/])甲方)'
-    end = r'(?:的?(?:审查)?立场|的?视角|的?利益)?(?=[?？。；;（(，,、/／]|还是|或者|或保持|$)'
-    return bool(re.search(
-        r'(?:代表|代理|受托于|站在|服务于|您是|你是|立场[为是]?|选择)[:：]?'
-        r'(?:哪一?方|谁|何方|' + choice + ')' + end
-        + r'|(?:是否|还是|或是|请选择|只需)(?:仍|仅|只|需|希望|要求|保持|采用|选择|按|进行|做|继续)*'
-        r'(?:通用|中立|双视角|双方视角)(?:双视角|审查|模式|分析|意见|的?审查模式)*' + end
-        + r'|' + choice + r'[、，,／/或](?:还是)?(?:通用|中立|双视角)', ask))
+    ask = re.sub(r'[\s\u200b\ufeff]+', '', question.get('ask', ''))
+    # Bind “代表哪一方” to the addressee/review, never to a third party
+    # such as the signatory of a payment notice.
+    lead = (r'(?:^|[?？。；;（(，,：:])(?:烦请|请问|请)?(?:确认|明确|告知|选择|说明)?'
+            r'(?:本次|此次|这次)?(?:(?:合同|协议)?(?:审查|审核|审阅)(?:中|时|的立场)?)?'
+            r'(?:您|你|贵方|贵所|律师)?(?:在本次审查中)?(?:需要|希望|要|是|应当|应)?(?:我们|律师)?')
+    sep = r'(?:[、，,／/]?(?:还是|或是|或者|或)|[、，,／/])'
+    choice = r'(?:甲方' + sep + r'乙方|乙方' + sep + r'甲方)'
+    end = (r'(?:的?(?:审查)?立场|的?视角|的?利益)?(?:进行|开展)?(?:本次)?(?:审查|审核)?(?:呢|吗)?'
+           r'(?=[?？。；;（(，,、/／]|还是|或者|或保持|$)')
+    role = (r'(?:代表|代理|受托于|站在|服务于|从|按|以|为|立场|选择)(?:的)?[为是]?[:：]?'
+            r'(?:哪一?方|谁|何方|' + choice + ')')
+    neutral = (r'(?:是否|还是|或是|请选择|需要|只需)(?:仍|仅|只|需|希望|要求|保持|采用|选择|按|进行|做|继续)*'
+               r'(?:通用|中立|双视角|双方视角)(?:双视角|审查|模式|分析|意见|的?审查模式)*')
+    explicit_choice = r'(?:您是|你是|请选择|审查立场[：:])' + choice
+    return bool(re.search(lead + '(?:' + role + '|' + neutral + '|' + explicit_choice + ')' + end, ask))
 
 
 def _both_sides(finding):
@@ -126,6 +138,10 @@ def _both_sides(finding):
     text = re.sub(r'\s+', '', text)
     # Exclude empty labels and mere party lists. A common impact is valid.
     text = re.sub(r'[甲乙]方(?:影响)?[：:]?(?:暂无|待定|待核对|待补充)(?=[，。；]|$)', '', text)
+    # Party definitions establish identity, not a consequence. Keep any
+    # predicate following the identity, e.g. “乙方作为卖方可能迟延收款”.
+    text = re.sub(r'[甲乙]方(?:的?身份)?(?:[：:（(]|是|系|为|作为|担任)(?:合同的?)?'
+                  r'[\u4e00-\u9fff]{1,20}(?:方|人|单位|公司|企业)[）)]?(?=[，,。；;、]|[甲乙]方|$)', '', text)
     if re.search(r'(?:双方|甲乙两方|甲乙方|甲方[、与和及]乙方)(?:的[^，。；、]{1,20})?'
                  r'(?:均|都|共同|各自|同样|同等|皆|需|应|可|将|难|面临|无法|承担|存在|有|受|缺乏|容易|易)[^，。；、]{2,}', text):
         return True
@@ -138,7 +154,10 @@ def _takes_side(value):
         return any(_takes_side(item) for item in value.values())
     if isinstance(value, list):
         return any(_takes_side(item) for item in value)
-    return isinstance(value, str) and bool(_PARTISAN.search(re.sub(r'[\s\u200b\ufeff]+', '', value)))
+    if not isinstance(value, str):
+        return False
+    text = re.sub(r'[\s\u200b\ufeff]+', '', value)
+    return bool(_PARTISAN.search(text) or _ONE_SIDED_DIRECTION.search(text))
 
 
 def _generic_errors(findings, questions, edits, comments, *, final):
@@ -159,7 +178,7 @@ def _generic_errors(findings, questions, edits, comments, *, final):
             comments[f'questions[{i}].{key}'] = question.get(key)
     for field, value in comments.items():
         if _takes_side(value):
-            errors.append(f'{field}：role=通用，立场未确认不得使用“我方”“我司”“对方”等站边表述，请说明双方影响。')
+            errors.append(f'{field}：role=通用，立场未确认不得只维护一方利益或使用“我方”“我司”“对方”等站边表述，请说明双方影响。')
     return errors
 
 

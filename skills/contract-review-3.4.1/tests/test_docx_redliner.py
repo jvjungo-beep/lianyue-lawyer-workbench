@@ -11,6 +11,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 from docx import Document
+from docx.enum.style import WD_STYLE_TYPE
 from docx.oxml.ns import qn
 from docx.oxml import OxmlElement
 from docx.shared import Cm
@@ -133,6 +134,44 @@ class Redline(unittest.TestCase):
             for insertion in xml.iter(qn('w:ins')):
                 self.assertFalse(list(insertion.iter(qn('w:rPrChange'))))
                 self.assertTrue(list(insertion.iter(qn('w:b'))))
+
+    def test_style_hidden_runs_do_not_shift_edit_or_signature_offsets(self):
+        doc = Document()
+        base = doc.styles.add_style('HiddenBase', WD_STYLE_TYPE.PARAGRAPH)
+        base.font.hidden = True
+        child = doc.styles.add_style('ChildBody', WD_STYLE_TYPE.PARAGRAPH)
+        child.base_style = base
+        p = doc.add_paragraph(style=child)
+        p.add_run('本合同为服务合同。').font.hidden = False
+        middle = p.add_run('不显示')
+        p.add_run('甲方（盖章）').font.hidden = False
+        block = docx_blocks(doc)[0]
+        self.assertEqual(block['text'], '本合同为服务合同。甲方（盖章）')
+        self.assertFalse(dr._editable(block))
+        with self.assertRaisesRegex(ValueError, '不能安全拆分'):
+            dr._split_paragraph_at(p, len('本合同为服务合同。'))
+        middle.font.hidden = False
+        self.assertTrue(dr._editable(docx_blocks(doc)[0]))
+
+    def test_hidden_default_does_not_conceal_the_new_clause(self):
+        doc = Document()
+        props = doc.styles.element.find(qn('w:docDefaults') + '/' + qn('w:rPrDefault') + '/' + qn('w:rPr'))
+        props.append(OxmlElement('w:vanish'))
+        body = '本合同为服务合同。双方应按期履行。'
+        doc.add_paragraph(body).runs[0].font.hidden = False
+        doc.add_paragraph('隐藏的编号')
+        doc.add_paragraph('甲方（签字）').runs[0].font.hidden = False
+        src = self.root / 'default-hidden.docx'
+        doc.save(src)
+        self.assertEqual(parse_any_file(str(src)), body + '\n甲方（签字）')
+        result = self.result(src, 'notice_delivery')
+        notice = next(r['revised'] for r in result['risks'] if r['id'] == 'notice_delivery')
+        for info in dr.emit_versions(src, result, self.root).values():
+            self.assertEqual(parse_any_file(info['path']), body + '\n' + notice + '\n甲方（签字）')
+            with zipfile.ZipFile(info['path']) as archive:
+                xml = ElementTree.fromstring(archive.read('word/document.xml'))
+            new = next(r for r in xml.iter(qn('w:r')) if any(t.text == notice for t in r.iter(qn('w:t'))))
+            self.assertEqual(new.find(qn('w:rPr') + '/' + qn('w:vanish')).get(qn('w:val')), '0')
 
     def test_original_paragraph_mark_history_stays_only_with_signature(self):
         for split in (False, True):
@@ -636,6 +675,52 @@ class Redline(unittest.TestCase):
         para.get_or_add_pPr().append(copy.deepcopy(props))
         with self.assertRaisesRegex(ValueError, '已删除的段落标记'):
             dr._accept_revisions_in_root(doc.element)
+
+    def test_moving_a_paragraph_break_requires_a_merge_but_moving_text_does_not(self):
+        def tag(local, ident, **attrs):
+            node = OxmlElement('w:' + local)
+            node.set(qn('w:id'), str(ident))
+            for key, value in attrs.items():
+                node.set(qn('w:' + key), value)
+            return node
+
+        actor = dict(author='原审阅人', date='2026-12-25T10:00:00Z')
+        for move_break in (True, False):
+            with self.subTest(move_break=move_break):
+                prefix = '除非已按约交货，' if move_break else '核对履约记录。'
+                src = self.source(prefix + '\n乙方对任何损失概不负责。\n\n保留内容。')
+                doc = Document(src)
+                for p, direction, base in [(doc.paragraphs[0]._p, 'moveFrom', 10),
+                                           (doc.paragraphs[2]._p, 'moveTo', 20)]:
+                    p.append(tag(direction + 'RangeStart', base, name='move1', **actor))
+                    move = tag(direction, base + 1, **actor)
+                    run = OxmlElement('w:r')
+                    text = OxmlElement('w:delText' if direction == 'moveFrom' else 'w:t')
+                    text.text = '双方应核对库存。'
+                    run.append(text)
+                    move.append(run)
+                    p.append(move)
+                    end = tag(direction + 'RangeEnd', base)
+                    if move_break:
+                        props = OxmlElement('w:rPr')
+                        props.append(tag(direction, base + 2, **actor))
+                        p.get_or_add_pPr().append(props)
+                        p.addnext(end)
+                    else:
+                        p.append(end)
+                doc.save(src)
+                if move_break:
+                    with self.assertRaisesRegex(ValueError, '段落标记'):
+                        build_revision_plan(src, self.result(src))
+                    with self.assertRaisesRegex(ValueError, '段落标记'):
+                        dr._accept_revisions_in_root(doc.element)
+                else:
+                    out = dr.emit_versions(src, self.result(src), self.root)
+                    self.assertEqual(out['clean']['applied'], 1)
+                    for kind in ('redline', 'clean'):
+                        lines = parse_any_file(out[kind]['path']).splitlines()
+                        self.assertEqual(lines[0], prefix)
+                        self.assertEqual(lines[2:], ['双方应核对库存。', '保留内容。'])
 
     def test_clean_accepts_tracked_deleted_table_row_and_cell(self):
         src=self.source('乙方对任何损失概不负责。\n保留内容。')
