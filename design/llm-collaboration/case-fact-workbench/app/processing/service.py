@@ -944,6 +944,15 @@ class ProcessingService(object):
             (unit["job_id"], unit["unit_id"], task_id, unit["material_id"]),
         ).fetchone()
 
+    def _invalid_checkpoint_units_tx(self, connection, units, snapshot):
+        names = {item.get("name") for item in _json_loads(snapshot["manifest_json"], []) or []}
+        for unit in units:
+            if unit["kind"] != "model" or unit["state"] not in ("completed", "reused"):
+                continue
+            task = self._checkpoint_task_tx(connection, unit)
+            if task is None or self._cached_citation_error(task, names):
+                yield unit
+
     def _resolve_model_unit_identity_tx(
         self, connection, job, material_id, prepare_checkpoint=None
     ):
@@ -1307,6 +1316,21 @@ class ProcessingService(object):
 
                             if not ready:
                                 continue
+
+                            if kind == "build":
+                                # 升级可能恰好发生在单件完成与组表之间。先隔离失效单元，
+                                # 让独立好件照常出表，坏件留给显式重试并沿用原有预算。
+                                snapshot = connection.execute(
+                                    "SELECT manifest_json FROM snapshots WHERE snapshot_id = ?",
+                                    (job["snapshot_id"],),
+                                ).fetchone()
+                                if snapshot:
+                                    for bad in self._invalid_checkpoint_units_tx(connection, units, snapshot):
+                                        connection.execute(
+                                            "UPDATE units SET state = 'failed', error_code = 'CITATION_ERROR', "
+                                            "error_message = ?, updated_at = ? WHERE unit_id = ?",
+                                            ("旧响应无法按冻结请求核实出处，请重试", utc_now(), bad["unit_id"]),
+                                        )
 
                             if kind == "model":
                                 prepare_checkpoint = (
@@ -2808,13 +2832,7 @@ class ProcessingService(object):
                 decision["message"] = "任务仍有运行中单元，不能重试"
                 return decision
             # 即使原来已经产出部分候选，另件失败后的重试也不能带入旧规则放行的坏件。
-            material_names = {item.get("name") for item in _json_loads(snapshot["manifest_json"], []) or []}
-            for unit in units:
-                if unit["kind"] != "model" or unit["state"] not in ("completed", "reused"):
-                    continue
-                task = self._checkpoint_task_tx(connection, unit)
-                if task is None or self._cached_citation_error(task, material_names):
-                    retryable.append(unit)
+            retryable.extend(self._invalid_checkpoint_units_tx(connection, units, snapshot))
             decision["retry_unit_ids"] = [u["unit_id"] for u in retryable]
             max_attempts = int(self.max_model_attempts_per_unit)
             exhausted_attempts = []

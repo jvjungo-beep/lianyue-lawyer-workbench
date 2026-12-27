@@ -699,6 +699,34 @@ class ProcessingSources(unittest.TestCase):
         self.assertEqual(self.sync()["units"][1]["state"], "reused")
         self.assertIn("2025-04-03", self.tables_and_markdown()[1])
 
+    def test_upgrade_between_model_and_build_preserves_independent_material(self):
+        self.provider.add("B", ["2026年5月1日 独立"])
+        generate = self.gateway.generate
+
+        def old_gateway(request):
+            draft = generate(request)
+            draft["sources"]["S1"]["locator"] = "A.txt P1-2：签收"
+            return draft
+
+        job = self.service.start_for_case(CASE)
+        with patch("app.processing.service._PAGE_TAIL", re.compile(r"(?!)")), \
+                patch.object(self.gateway, "generate", old_gateway):
+            self.assertTrue(self.service.run_one_unit())  # A 原页
+            self.assertTrue(self.service.run_one_unit())  # 旧规则下已完成
+        self.assertEqual(self.service.get_job(job["job_id"])["units"][1]["state"], "completed")
+        result = self.run_job(job)
+        self.assertEqual(result["units"][1]["error_code"], "CITATION_ERROR")
+        self.assertEqual(result["units"][-1]["state"], "completed")
+        partial, markdown = self.tables_and_markdown()
+        self.assertIn("B.txt", markdown)
+        self.assertNotIn("A.txt", markdown)
+        self.service.review_revision(partial["revision_id"], "合成复核", True)
+        self.gateway.calls.clear()
+        self.service.retry_job(job["job_id"])
+        self.assertEqual(self.run_job(job)["job"]["state"], "completed")
+        self.assertEqual([r["materials"][0]["material_id"] for r in self.gateway.calls], ["A"])
+        self.assertEqual(self.service.get_export(CASE, partial["revision_id"])["markdown"], markdown)
+
     def test_retry_rechecks_successful_legacy_units_even_when_the_build_passed(self):
         self.provider.add("B", ["2026年5月1日 独立"])
         self.provider.add("C", ["2026年5月2日 待重试"])
