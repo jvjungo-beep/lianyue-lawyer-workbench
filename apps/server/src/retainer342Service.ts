@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { RetainerFieldIssue, RetainerGenerateRequest, RetainerGenerateResult, RetainerPartyFact, RetainerTemplateGenerationRecord, RetainerTemplateSnapshot } from '@litigation/shared';
 import { getCaseRow } from './db.js';
-import { collectRetainerFactIssues, collectRetainerSelectionIssues, hasRetainerFeeInput, resolveRetainerFixedFees } from './retainerValidation.js';
+import { collectRetainerFactIssues, collectRetainerSelectionIssues, hasRetainerFeeInput, resolveRetainerFixedFees, resolveRetainerPartyNames } from './retainerValidation.js';
 import { normalizeRetainerParties, registerGeneratedDocs, resolveCaseNo, resolveRetainerLawyers, type RetainerGenerationRequest, RetainerInputError, sanitizedPythonEnv, type GenerateJsonResult } from './retainerService.js';
 import { writeTemplateGenerationRecord } from './templateRegistry.js';
 
@@ -209,7 +209,8 @@ export async function generateRetainer342Documents(request: RetainerGenerationRe
   if (!fs.existsSync(SCRIPT)) throw new Error('3.4.2 委托文书生成器缺失（vendor/litigation-retainer-generator/generate_342.py）');
   const caseType = request.caseType;
   const input = request.contentVersion === undefined ? { ...request, contentVersion: '342' as const } : request;
-  const issues = [...collectRetainerSelectionIssues(input), ...collectRetainerFactIssues(input)];
+  const partyNames = resolveRetainerPartyNames(input);
+  const issues = [...collectRetainerSelectionIssues(input), ...collectRetainerFactIssues(input, partyNames)];
   if (issues.length) throw new RetainerInputError(issues[0].message, { fieldPaths: issues });
   if (request.contentVersion === 'legacy') throw new RetainerInputError('342 生成入口不支持旧模板版本');
   const rawLawyerIds = request.lawyerIds.map((id) => id.trim());
@@ -231,8 +232,8 @@ export async function generateRetainer342Documents(request: RetainerGenerationRe
     counselTerm = requiredText(request.counselTerm, '顾问期限');
   } else if (caseType === 'criminal') {
     partyType = 'individual';
-    plaintiff = requiredText(request.plaintiff, '委托人');
-    defendant = requiredText(request.defendant, '犯罪嫌疑人/被告人');
+    plaintiff = requiredText(partyNames.plaintiff, '委托人');
+    defendant = requiredText(partyNames.defendant, '犯罪嫌疑人/被告人');
     cause = requiredText(request.cause || request.crime, '涉嫌罪名');
     stage = requiredText(request.stage, '代理阶段');
   } else {

@@ -258,6 +258,8 @@ def normalize_342(inp):
     ]
     if not stages:
         fail('代理阶段不能为空')
+    if case_type == 'criminal':
+        legacy._validate_criminal_relationship(p)
     if letter_only:
         fi = {'upfront': '______', 'upfront_short': '______', 'risk_rate': '______', 'risk_rate_num': '______', 'second_instance_fee_short': '______'}
     else:

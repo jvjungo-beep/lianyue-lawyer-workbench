@@ -11,7 +11,7 @@ import { caseEvents } from './caseManager.js';
 import { listLawyers, resolveLawyersByIds } from './lawyerService.js';
 import { atomicPublishImmutableFile, normalizeSyncPathNFC } from './nutstoreGuard.js';
 import { getRetainerTemplateRegistryVersion, selectRetainerTemplates, writeTemplateGenerationRecord } from './templateRegistry.js';
-import { collectRetainerFieldIssues, partyNameSeparatorIssue, retainerCaseNoIssue } from './retainerValidation.js';
+import { collectRetainerFieldIssues, partyNameSeparatorIssue, resolveRetainerPartyNames, retainerCaseNoIssue } from './retainerValidation.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const GENERATE_SCRIPT = path.join(__dirname, '..', 'vendor', 'litigation-retainer-generator', 'generate.py');
@@ -420,9 +420,10 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
 
   // R-10：多当事人逐人结构化；提供了逐人清单就以清单为准，姓名不丢不并。
   const parties = normalizeRetainerParties(request.parties, request.caseType);
+  const partyNames = resolveRetainerPartyNames(request);
   const plaintiff = parties.length
     ? parties.map((party) => party.name).join('、')
-    : requiredText(request.plaintiff, '委托方');
+    : requiredText(partyNames.plaintiff, '委托方');
   if (parties.length) {
     const declaredPlaintiff = optionalText(request.plaintiff);
     if (declaredPlaintiff && declaredPlaintiff !== plaintiff) {
@@ -455,7 +456,7 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
     cause = requiredText(request.cause, '民事案由');
     if (cause === '案由' || cause === '民事案件') throw new RetainerInputError('民事案由必须填写真实案由，不能使用占位文字');
   } else if (request.caseType === 'criminal') {
-    defendant = requiredText(request.defendant, '犯罪嫌疑人/被告人');
+    defendant = requiredText(partyNames.defendant, '犯罪嫌疑人/被告人');
     // 罪名与本人关系已在两版共用的事实校验中核对。
     crime = requiredText(request.crime, '涉嫌罪名');
   }

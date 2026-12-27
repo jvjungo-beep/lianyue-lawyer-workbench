@@ -614,6 +614,26 @@ def _validate_criminal_stages(stages, allowed=CRIMINAL_STAGES):
         raise ValidationError("刑事代理阶段须按先后顺序填写，同一阶段只能填写一次")
 
 
+def _validate_criminal_relationship(params: dict) -> None:
+    def names(key):
+        return [name.strip() for name in re.split(r"[、;；\n]", str(params[key])) if name.strip()]
+
+    clients, defendants = names("plaintiff"), names("defendant")
+    if len(clients) == len(defendants) == 1:
+        params["plaintiff"], params["defendant"] = clients[0], defendants[0]
+    relationship = str(params.get("client_relationship") or "").strip()
+    same = str(params["defendant"]).strip() == str(params["plaintiff"]).strip()
+    if relationship == "本人" and not same:
+        raise ValidationError("本人委托要求委托人与犯罪嫌疑人/被告人为同一人")
+    if _is_placeholder(params["defendant"]):
+        raise ValidationError("刑事犯罪嫌疑人/被告人必须填写真实姓名")
+    if same and relationship != "本人":
+        raise ValidationError(
+            "刑事犯罪嫌疑人/被告人不能默认等同于委托人；"
+            "如确为本人委托，请将与被告人关系填写为“本人”"
+        )
+
+
 def _case_label(plaintiff: str, defendant: str, cause: str) -> str:
     for suffix in ["有限责任公司", "股份有限公司", "有限公司", "有限合伙"]:
         plaintiff = plaintiff.replace(suffix, "")
@@ -1113,18 +1133,7 @@ def _validate_params(params: dict, *, letter_only=False):
         raise ValidationError("案件类型只能是 civil、criminal 或 legal_counsel")
     if case_type == "criminal":
         _validate_criminal_stages(_normalize_stages(params["stage"]))
-        relationship = str(params.get("client_relationship") or "").strip()
-        if relationship == "本人" and str(params["defendant"]).strip() != str(params["plaintiff"]).strip():
-            raise ValidationError("本人委托要求委托人与犯罪嫌疑人/被告人为同一人")
-        if _is_placeholder(params["defendant"]):
-            raise ValidationError("刑事犯罪嫌疑人/被告人必须填写真实姓名")
-        if str(params["defendant"]).strip() == str(params["plaintiff"]).strip():
-            # 防止默认照搬委托人造假；本人委托凭明确的“本人”关系放行
-            if relationship != "本人":
-                raise ValidationError(
-                    "刑事犯罪嫌疑人/被告人不能默认等同于委托人；"
-                    "如确为本人委托，请将与被告人关系填写为“本人”"
-                )
+        _validate_criminal_relationship(params)
         crime = str(params["crime"]).strip()
         if _is_placeholder(crime):
             raise ValidationError("涉嫌罪名必须填写具体真实罪名")

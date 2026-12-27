@@ -167,6 +167,49 @@ test('两版出件与预检均拒绝空名单和刑事多签约方，保留民�
   }
 });
 
+test('刑事双方各一人时按有效姓名核对本人关系，授权书与留痕去掉空分隔项', async () => {
+  const client = '合成陈甲';
+  const other = '合成吴乙';
+  for (const contentVersion of ['legacy', '342']) {
+    const ctx = fixture();
+    const base = {
+      lawyerIds: [lawyer.id], contentVersion, caseType: 'criminal', crime: '盗窃罪', stage: '一审',
+      feeAmount: '8000', documentKinds: ['criminal_authorization']
+    };
+    for (const [plaintiff, defendant, clientRelationship] of [
+      [client, client + '、', '朋友'], ['；' + client, client, '朋友'], [client + ';', client + '、', ''],
+      [client, other + '、', '本人'], [client + '；', other, '本人']
+    ]) {
+      const input = { ...base, plaintiff, defendant, clientRelationship };
+      const check = await ctx.validate(input);
+      assert.equal(check.json().issues[0]?.field, 'clientRelationship', check.body);
+      const result = await ctx.generate(input);
+      assert.equal(result.statusCode, 400, result.body);
+      assert.equal(result.json().fieldPaths[0].field, 'clientRelationship');
+    }
+    ctx.untouched();
+    for (const [plaintiff, defendant, clientRelationship, printedDefendant] of [
+      [client, client, '本人', client], [client + '、', '；' + client, '本人', client],
+      [client, other, '朋友', other], ['; ' + client, other + '；', '朋友', other],
+      [client, other + '、合成周丙', '朋友', other + '、合成周丙']
+    ]) {
+      const input = { ...base, plaintiff, defendant, clientRelationship };
+      const check = await ctx.validate(input);
+      assert.equal(check.json().ok, true, check.body);
+      const result = await ctx.generate(input);
+      assert.equal(result.statusCode, 200, result.body);
+      const { files, recordId } = result.json();
+      const snapshot = ctx.records().find((record) => record.id === recordId)?.inputsSnapshot;
+      assert.deepEqual([snapshot?.plaintiff, snapshot?.defendant, snapshot?.clientRelationship], [client, printedDefendant, clientRelationship]);
+      const doc = await mammoth.extractRawText({ path: path.join(ctx.rootPath, files[0].relPath) });
+      assert.ok(doc.value.includes('委托人 ' + client));
+      assert.doesNotMatch(doc.value, /[；;、]\s*合成陈甲|合成陈甲[、；;]/);
+      if (clientRelationship === '本人') assert.doesNotMatch(doc.value, /是本人关系/);
+      else assert.ok(doc.value.includes('与在押人员 ' + printedDefendant + ' 是朋友关系'));
+    }
+  }
+});
+
 test('两版仅在出具法定代表人身份证明时要求多位委托方逐人核对，保留单家和仅出所函', async () => {
   const plaintiff = '合成合同管理公司、合成乙公司';
   const parties = plaintiff.split('、').map((name, i) => ({
