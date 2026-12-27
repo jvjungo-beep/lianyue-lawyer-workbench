@@ -5,6 +5,7 @@ import {
   CASE_BUSINESS_CATEGORY_LABELS,
   type CaseBusinessCategory,
   type CaseProfile,
+  type CaseProfileWriteCondition,
   type CaseWorkStatus,
   type DeadlineEditInput,
   type IncrementalScanConfig
@@ -340,7 +341,16 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
     }
     const before = getCaseRow(req.params.caseId);
     if (!before) return reply.code(404).send({ error: '案件不存在' });
-    const updated = updateCaseProfile(req.params.caseId, patch);
+    const conditional = ['expectedProfile', 'expectedDirectory', 'expectedTarget', 'targetDir']
+      .some(key => Object.hasOwn(body, key));
+    let updated: CaseProfile | null;
+    try {
+      updated = updateCaseProfile(req.params.caseId, patch, conditional ? body as unknown as CaseProfileWriteCondition : undefined);
+    } catch (error) {
+      const { statusCode, code, fields } = error as { statusCode?: number; code?: string; fields?: string[] };
+      if (!conditional || !statusCode) throw error;
+      return reply.code(statusCode).send({ error: (error as Error).message, code, fields });
+    }
     if (!updated) return reply.code(404).send({ error: '案件不存在' });
     try {
       recordManualProfileEditsIfChanged(req.params.caseId, before.profile, updated);
