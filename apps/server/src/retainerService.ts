@@ -11,7 +11,9 @@ import { assertCaseProfileExpected, caseEvents } from './caseManager.js';
 import { verifyCaseDirectory } from './caseDirectoryGuard.js';
 import { retainerProfileSnapshot, type RetainerTargetSnapshot } from '@litigation/shared';
 import { listLawyers, resolveLawyersByIds } from './lawyerService.js';
-import { atomicPublishImmutableFile, normalizeSyncPathNFC, withVerifiedSyncDirectory } from './nutstoreGuard.js';
+import {
+  atomicPublishImmutableFile, discardVerifiedSyncFile, normalizeSyncPathNFC, syncFileIdentity, withVerifiedSyncDirectory
+} from './nutstoreGuard.js';
 import { getRetainerTemplateRegistryVersion, selectRetainerTemplates, writeTemplateGenerationRecord } from './templateRegistry.js';
 import { collectRetainerFieldIssues, partyNameSeparatorIssue, resolveRetainerPartyNames, retainerCaseNoIssue } from './retainerValidation.js';
 
@@ -379,7 +381,7 @@ function uniqueTargetFile(target: RetainerTarget, fileName: string, sourceAbs: s
       // N5 会在建临时文件、硬链接发布和每次清理前复核。完成后也不能沿换主路径取文件属性。
       atomicPublishImmutableFile(candidate, data, target.checkDirectory);
       target.checkDirectory();
-      return { file: candidate, stat: fs.lstatSync(candidate), sha256 };
+      return { file: candidate, stat: fs.lstatSync(candidate, { bigint: true }), sha256 };
     } catch (error) {
       const { statusCode, code } = error as { statusCode?: number; code?: string };
       // 只有 N5 的无业务错误码同名冲突允许避让。目录冲突不能换一个文件名重试。
@@ -396,7 +398,7 @@ type RegisteredRetainerFile = RetainerGeneratedFile & { sha256: string };
 export function registerGeneratedDocs(target: RetainerTarget, result: GenerateJsonResult): RegisteredRetainerFile[] {
   const { caseId, targetDirAbs, targetInsideCase, targetRelDir } = target;
   const registered: RegisteredRetainerFile[] = [];
-  const attemptedFiles: Array<{ file: string; stat?: fs.Stats; sha256?: string }> = [];
+  const attemptedFiles: Array<{ file: string; stat?: fs.BigIntStats; sha256?: string }> = [];
   const newDocIds: string[] = [];
   const newDocs: CaseDocument[] = [];
   try {
@@ -424,7 +426,7 @@ export function registerGeneratedDocs(target: RetainerTarget, result: GenerateJs
           relPath,
           ext: path.extname(finalName).toLowerCase(),
           mimeType: DOCX_MIME,
-          sizeBytes: stat.size,
+          sizeBytes: Number(stat.size),
           sha256,
           pageCount: 0,
           parseStatus: 'ready',
@@ -458,6 +460,9 @@ export function registerGeneratedDocs(target: RetainerTarget, result: GenerateJs
         // 此时可能只写了隐藏文件，也可能已经建立正式链接。两者都不能按旧路径推断或清理。
         uncertainCode = code;
         rollbackErrors.push(`可能残留“${path.basename(error.target)}”或对应的隐藏临时文件`);
+        if (code === 'IMMUTABLE_PUBLISH_UNCERTAIN' && error.cause instanceof Error && error.cause.cause instanceof Error) {
+          rollbackErrors.push(error.cause.cause.message);
+        }
       } else {
         attemptedFiles.push({ file: error.target });
       }
@@ -472,17 +477,20 @@ export function registerGeneratedDocs(target: RetainerTarget, result: GenerateJs
         // 字段冲突仍可撤回本批，目录变更时绝不沿旧路径操作。
         withVerifiedSyncDirectory(path.dirname(file), target.checkDirectory, (dir) => {
           const stable = path.join(dir, path.basename(file));
-          const current = fs.lstatSync(stable, { throwIfNoEntry: false });
-          if (!current) return;
+          const current = fs.lstatSync(stable, { bigint: true, throwIfNoEntry: false });
+          if (!current) {
+            if (stat) rollbackErrors.push(`本批“${path.basename(file)}”已不在原位，请核对去向`);
+            return;
+          }
           // 只撤回本批已确认的原件，保留后来替换的同名稿件。
-          if (!stat?.ino || !current.isFile() || current.ino !== stat.ino || current.dev !== stat.dev ||
-              current.size !== stat.size || current.mtimeMs !== stat.mtimeMs ||
+          if (!stat?.ino || !sha256 || !current.isFile() || syncFileIdentity(current) !== syncFileIdentity(stat) ||
               crypto.createHash('sha256').update(fs.readFileSync(stable)).digest('hex') !== sha256) {
             rollbackErrors.push(`无法确认“${path.basename(file)}”的归属，已保留`);
             return;
           }
           target.checkDirectory();
-          fs.unlinkSync(stable);
+          discardVerifiedSyncFile(stable, syncFileIdentity(stat), sha256);
+          target.checkDirectory();
         });
       } catch (rollbackError) {
         rollbackErrors.push(`文件“${path.basename(file)}”：${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`);

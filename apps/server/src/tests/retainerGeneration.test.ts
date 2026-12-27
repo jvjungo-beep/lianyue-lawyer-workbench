@@ -391,11 +391,17 @@ test('发布后清理失败提示核对实际目标，只回滚本批可确认�
   fs.writeFileSync(replacement, '其他同名稿');
   fs.writeFileSync(target('所函.docx'), '原稿');
   const unlink = fs.unlinkSync.bind(fs);
-  let injected = false;
+  let injected = false, claimed = '';
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+    if (path.basename(String(from)).startsWith('.所函（2）.docx.')) claimed = String(to);
+    rename(from, to);
+  });
   t.mock.method(fs, 'unlinkSync', (file: fs.PathLike) => {
-    if (!injected && path.basename(String(file)).startsWith('.所函（2）.docx.')) {
+    if (!injected && String(file) === claimed) {
       injected = true;
       assert.ok(fs.existsSync(target('所函（2）.docx')));
+      assert.equal(fs.statSync(claimed).ino, fs.statSync(target('所函（2）.docx')).ino);
       // 模拟同名替换和原地编辑，只有未改动的证明仍可回滚。
       fs.renameSync(replacement, target('清单.docx'));
       fs.writeFileSync(target('委托.docx'), '已编辑的稿件');
@@ -727,13 +733,71 @@ test('M5-27 默认目录创建的最后时点换案，不能在乙案建目录',
   assert.equal(fs.existsSync(path.join(a.rootPath, parent, segment)), false);
 });
 
+test('M5-27 回滚读后及实际移走时换稿，保留本批、接手稿及另一案登记状态', t => {
+  const { readFileSync, renameSync, linkSync } = fs;
+  for (const phase of ['read', 'move', 'same', 'missing', 'normal']) {
+    const a = newCase(), b = newCase();
+    const name = '第一件.docx';
+    const source = path.join(root, '合成撤回-' + phase);
+    const file = path.join(a.rootPath, name), other = path.join(b.rootPath, name);
+    const peer = phase === 'same' ? '本批原件' : '乙案独立稿';
+    fs.writeFileSync(source, '本批原件');
+    fs.writeFileSync(other, peer);
+    let failed = false, hits = 0;
+    const replace = (from: unknown) => {
+      if (!failed || hits || typeof from !== 'string' || path.basename(from) !== name) return;
+      assert.equal(fs.statSync(path.dirname(from)).ino, fs.statSync(a.rootPath).ino);
+      assert.equal(readFileSync(file, 'utf8'), '本批原件');
+      hits++;
+      renameSync(file, file + '.batch');
+      if (phase !== 'missing') linkSync(other, file);
+    };
+    t.mock.method(fs, 'linkSync', (from: fs.PathLike, to: fs.PathLike) => {
+      if (path.basename(String(to)) === '第二件.docx') {
+        failed = true;
+        assert.equal(listDocuments(a.profile.caseId).length, 1);
+        if (phase === 'missing') replace(file);
+        throw new Error('第二件中断');
+      }
+      linkSync(from, to);
+    });
+    t.mock.method(fs, 'readFileSync', (...args: Parameters<typeof readFileSync>) => {
+      const bytes = readFileSync(...args);
+      if (phase === 'read') replace(args[0]);
+      return bytes;
+    });
+    t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+      if (phase === 'move' || phase === 'same') replace(from);
+      renameSync(from, to);
+    });
+    try {
+      const target = resolveRetainerTarget(a.profile.caseId, a.rootPath, a.rootPath);
+      assert.throws(() => registerGeneratedDocs(target, { success: true, files: { [name]: source, '第二件.docx': source } }),
+        phase === 'normal' ? /本批新增文件与索引已回滚.*第二件中断/ : /无法确认全部回滚.*核对.*原案.*第一件/);
+      assert.ok(failed);
+      assert.equal(hits, phase === 'normal' ? 0 : 1);
+      if (hits) assert.equal(readFileSync(file + '.batch', 'utf8'), '本批原件');
+      if (phase === 'normal' || phase === 'missing') assert.equal(fs.existsSync(file), false);
+      else {
+        assert.equal(fs.statSync(file).ino, fs.statSync(other).ino);
+        assert.equal(readFileSync(file, 'utf8'), peer);
+      }
+      assert.equal(readFileSync(other, 'utf8'), peer);
+      for (const { profile, rootPath } of [a, b]) {
+        assert.deepEqual(listDocuments(profile.caseId), []);
+        assert.deepEqual(listTemplateGenerationRecords(profile.caseId, rootPath), []);
+      }
+    } finally { t.mock.restoreAll(); }
+  }
+});
+
 test('M5-27 回滚最后时点换案，不尝试撤销乙案同名原稿', (t) => {
   const a = newCase(), b = newCase();
   const source = path.join(root, '合成撤回原件');
   const first = '首件.docx';
   fs.writeFileSync(source, '甲案本批');
   fs.writeFileSync(path.join(b.rootPath, first), '乙案原稿');
-  const { rmSync, unlinkSync, linkSync } = fs;
+  const { rmSync, unlinkSync, linkSync, renameSync } = fs;
   const target = resolveRetainerTarget(a.profile.caseId, a.rootPath, a.rootPath);
   const bId = fs.statSync(b.rootPath).ino;
   let swapped = false, wrong = 0;
@@ -749,6 +813,7 @@ test('M5-27 回滚最后时点换案，不尝试撤销乙案同名原稿', (t) =
   }
   t.mock.method(fs, 'rmSync', (...args: Parameters<typeof rmSync>) => { beforeRemove(args[0]); rmSync(...args); });
   t.mock.method(fs, 'unlinkSync', (file: fs.PathLike) => { beforeRemove(file); unlinkSync(file); });
+  t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => { beforeRemove(from); renameSync(from, to); });
   t.mock.method(fs, 'linkSync', (from: fs.PathLike, to: fs.PathLike) => {
     if (String(to).endsWith('第二件.docx')) throw new Error('合成第二件发布失败');
     linkSync(from, to);
