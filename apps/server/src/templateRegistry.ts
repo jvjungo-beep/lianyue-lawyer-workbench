@@ -170,6 +170,15 @@ function readableOutput(item: unknown): Output | undefined {
   return item as Output;
 }
 
+function outputDownloadUrl(file: Output): string | undefined {
+  const value = (file as Output & { downloadUrl?: unknown }).downloadUrl;
+  return typeof value === 'string' ? value : undefined;
+}
+
+function outputConflictKey(file: Output): string {
+  return (file.relPath.replaceAll('\\', '/') || '/' + file.fileName).normalize('NFC') + '\0' + (outputDownloadUrl(file) ?? '');
+}
+
 function mergeOutputs(first: CheckedRecord | undefined, next: CheckedRecord): CheckedRecord {
   if (!first) return next;
   const files = first.record.outputFiles;
@@ -240,6 +249,7 @@ export function readLegacyTemplateGenerationRecords(
     return [];
   }
   const records = new Map<string, CheckedRecord>();
+  const collected: CheckedRecord[] = [];
   const separate: RetainerTemplateGenerationRecord[] = [];
   let conflicts = 0;
   let unreadable = 0;
@@ -260,14 +270,59 @@ export function readLegacyTemplateGenerationRecords(
       if (valid.partial) warnings.push('旧版留痕中部分输出明细损坏，已保留可读明细和旧文件');
       // 下载需逐条核对同批次的不同有效版本，不能被展示合并顺序遮住。
       if (options?.separate) separate.push(valid.record);
-      else records.set(valid.record.id, mergeOutputs(records.get(valid.record.id), valid));
+      else collected.push(valid);
     } catch {
       unreadable++;
     }
   }
   if (conflicts) warnings.push(`已跳过 ${conflicts} 份旧版留痕冲突副本，原文件已保留，请核对`);
   if (unreadable) warnings.push(`有 ${unreadable} 份旧版留痕读取失败，原文件已保留`);
-  return options?.separate ? separate : [...records.values()].map(({ record }) => record);
+  if (options?.separate) return separate;
+
+  // 同案同下载地址同路径若存在多个有效摘要，不能按文件名顺序任选其一作为版本。
+  const digests = new Map<string, Set<string>>();
+  for (const { record } of collected) {
+    for (const file of record.outputFiles) {
+      if (!file.relPath || typeof file.sha256 !== 'string') continue;
+      const key = outputConflictKey(file);
+      const values = digests.get(key) ?? new Set<string>();
+      values.add(file.sha256.toLowerCase());
+      digests.set(key, values);
+    }
+  }
+  const ambiguousKeys = new Set<string>();
+  for (const [key, values] of digests) if (values.size > 1) ambiguousKeys.add(key);
+  let ambiguous = false;
+  const conflictLinks = new Set<string>();
+  for (const valid of collected) {
+    let conflicted = false;
+    const files: Output[] = [];
+    for (const file of valid.record.outputFiles) {
+      if (file.relPath && typeof file.sha256 === 'string' && ambiguousKeys.has(outputConflictKey(file))) {
+        conflicted = true;
+        const downloadUrl = outputDownloadUrl(file);
+        if (options?.unverifiedLinks && file.relPath && downloadUrl) {
+          const linkKey = [valid.record.caseId, valid.record.id, file.relPath, downloadUrl].join('\0');
+          if (!conflictLinks.has(linkKey)) {
+            conflictLinks.add(linkKey);
+            options.unverifiedLinks.push({
+              caseId: valid.record.caseId, batchId: valid.record.id, relPath: file.relPath, downloadUrl
+            });
+          }
+        }
+        continue;
+      }
+      files.push(file);
+    }
+    if (conflicted) ambiguous = true;
+    if (conflicted && !files.length) continue;
+    const kept = conflicted
+      ? { partial: valid.partial || files.length !== valid.record.outputFiles.length, record: { ...valid.record, outputFiles: files } }
+      : valid;
+    records.set(kept.record.id, mergeOutputs(records.get(kept.record.id), kept));
+  }
+  if (ambiguous) warnings.push('旧版留痕中同号旧记录摘要互相冲突，已保留归属但未认定版本');
+  return [...records.values()].map(({ record }) => record);
 }
 
 function sortTemplateGenerationRecords(records: RetainerTemplateGenerationRecord[]): RetainerTemplateGenerationRecord[] {

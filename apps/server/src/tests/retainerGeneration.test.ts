@@ -2124,3 +2124,266 @@ test('M5-27、33 只读库下本机精确行无独立凭据先拒写盘，登记
   assert.deepEqual(db.prepare('SELECT sha256 FROM retainer_download_evidence WHERE document_id=?').all(ordinaryDoc.id), []);
   assert.deepEqual(db.prepare('SELECT id FROM template_generation_records WHERE case_id=?').all(ordinary.profile.caseId), []);
 });
+
+test('M5-27、33 先列表遇同号互斥旧记录只保留空身份，不选中间稿且恢复原件补回', async (t) => {
+  const { default: Fastify } = await import('fastify');
+  const { registerSystemRoutes } = await import('../routes/system.js');
+  const { registerTemplateRoutes } = await import('../routes/templates.js');
+  const { templateGenerationRecordsDir } = await import('../templateRegistry.js');
+  const { Document, Packer, Paragraph } = await import('docx');
+  const { createHash } = await import('node:crypto');
+  const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+  const pack = (text: string) => Packer.toBuffer(new Document({ sections: [{ children: [new Paragraph(text)] }] }));
+  const db = getDb();
+  const app = Fastify();
+  t.after(() => app.close());
+  app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
+  registerSystemRoutes(app);
+  registerTemplateRoutes(app);
+  const get = (url: string) => app.inject({ url });
+
+  const fixture = async (generate: typeof generateRetainerDocuments, order: 'midFirst' | 'oldFirst', op: 'register' | 'word' | 'superdoc') => {
+    const { profile: { caseId }, rootPath } = newCase();
+    const [file] = (await generate({ ...civilRequest(caseId), documentKinds: ['law_firm_letter'] })).files;
+    const [doc] = listDocuments(caseId);
+    const [record] = listTemplateGenerationRecords(caseId, rootPath);
+    const id = doc.id.replace('doc_retainer_', 'doc_');
+    const base = '/api/documents/' + id, url = base + '/raw?download=1', preview = base + '/docx-preview';
+    const source = path.join(rootPath, file.relPath), dir = templateGenerationRecordsDir(rootPath);
+    const original = fs.readFileSync(source), oldSha = sha(original);
+    const historyJson = JSON.stringify(record).replaceAll(doc.id, id);
+    const history = JSON.parse(historyJson) as { outputFiles: Array<{ downloadUrl: string; sha256: string }> };
+    assert.equal(history.outputFiles[0].downloadUrl, url);
+    assert.equal(history.outputFiles[0].sha256, oldSha);
+    db.prepare('UPDATE documents SET id=? WHERE id=?').run(id, doc.id);
+    db.prepare('DELETE FROM template_generation_records WHERE id=?').run(record.id);
+    const middleBytes = await pack('合成中间稿' + order + op + caseId);
+    fs.writeFileSync(source, middleBytes);
+    const middleResponse = await app.inject({ method: 'POST', url: '/api/cases/' + caseId + '/register-file',
+      payload: { relPath: file.relPath, previewOnly: true } });
+    assert.equal(middleResponse.statusCode, 200, middleResponse.body);
+    const middleSha = sha(middleBytes);
+    assert.equal(middleResponse.json().document.id, id);
+    assert.equal(middleResponse.json().document.sha256, middleSha);
+    assert.notEqual(middleSha, oldSha);
+    fs.mkdirSync(dir, { recursive: true });
+    const midFile = path.join(dir, order === 'midFirst' ? 'a-mid.json' : 'z-mid.json');
+    const oldFile = path.join(dir, order === 'midFirst' ? 'z-old.json' : 'a-old.json');
+    const midJson = historyJson.replaceAll(oldSha, middleSha);
+    assert.notEqual(midJson, historyJson);
+    fs.writeFileSync(midFile, midJson);
+    fs.writeFileSync(oldFile, historyJson);
+    const expectedOrder = order === 'midFirst' ? ['a-mid.json', 'z-old.json'] : ['a-old.json', 'z-mid.json'];
+    assert.deepEqual(fs.readdirSync(dir).filter((name) => name.endsWith('.json')), expectedOrder);
+    const caseDir = () => fs.readdirSync(rootPath, { recursive: true }).sort()
+      .filter((name) => fs.statSync(path.join(rootPath, String(name))).isFile())
+      .map((name) => [String(name), sha(fs.readFileSync(path.join(rootPath, String(name))))]);
+    const receipts = () => (db.prepare('SELECT sha256 FROM retainer_download_evidence WHERE document_id=?').all(id) as Array<{ sha256: string }>).map((r) => r.sha256);
+    const localRows = () => db.prepare('SELECT id, output_files_json FROM template_generation_records WHERE case_id=?').all(caseId) as Array<Record<string, unknown>>;
+    return { caseId, rootPath, file, id, base, url, preview, source, dir, midFile, oldFile, midJson, historyJson,
+      original, oldSha, middleBytes, middleSha, caseDir, receipts, localRows };
+  };
+
+  type InjectResponse = Awaited<ReturnType<typeof app.inject>>;
+  const assertListBlocked = async (response: InjectResponse) => {
+    assert.equal(response.statusCode, 200, response.body);
+    assert.equal(response.json().degraded, true);
+    assert.match((response.json().warnings as string[]).join(''), /冲突/);
+    assert.deepEqual(response.json().records, []);
+  };
+
+  const runFlow = async (generate: typeof generateRetainerDocuments, order: 'midFirst' | 'oldFirst', op: 'register' | 'word' | 'superdoc', directFirst: boolean) => {
+    const x = await fixture(generate, order, op);
+    const untouched = x.caseDir();
+    if (directFirst) {
+      assert.equal((await get(x.url)).statusCode, 409);
+      assert.deepEqual(x.receipts(), ['']);
+      assert.deepEqual(x.localRows(), []);
+      assert.deepEqual(x.caseDir(), untouched);
+      const midPreview = await get(x.preview + '?currentSha=' + x.middleSha);
+      assert.equal(midPreview.statusCode, 200);
+      assert.deepEqual(midPreview.rawPayload, x.middleBytes);
+      assert.deepEqual(x.receipts(), ['']);
+    }
+    const list = await get('/api/cases/' + x.caseId + '/template-generations');
+    await assertListBlocked(list);
+    assert.deepEqual(x.receipts(), ['']);
+    assert.deepEqual(x.localRows(), []);
+    assert.deepEqual(x.caseDir(), untouched);
+    assert.equal(fs.readFileSync(x.midFile, 'utf8'), x.midJson);
+    assert.equal(fs.readFileSync(x.oldFile, 'utf8'), x.historyJson);
+
+    assert.equal((await get(x.url)).statusCode, 409);
+    assert.equal((await get(x.base + '/raw')).statusCode, 409);
+    assert.equal((await get(x.preview)).statusCode, 409);
+    assert.equal((await get(x.preview + '?currentSha=' + x.oldSha)).statusCode, 409);
+    assert.deepEqual((await get(x.preview + '?currentSha=' + x.middleSha)).rawPayload, x.middleBytes);
+    assert.deepEqual(x.receipts(), ['']);
+
+    const midParked = x.midFile + '.offline';
+    const oldParked = x.oldFile + '.offline';
+    fs.renameSync(x.midFile, midParked);
+    fs.renameSync(x.oldFile, oldParked);
+    for (const route of [x.url, x.base + '/raw', x.preview, x.preview + '?currentSha=' + x.oldSha]) {
+      assert.equal((await get(route)).statusCode, 409, route);
+    }
+    assert.deepEqual((await get(x.preview + '?currentSha=' + x.middleSha)).rawPayload, x.middleBytes);
+    assert.deepEqual(x.receipts(), ['']);
+    assert.deepEqual(x.localRows(), []);
+
+    const thirdBytes = await pack('合成第三稿' + order + op + x.caseId);
+    const thirdResponse = op === 'register'
+      ? await (async () => { fs.writeFileSync(x.source, thirdBytes); return app.inject({ method: 'POST', url: '/api/cases/' + x.caseId + '/register-file', payload: { relPath: x.file.relPath, previewOnly: true } }); })()
+      : op === 'word'
+        ? await app.inject({ method: 'PUT', url: x.base + '/word-content', payload: { text: '合成第三稿' + order + op + x.caseId, expectedSha: x.middleSha } })
+        : await app.inject({ method: 'PUT', url: x.base + '/superdoc-file', payload: thirdBytes,
+          headers: { 'content-type': 'application/octet-stream', 'x-source-sha': x.middleSha } });
+    assert.equal(thirdResponse.statusCode, 200, thirdResponse.body);
+    const diskThird = fs.readFileSync(x.source), thirdSha = sha(diskThird);
+    assert.equal(thirdResponse.json().document.id, x.id);
+    assert.equal(thirdResponse.json().document.sha256, thirdSha);
+    assert.notEqual(thirdSha, x.middleSha);
+    assert.notEqual(thirdSha, x.oldSha);
+    assert.deepEqual(x.receipts(), ['']);
+    assert.deepEqual(x.localRows(), []);
+    if (op !== 'register') {
+      const backupDir = path.join(x.rootPath, '.litigation_index', 'word-backups');
+      const backups = fs.readdirSync(backupDir).sort();
+      assert.equal(backups.length, 1);
+      assert.deepEqual(fs.readFileSync(path.join(backupDir, backups[0])), x.middleBytes);
+    }
+    for (const route of [x.url, x.base + '/raw', x.preview, x.preview + '?currentSha=' + x.oldSha, x.preview + '?currentSha=' + x.middleSha]) {
+      assert.equal((await get(route)).statusCode, 409, route);
+    }
+    assert.deepEqual((await get(x.preview + '?currentSha=' + thirdSha)).rawPayload, diskThird);
+    assert.deepEqual(x.receipts(), ['']);
+    assert.deepEqual(x.localRows(), []);
+
+    fs.renameSync(oldParked, x.oldFile);
+    fs.writeFileSync(x.source, x.original);
+    const restored = await app.inject({ method: 'POST', url: '/api/cases/' + x.caseId + '/register-file',
+      payload: { relPath: x.file.relPath, previewOnly: true } });
+    assert.equal(restored.statusCode, 200, restored.body);
+    assert.equal(restored.json().document.id, x.id);
+    assert.equal(restored.json().document.sha256, x.oldSha);
+    const oldDownload = await get(x.url);
+    assert.equal(oldDownload.statusCode, 200, oldDownload.body);
+    assert.deepEqual(oldDownload.rawPayload, x.original);
+    assert.deepEqual(x.receipts(), [x.oldSha]);
+    assert.deepEqual((await get(x.preview + '?currentSha=' + x.oldSha)).rawPayload, x.original);
+    assert.equal((await get(x.preview + '?currentSha=' + x.middleSha)).statusCode, 409);
+    assert.deepEqual(x.localRows(), []);
+
+    fs.renameSync(midParked, x.midFile);
+    assert.equal((await get(x.url)).statusCode, 409);
+    assert.equal((await get(x.base + '/raw')).statusCode, 409);
+    assert.deepEqual(x.receipts(), [x.oldSha]);
+    assert.equal(fs.readFileSync(x.oldFile, 'utf8'), x.historyJson);
+    const conflictList = await get('/api/cases/' + x.caseId + '/template-generations');
+    await assertListBlocked(conflictList);
+    assert.deepEqual(x.receipts(), [x.oldSha]);
+    assert.deepEqual(x.localRows(), []);
+    assert.equal(fs.readFileSync(x.midFile, 'utf8'), x.midJson);
+    assert.equal(fs.readFileSync(x.oldFile, 'utf8'), x.historyJson);
+    fs.renameSync(x.midFile, midParked);
+    assert.deepEqual((await get(x.url)).rawPayload, x.original);
+    assert.equal((await get(x.base + '/raw')).statusCode, 200);
+    assert.deepEqual(x.receipts(), [x.oldSha]);
+  };
+
+  for (const generate of [generateRetainer342Documents, generateRetainerDocuments]) {
+    for (const order of ['midFirst', 'oldFirst'] as const) {
+      for (const op of ['register', 'word', 'superdoc'] as const) {
+        await runFlow(generate, order, op, false);
+      }
+    }
+    await runFlow(generate, 'midFirst', 'word', true);
+  }
+});
+
+test('M5-27、33 互斥旧记录列表在只读库或凭据写失败时明确降级且无副作用', async (t) => {
+  const { default: Fastify } = await import('fastify');
+  const { registerSystemRoutes } = await import('../routes/system.js');
+  const { registerTemplateRoutes } = await import('../routes/templates.js');
+  const { templateGenerationRecordsDir } = await import('../templateRegistry.js');
+  const { Document, Packer, Paragraph } = await import('docx');
+  const { createHash } = await import('node:crypto');
+  const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+  const pack = (text: string) => Packer.toBuffer(new Document({ sections: [{ children: [new Paragraph(text)] }] }));
+  const db = getDb();
+  const app = Fastify();
+  t.after(() => app.close());
+  registerSystemRoutes(app);
+  registerTemplateRoutes(app);
+  for (const generate of [generateRetainer342Documents, generateRetainerDocuments]) {
+    for (const mode of ['readonly', 'writeFail'] as const) {
+      const { profile: { caseId }, rootPath } = newCase();
+      const [file] = (await generate({ ...civilRequest(caseId), documentKinds: ['law_firm_letter'] })).files;
+      const [doc] = listDocuments(caseId);
+      const [record] = listTemplateGenerationRecords(caseId, rootPath);
+      const id = doc.id.replace('doc_retainer_', 'doc_');
+      const base = '/api/documents/' + id, url = base + '/raw?download=1';
+      const source = path.join(rootPath, file.relPath), dir = templateGenerationRecordsDir(rootPath);
+      const original = fs.readFileSync(source), oldSha = sha(original);
+      const historyJson = JSON.stringify(record).replaceAll(doc.id, id);
+      db.prepare('UPDATE documents SET id=? WHERE id=?').run(id, doc.id);
+      db.prepare('DELETE FROM template_generation_records WHERE id=?').run(record.id);
+      const middleBytes = await pack('合成互斥中间稿' + mode + caseId);
+      fs.writeFileSync(source, middleBytes);
+      const middle = await app.inject({ method: 'POST', url: '/api/cases/' + caseId + '/register-file',
+        payload: { relPath: file.relPath, previewOnly: true } });
+      assert.equal(middle.statusCode, 200, middle.body);
+      const middleSha = sha(middleBytes);
+      assert.equal(middle.json().document.sha256, middleSha);
+      fs.mkdirSync(dir, { recursive: true });
+      const midFile = path.join(dir, 'a-mid.json'), oldFile = path.join(dir, 'z-old.json');
+      const midJson = historyJson.replaceAll(oldSha, middleSha);
+      fs.writeFileSync(midFile, midJson);
+      fs.writeFileSync(oldFile, historyJson);
+      const snapshot = () => ({
+        files: fs.readdirSync(rootPath, { recursive: true }).sort()
+          .filter((name) => fs.statSync(path.join(rootPath, String(name))).isFile())
+          .map((name) => [String(name), sha(fs.readFileSync(path.join(rootPath, String(name))))]),
+        doc: listDocuments(caseId).find((d) => d.id === id)!,
+        ev: db.prepare('SELECT sha256 FROM retainer_download_evidence WHERE document_id=?').all(id),
+        local: db.prepare('SELECT id, output_files_json FROM template_generation_records WHERE case_id=?').all(caseId),
+        mid: fs.readFileSync(midFile, 'utf8'),
+        old: fs.readFileSync(oldFile, 'utf8')
+      });
+      const before = snapshot();
+      if (mode === 'readonly') {
+        db.exec('PRAGMA query_only=ON');
+        try {
+          const listed = await app.inject({ url: '/api/cases/' + caseId + '/template-generations' });
+          assert.equal(listed.statusCode, 200, listed.body);
+          assert.equal(listed.json().degraded, true);
+          assert.match((listed.json().warnings as string[]).join(''), /冲突/);
+          assert.deepEqual(listed.json().records, []);
+          assert.deepEqual(snapshot(), before);
+        } finally { db.exec('PRAGMA query_only=OFF'); }
+      } else {
+        db.exec("CREATE TEMP TRIGGER block_evidence_insert BEFORE INSERT ON retainer_download_evidence BEGIN SELECT RAISE(ABORT,'synthetic evidence write failure'); END");
+        try {
+          const listed = await app.inject({ url: '/api/cases/' + caseId + '/template-generations' });
+          assert.equal(listed.statusCode, 200, listed.body);
+          assert.equal(listed.json().degraded, true);
+          assert.match((listed.json().warnings as string[]).join(''), /冲突/);
+          assert.deepEqual(listed.json().records, []);
+          assert.deepEqual(snapshot(), before);
+        } finally { db.exec('DROP TRIGGER block_evidence_insert'); }
+      }
+      const listed = await app.inject({ url: '/api/cases/' + caseId + '/template-generations' });
+      assert.equal(listed.statusCode, 200, listed.body);
+      assert.equal(listed.json().degraded, true);
+      assert.match((listed.json().warnings as string[]).join(''), /冲突/);
+      assert.deepEqual(listed.json().records, []);
+      assert.deepEqual((db.prepare('SELECT sha256 FROM retainer_download_evidence WHERE document_id=?').all(id) as Array<{ sha256: string }>).map((r) => r.sha256), ['']);
+      assert.deepEqual(db.prepare('SELECT id FROM template_generation_records WHERE case_id=?').all(caseId), []);
+      assert.equal(fs.readFileSync(midFile, 'utf8'), midJson);
+      assert.equal(fs.readFileSync(oldFile, 'utf8'), historyJson);
+      fs.renameSync(midFile, midFile + '.offline');
+      fs.renameSync(oldFile, oldFile + '.offline');
+      assert.equal((await app.inject({ url })).statusCode, 409);
+    }
+  }
+});
