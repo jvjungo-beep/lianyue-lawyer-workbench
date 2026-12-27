@@ -11,9 +11,10 @@ const HEARING_NEGATED = /取消|改期|延期|原定|另行通知|已开庭|[已
 const HEARING_SCHEDULE = /定于|将于|安排于|拟于|^现改期至|开庭日期|开庭时间|庭审时间|到庭时间|传唤时间|应到时间|应到日期|请.{0,20}到庭/;
 const ISSUE_DATE = /(?:签发|落款|印发|发出|制发|送达)(?:日期|时间)?[：:\s为]*20\d{2}/;
 const HEARING_REFERENCE = /^(?:本次|该次|此次|上述|本案)/;
-const HEARING_SUBJECT = /^(?:开庭|庭审|庭前会议|听证|庭询|法庭调查)(?!(?:会|的|相关|证据)*(?:材料|申请|证据))/;
+// “取消开庭前提交材料的要求”中，开庭只是提交的时间限定。
+const HEARING_SUBJECT = /^(开庭|庭审|庭前会议|听证|庭询|法庭调查)(?!(?:会|的|相关|证据)*(?:材料|申请|证据)|前(?:提交|补交|递交))(?:时间|日期)?/;
 const RESCINDED_NEXT = /^(?:因故|现已|已|现|决定|予以)*(?:取消|改期|延期|另行通知)/;
-const NEW_DATE = /^(?:(?:本次|该次|此次|上述|本案)?(?:开庭|庭审|庭前会议|听证|庭询|法庭调查))?(?:因故|现已|已|现|决定|予以)*(?:改期|延期)至(?=\s*20\d{2})/;
+const NEW_DATE = /^(?:(?:本次|该次|此次|上述|本案)?(?:开庭|庭审|庭前会议|听证|庭询|法庭调查)(?:时间|日期)?)?(?:因故|现已|已|现|决定|予以)*(?:改期|延期)至(?=\s*20\d{2})/;
 const COMPLETED_HEARING_DOC_RE = /(?:民事|行政|刑事)?(?:判决书|裁定书|调解书|庭审笔录|询问笔录|谈话笔录)/;
 
 /** PDF 换行常把中文词拆成「进 行」「定 于」，展示前折叠中文之间的空格。 */
@@ -35,7 +36,7 @@ function hearingClauses(page: DocumentPage) {
       .map(item => cleanCjkSpaces(item) || '').filter(Boolean);
     for (let index = 0; index < pieces.length; index++) {
       let context = pieces[index];
-      if (/^(?:因故|(?:本次|该次|此次|上述|本案)?(?:开庭(?:审理)?|庭审|庭前会议|听证|庭询|法庭调查)(?:因故)?)$/.test(context)
+      if (/^(?:因故|(?:本次|该次|此次|上述|本案)?(?:开庭(?:审理)?|庭审|庭前会议|听证|庭询|法庭调查)(?:时间|日期)?(?:因故)?)$/.test(context)
           && RESCINDED_NEXT.test(pieces[index + 1] || '')) {
         context += pieces[++index];
       }
@@ -52,13 +53,13 @@ function hearingClauses(page: DocumentPage) {
 function rescindsHearing(next: string, title: string, acrossPages: boolean): boolean {
   // “本次开庭已取消”和“因故取消本次开庭”只核对动作前后的事项，保留后续说明。
   const clause = next.split(/[，,]/, 1)[0].replace(/^因故/, '').replace(HEARING_REFERENCE, '');
-  const before = clause.match(HEARING_SUBJECT)?.[0] || '';
-  const afterSubject = clause.slice(before.length).replace(/^审理/, '');
+  const before = clause.match(HEARING_SUBJECT);
+  const afterSubject = clause.slice(before?.[0].length ?? 0).replace(/^审理/, '');
   const action = afterSubject.match(RESCINDED_NEXT)?.[0];
   if (!action) return false;
   const rest = afterSubject.slice(action.length);
   if (/^(?:申请|材料|要求)/.test(rest)) return false;
-  const subject = before || rest.replace(HEARING_REFERENCE, '').match(HEARING_SUBJECT)?.[0];
+  const subject = before?.[1] || rest.replace(HEARING_REFERENCE, '').match(HEARING_SUBJECT)?.[1];
   if (acrossPages && (!subject || !/(?:本次|该次|此次|上述|本案)/.test(next))) return false;
   if (subject) return (subject === '庭审' ? '开庭' : subject) === title;
   if (NEW_DATE.test(next) && hearingTitle(rest)) return hearingTitle(rest) === title;

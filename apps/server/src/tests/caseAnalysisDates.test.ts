@@ -88,6 +88,26 @@ test('同项撤销允许标点和折行，别项撤销及延期申请不影响�
   assert.equal(across?.eventDate, '2027-04-08');
 });
 
+test('开庭时间或日期改期后只取新安排，取消庭前提交要求仍保留原庭期', () => {
+  const first = '本院定于2027年4月3日9时开庭审理。';
+  for (const name of ['本次开庭时间', '本次开庭日期']) {
+    for (const link of ['', '，', '\n']) {
+      assert.equal(hearing(first + name + link + '已取消。'), undefined);
+      for (const change of ['改期至2027年4月8日9时。', '已取消。现改期至2027年4月8日9时开庭审理。']) {
+        const candidate = hearing(first + name + link + change);
+        assert.equal(candidate?.eventDate, '2027-04-08', name + link + change);
+        assert.equal(candidate?.eventTime, '09:00');
+        assert.match(candidate?.quote || '', /4月8日/);
+        assert.doesNotMatch(candidate?.quote || '', /4月3日/);
+      }
+    }
+  }
+  for (const clause of ['取消开庭前提交材料的要求', '取消本次开庭前提交材料的要求', '取消开庭前递交证据的要求',
+    '本次庭前会议时间已取消', '本次开庭时间延期申请已收到']) {
+    assert.equal(hearing(first + clause + '。')?.quote, first.slice(0, -1), clause);
+  }
+});
+
 test('接收申请、提交材料的日期不生成到庭候选，实际举行安排保留', () => {
   for (const kind of ['听证', '庭前会议', '法庭调查', '开庭', '庭询']) {
     for (const paperwork of ['提交' + kind + '证据材料', '收到' + kind + '申请', '接收申请' + kind + '的函件']) {
