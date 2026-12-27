@@ -58,3 +58,44 @@ test('M6-53、54 收件确认后只登记已选的现行安排和明示期限', 
     }
   }
 });
+
+test('M6-54 补交材料、请求查封和法院措施分开，申请人身份不吞同句多个对象', async () => {
+  const home = '另对被申请人乙方名下房产采取查封措施，期限至2028年4月19日';
+  const bank = '同时对申请人甲方银行账户采取冻结措施，从2027年3月9日（含）至2028年3月10日（含）';
+  const houseOnly = [['2028-04-19', '不动产']];
+  const both = [...houseOnly, ['2028-03-10', '银行存款']];
+  for (const { text, expected, skip } of [
+    { text: '请补交财产保全申请材料，' + home, expected: houseOnly },
+    { text: '请补交财产保全申请材料，' + home + '，' + bank, expected: both },
+    { text: '请补交财产保全申请材料，' + home + '，' + bank.replace('2027', '2029'), expected: houseOnly },
+    { text: '申请人甲请求查封乙方房产，期限至2028年4月19日，本院依法冻结被申请人银行存款，期限至2028年3月10日',
+      expected: both.slice(1) },
+    { text: '申请人申请冻结被申请人存款，并查封乙方房产，期限至2028年4月19日', expected: [] },
+    { text: '申请人民法院查封乙方房产，期限至2028年4月19日', expected: [] },
+    { text: '本院根据申请人的申请依法查封乙方房产，期限至2028年4月19日', expected: houseOnly },
+    { text: '请补交财产保全申请材料，' + home + '，' + bank, expected: both, skip: true }
+  ]) {
+    const { profile: { caseId } } = createNewCase({ caseName: '合成措施确认' });
+    const [item] = await analyzeIntakeFiles({
+      files: [{ filename: '合成通知.txt', buffer: Buffer.from(text), mimetype: 'text/plain' }],
+      manualCaseId: caseId, mode: 'manual', forceMineru: false
+    });
+    const rows = () => getDb().prepare('SELECT event_date, property_summary FROM deadlines WHERE case_id=? ORDER BY event_date DESC')
+      .all(caseId).map(row => [row.event_date, row.property_summary]);
+    assert.deepEqual(rows(), []);
+    const staged = getStagedIntakeItem(item.intakeId)!.preservationExpiries!;
+    assert.deepEqual(staged.map(e => [e.eventDate, e.propertySummary]), expected, text);
+    for (const entry of staged) {
+      assert.ok(text.includes(entry.quote));
+      assert.doesNotMatch(entry.quote, /补交|请求/);
+      assert.doesNotMatch(entry.quote, entry.propertySummary === '不动产' ? /银行/ : /房产/);
+    }
+    const res = await app.inject({
+      method: 'POST', url: '/api/intake/commit',
+      payload: { assignments: [{ intakeId: item.intakeId, caseId, targetFolderPath: item.targetFolderPath, confirmPreservation: !skip }] }
+    });
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.json().results[0].ok, true);
+    assert.deepEqual(rows(), skip ? [] : expected, text);
+  }
+});

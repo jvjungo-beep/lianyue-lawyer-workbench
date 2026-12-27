@@ -51,7 +51,9 @@ function joinPreservationLines(text: string): string {
       !PRINTED_DATE.test(previous.slice(previous.lastIndexOf(action))) && !PRESERVATION_RELEASED_RE.test(previous);
     const continuesRequest = /(?:补交|补正|补充提交|补缴|提交|递交)(?:以下|下列|上述)?(?:财产)?(?:保全(?:申请)?)?$/.test(previous)
       && /^\s*(?:(?:财产)?保全)?(?:申请书|申请材料|材料)/.test(line);
-    if (continuesMeasure || continuesRequest) {
+    const requestAction = /(?:申请|请求|要求|提请|拟请)\s*$/.test(previous) &&
+      /^\s*(?:对|查封|冻结|扣押|保全)/.test(line);
+    if (continuesMeasure || continuesRequest || requestAction) {
       lines[lines.length - 1] += ' ' + line.trimStart();
     } else {
       lines.push(line);
@@ -137,7 +139,8 @@ export function extractPreservationExpiries(pages: DocumentPage[]): Preservation
         PROSE_RE.lastIndex = 0;
         while ((match = PROSE_RE.exec(segment)) !== null) {
           // “补交保全申请材料”中的动作在“保全”前，核对本条至日期为止的文字。
-          if (PROCEDURAL_DEADLINE_RE.test(segment.slice(0, PROSE_RE.lastIndex).replace(/\s+/g, ''))) continue;
+          const context = segment.slice(0, PROSE_RE.lastIndex).replace(/\s+/g, '');
+          if (PROCEDURAL_DEADLINE_RE.test(context) || requestsMeasure(context)) continue;
           const expiry = toIsoDate(match[1], match[2], match[3]);
           if (!expiry) continue;
           const start = match[0].match(DECLARED_START) ?? match[0].match(RANGE_START);
@@ -160,14 +163,26 @@ export function extractPreservationExpiries(pages: DocumentPage[]): Preservation
   return results;
 }
 
+/** “申请人”及“被申请人”是主体，“申请人民法院查封”仍是请求。
+ *  法院已根据申请作出的措施，不能把其中的申请依据当成未决请求。 */
+function measureAction(value: string) {
+  return value.replace(/\s/g, '').replace(/申请人(?!民法院)/g, '当事人')
+    .replace(/(?:根据|依照|应当事人|依(?=当事人|申请|请求))[^，,。；;]{0,32}?(?:申请|请求)(?=，|,|$|本院|法院|已|依法|现|裁定|决定|对|查封|冻结|扣押)/g, '')
+    .replace(/(?:准许|准予)[^，,。；;]{0,32}?申请(?=，|,|$)/g, '');
+}
+
+function requestsMeasure(value: string) {
+  return /申请(?!获准|已获准|书|材料)|请求|要求|拟请|提请|(?:请|拟)(?:对|查封|冻结|扣押|保全)/.test(measureAction(value));
+}
+
 /** “本院依法查封房产”和“另对房产采取查封措施”都是新的措施，不能继承前项的补件动作。 */
 function beginsMeasure(value: string) {
   const clause = value.replace(/\s/g, '');
-  if (PROCEDURAL_DEADLINE_RE.test(clause)) return false;
-  const action = clause.replace(/^(?:本院|法院|依法|另行|另|同时|并|现|已|继续|决定|裁定|予以|采取)+/, '');
+  if (PROCEDURAL_DEADLINE_RE.test(clause) || requestsMeasure(clause)) return false;
+  const action = measureAction(clause).replace(/^(?:本院|法院|依法|另行|另|同时|并|现|已|继续|决定|裁定|予以|采取)+/, '');
   if (/^(?:续封|轮候查封|查封|冻结|扣押|保全)(?!期限|期间|到期|止|申请|材料)/.test(action)) return true;
   return /^对[^，,。；;]{1,64}?(?:依法|予以|采取|进行)?(?:查封|冻结|扣押|保全)(?!期限|期间|到期|止|申请|材料)/.test(action) &&
-    !/申请|请求|拟请|解除|撤销/.test(action);
+    !/解除|撤销/.test(action);
 }
 
 /**
@@ -176,8 +191,8 @@ function beginsMeasure(value: string) {
  */
 function splitPreservationClauses(text: string): string[] {
   const result: string[] = [];
-  for (const sentence of text.split(/\n|(?=(?:并|同时|另)(?:查封|冻结|扣押|保全)(?!期限|期间))/)) {
-    const tokens = sentence.split(/([，,])/);
+  for (const sentence of text.split(/\n/)) {
+    const tokens = sentence.split(/([，,]|(?<=[日止）)\d])(?=(?:并|同时|另)(?:对|查封|冻结|扣押|保全)(?!期限|期间)))/);
     let current = tokens[0] || '';
     for (let index = 1; index < tokens.length; index += 2) {
       const separator = tokens[index];
@@ -185,7 +200,12 @@ function splitPreservationClauses(text: string): string[] {
       // 只在后段出现新的保全动作时拆逗号；排除「查封期限/期间/到期/止」这类同一动作的补充说明。
       const newObject = PRINTED_DATE.test(current) && /至/.test(current) &&
         /(?:查封|冻结|扣押|保全)/.test(next) && Boolean(classifyProperty(next));
-      if (newObject || beginsMeasure(next)) {
+      // “请求冻结并查封”共用申请动作，直至法院另行作出措施。补交材料只约束本项。
+      const awaiting = !PROCEDURAL_DEADLINE_RE.test(current) && requestsMeasure(current);
+      const courtAction = /^(?:另行|同时|并|另)?(?:本院|法院|裁定|决定|已)/.test(next.trim());
+      const newRequest = requestsMeasure(next) && /查封|冻结|扣押|保全/.test(next);
+      const followingSubmission = PRINTED_DATE.test(current) && PROCEDURAL_DEADLINE_RE.test(next);
+      if (newRequest || followingSubmission || ((newObject || beginsMeasure(next)) && (!awaiting || courtAction))) {
         if (current.trim()) result.push(current.trim());
         current = next;
       } else {
