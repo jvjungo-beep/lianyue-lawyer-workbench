@@ -111,12 +111,14 @@ def _asks_stance(question):
         return False
     ask = re.sub(r'\s+', '', question.get('ask', ''))
     # The choice must be the object of the question, not merely its topic.
+    choice = r'(?:甲方(?:[、，,／/]?(?:还是|或是|或)|[、，,／/])乙方|乙方(?:还是|或|[、，,／/])甲方)'
+    end = r'(?:的?(?:审查)?立场|的?视角|的?利益)?(?=[?？。；;（(，,、/／]|还是|或者|或保持|$)'
     return bool(re.search(
         r'(?:代表|代理|受托于|站在|服务于|您是|你是|立场[为是]?|选择)[:：]?'
-        r'(?:哪一?方|谁|何方|(?:甲方(?:[、，,/]?(?:还是|或是|或)|[、，,/])乙方|乙方(?:还是|或|[、，,/])甲方))'
-        r'|(?:是否|还是|或是|请选择|只需)(?:仍|仅|只|需|希望|要求|保持|采用|选择|按|进行|做|继续)*'
-        r'(?:通用|中立|双视角|双方视角)'
-        r'|(?:甲方|乙方)[、，,/或](?:甲方|乙方)[、，,/或](?:还是)?(?:通用|中立|双视角)', ask))
+        r'(?:哪一?方|谁|何方|' + choice + ')' + end
+        + r'|(?:是否|还是|或是|请选择|只需)(?:仍|仅|只|需|希望|要求|保持|采用|选择|按|进行|做|继续)*'
+        r'(?:通用|中立|双视角|双方视角)(?:双视角|审查|模式|分析|意见|的?审查模式)*' + end
+        + r'|' + choice + r'[、，,／/或](?:还是)?(?:通用|中立|双视角)', ask))
 
 
 def _both_sides(finding):
@@ -124,10 +126,19 @@ def _both_sides(finding):
     text = re.sub(r'\s+', '', text)
     # Exclude empty labels and mere party lists. A common impact is valid.
     text = re.sub(r'[甲乙]方(?:影响)?[：:]?(?:暂无|待定|待核对|待补充)(?=[，。；]|$)', '', text)
-    if re.search(r'(?:双方|甲乙两方|甲乙方|甲方[、与和及]乙方)(?:均|都|共同|各自|同样|同等|皆|需|应|可|将|难|面临|无法|承担|存在|有)', text):
+    if re.search(r'(?:双方|甲乙两方|甲乙方|甲方[、与和及]乙方)(?:的[^，。；、]{1,20})?'
+                 r'(?:均|都|共同|各自|同样|同等|皆|需|应|可|将|难|面临|无法|承担|存在|有|受|缺乏|容易|易)[^，。；、]{2,}', text):
         return True
     return all(re.search(side + r'(?!(?:影响)?[：:]?[，。；、]|$)[：:]?[^，。；、：:]{2,}', text)
                for side in ('甲方', '乙方'))
+
+
+def _takes_side(value):
+    if isinstance(value, dict):
+        return any(_takes_side(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_takes_side(item) for item in value)
+    return isinstance(value, str) and bool(_PARTISAN.search(re.sub(r'[\s\u200b\ufeff]+', '', value)))
 
 
 def _generic_errors(findings, questions, edits, comments, *, final):
@@ -147,7 +158,7 @@ def _generic_errors(findings, questions, edits, comments, *, final):
         for key in ('issue', 'ask', 'why_it_matters'):
             comments[f'questions[{i}].{key}'] = question.get(key)
     for field, value in comments.items():
-        if _PARTISAN.search(re.sub(r'[\s\u200b\ufeff]+', '', str(value))):
+        if _takes_side(value):
             errors.append(f'{field}：role=通用，立场未确认不得使用“我方”“我司”“对方”等站边表述，请说明双方影响。')
     return errors
 

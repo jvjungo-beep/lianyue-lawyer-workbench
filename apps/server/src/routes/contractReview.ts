@@ -181,6 +181,7 @@ export function registerContractReviewRoutes(app: FastifyInstance): void {
         const result = await convertTempProject(req.params.id, {
           mode: body.mode as ContractReviewConversionRequest['mode'],
           caseId: typeof body.caseId === 'string' ? body.caseId : undefined,
+          expectedDirectory: body.expectedDirectory,
           caseName: typeof body.caseName === 'string' ? body.caseName : undefined,
           confirm: body.confirm as true
         });
