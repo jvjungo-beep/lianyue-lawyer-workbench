@@ -200,27 +200,34 @@ async function buildSnapshot(
   const rows = await loadPersonalLogs(client, auth.workspaceId, watermark, scope.portableCaseId);
   const items: WorkLogV2SnapshotItem[] = [];
   for (const { log, policy } of rows) {
+    const watermarkPinned = { log, policy };
     if (purpose === 'client_report') {
       if (log.deleted) continue;
-      const check = await authorizeLog({ client, auth, action: 'client_export', resource: { logId: log.log_id, portableCaseId: log.portable_case_id } });
+      const check = await authorizeLog({
+        client, auth, action: 'client_export',
+        resource: { logId: log.log_id, portableCaseId: log.portable_case_id },
+        watermarkPinned
+      });
       if (!check.allow) continue;
+      // P0-A：必须使用水印版本自身的策略，不得硬编码 clientVisible=true 覆盖历史内部策略。
+      if (policy.client_visible !== true) continue;
       items.push({
         objectType: 'work_log', objectId: log.log_id, revision: Number(log.current_revision),
         lastSeq: Number(log.last_seq), deleted: false,
         payload: {
           ...toV2LogPayload(log, policy),
           content: log.content,
-          clientVisible: true
+          clientVisible: policy.client_visible === true
         }
       });
       continue;
     }
     if (purpose === 'log_backup') {
-      const backup = await authorizeLog({ client, auth, action: 'log_backup', resource: { logId: log.log_id, portableCaseId: log.portable_case_id } });
+      const backup = await authorizeLog({ client, auth, action: 'log_backup', resource: { logId: log.log_id, portableCaseId: log.portable_case_id }, watermarkPinned });
       if (!backup.allow) continue;
-      const history = await authorizeLog({ client, auth, action: 'history', resource: { logId: log.log_id, portableCaseId: log.portable_case_id } });
+      const history = await authorizeLog({ client, auth, action: 'history', resource: { logId: log.log_id, portableCaseId: log.portable_case_id }, watermarkPinned });
       if (!history.allow) continue;
-      const viewDeleted = await authorizeLog({ client, auth, action: 'view_deleted', resource: { logId: log.log_id, portableCaseId: log.portable_case_id } });
+      const viewDeleted = await authorizeLog({ client, auth, action: 'view_deleted', resource: { logId: log.log_id, portableCaseId: log.portable_case_id }, watermarkPinned });
       if (!viewDeleted.allow) continue;
       const versions = await client.query<{
         revision: string; log_date: string; content: string | null; deleted: boolean;
@@ -254,10 +261,10 @@ async function buildSnapshot(
     }
     // sync：当前投影（含删除标记，绝不含被删正文）
     if (log.deleted) {
-      const deletedRead = await authorizeLog({ client, auth, action: 'view_deleted', resource: { logId: log.log_id, portableCaseId: log.portable_case_id } });
+      const deletedRead = await authorizeLog({ client, auth, action: 'view_deleted', resource: { logId: log.log_id, portableCaseId: log.portable_case_id }, watermarkPinned });
       if (!deletedRead.allow) continue;
     } else {
-      const read = await authorizeLog({ client, auth, action: 'read', resource: { logId: log.log_id, portableCaseId: log.portable_case_id } });
+      const read = await authorizeLog({ client, auth, action: 'read', resource: { logId: log.log_id, portableCaseId: log.portable_case_id }, watermarkPinned });
       if (!read.allow) continue;
     }
     items.push({
@@ -524,7 +531,9 @@ export function registerLogSyncRoutesV2(app: FastifyInstance, pool: DbPool, conf
       while (tail.transaction_index < tail.transaction_count) {
         guard += 1;
         if (guard > 100) {
-          throw new AppError(410, 'CURSOR_EXPIRED', '单笔事务过大或事件流损坏，必须重建授权快照。');
+          throw new AppError(410, 'CURSOR_EXPIRED', '单笔事务过大或事件流损坏，必须重建授权快照。', {
+            reason: 'OVERSIZED_TRANSACTION_REBUILD_SNAPSHOT'
+          });
         }
         const more = await pool.query<EventRow>(`
           SELECT ${eventColumns}
@@ -553,8 +562,17 @@ export function registerLogSyncRoutesV2(app: FastifyInstance, pool: DbPool, conf
         else group.push(row);
       }
       for (const group of groups) {
+        // P1-A：首笔完整事务就超过扫描上限时，若直接结束会返回 hasMore=true 但 scannedThrough 未前进，
+        // 本机将永久空转；必须 410 要求重建授权快照。
+        if (scannedCount + group.length > maxScan) {
+          if (events.length === 0 && scannedThrough === cursor.afterSeq) {
+            throw new AppError(410, 'CURSOR_EXPIRED',
+              '单笔事务超过增量扫描上限，必须重建授权快照。', { reason: 'OVERSIZED_TRANSACTION_REBUILD_SNAPSHOT' });
+          }
+          done = true;
+          break outer;
+        }
         scannedCount += group.length;
-        if (scannedCount > maxScan) { done = true; break outer; }
         // 整笔事务已由 fetchCompleteChunk 补齐；防御性再校验尾部完整性。
         const lastInGroup = group.at(-1)!;
         if (lastInGroup.transaction_index < lastInGroup.transaction_count) {
@@ -630,6 +648,11 @@ export function registerLogSyncRoutesV2(app: FastifyInstance, pool: DbPool, conf
       }
       if (scannedThrough >= head.watermark) done = true;
     }
+    const hasMore = scannedThrough < head.watermark;
+    if (hasMore && scannedThrough <= cursor.afterSeq) {
+      throw new AppError(410, 'CURSOR_EXPIRED',
+        '增量扫描未取得任何推进，必须重建授权快照。', { reason: 'OVERSIZED_TRANSACTION_REBUILD_SNAPSHOT' });
+    }
     const fromCursor = snapshotResumeCursor(config, auth, head.epoch, head.authzVersion, cursor.afterSeq);
     const nextCursor = snapshotResumeCursor(config, auth, head.epoch, head.authzVersion, scannedThrough);
     const session = await pool.query<{ expires_at: Date }>(
@@ -653,7 +676,7 @@ export function registerLogSyncRoutesV2(app: FastifyInstance, pool: DbPool, conf
       nextCursor,
       scannedThrough,
       watermark: head.watermark,
-      hasMore: scannedThrough < head.watermark,
+      hasMore,
       validUntil: session.rows[0]?.expires_at ?? null,
       events
     };

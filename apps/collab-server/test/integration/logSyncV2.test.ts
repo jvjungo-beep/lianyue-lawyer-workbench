@@ -400,4 +400,215 @@ describe('M2.1 V2 快照、增量、跨页一致性、撤权与确认', { timeou
     assert.equal(body.hasMore, false);
   });
 
+  test('P0-A REPRO_1A 水位落后：v1 内部策略在 v2 可对客后绝不泄入 client_report 快照，最新策略撤回后旧快照不可 verify', async () => {
+    const owner = await seededOwner({ issuer: 'synthetic-idp', subject: `p0a-${randomUUID()}`, displayName: 'P0-A 律师' });
+    const logId = `p0a-secret-${randomUUID()}`;
+    const base = await env.poolA.query<{ head_seq: string; durable_seq: string }>(
+      'SELECT head_seq, durable_seq FROM workspace_heads WHERE workspace_id = $1', [owner.workspaceId]
+    );
+    const baseSeq = Number(base.rows[0]?.head_seq ?? 0);
+    const seq1 = await seedSyntheticLog(env.poolA, {
+      workspaceId: owner.workspaceId, memberUuid: owner.memberUuid,
+      portableCaseId: SYNTHETIC_CASES.jia.portableCaseId, logId, logDate: '2026-12-05',
+      content: 'SECRET-INTERNAL-ONLY-V1', audience: 'personal', clientVisible: false,
+      startSeq: baseSeq, revision: 1
+    });
+    await seedSyntheticLog(env.poolA, {
+      workspaceId: owner.workspaceId, memberUuid: owner.memberUuid,
+      portableCaseId: SYNTHETIC_CASES.jia.portableCaseId, logId, logDate: '2026-12-05',
+      content: '客户可见-v2', audience: 'personal', clientVisible: true,
+      startSeq: seq1, revision: 2
+    });
+    // 模拟持久水位落后于 head：v2 已写入可变表，但快照只能看到水位 H=seq1（v1 内部策略）。
+    await env.poolA.query(
+      'UPDATE workspace_heads SET durable_seq = $2 WHERE workspace_id = $1', [owner.workspaceId, seq1]
+    );
+    const blocked = await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/snapshot?purpose=client_report&portableCaseId=${SYNTHETIC_CASES.jia.portableCaseId}`, owner.token);
+    assert.equal(blocked.statusCode, 403, blocked.body);
+    assert.equal(parseJson(blocked).error.details.reason, 'CLIENT_VISIBLE_REQUIRED');
+    assert.equal(blocked.body.includes('SECRET-INTERNAL-ONLY-V1'), false, 'v1 内部正文不得泄密');
+
+    // 水位追上后，client_report 只包含 v2 及正确的 clientVisible 策略。
+    await env.poolA.query(
+      'UPDATE workspace_heads SET durable_seq = head_seq WHERE workspace_id = $1', [owner.workspaceId]
+    );
+    const allowed = await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/snapshot?purpose=client_report&portableCaseId=${SYNTHETIC_CASES.jia.portableCaseId}`, owner.token);
+    assertOk(allowed, 'client report v2');
+    const allowedBody = parseJson(allowed);
+    assert.equal(allowedBody.items.length, 1);
+    assert.equal(allowedBody.items[0].payload.content, '客户可见-v2');
+    assert.equal(allowedBody.items[0].payload.clientVisible, true);
+    assert.equal(allowed.body.includes('SECRET-INTERNAL-ONLY-V1'), false);
+
+    // 最新策略撤回 client_visible：旧快照 verify 必须失败（不可继续按历史可对客状态放行）。
+    const latest = await env.poolA.query<{ head_seq: string }>(
+      'SELECT head_seq FROM workspace_heads WHERE workspace_id = $1', [owner.workspaceId]
+    );
+    await seedSyntheticLog(env.poolA, {
+      workspaceId: owner.workspaceId, memberUuid: owner.memberUuid,
+      portableCaseId: SYNTHETIC_CASES.jia.portableCaseId, logId, logDate: '2026-12-05',
+      content: '撤回对客-v3', audience: 'personal', clientVisible: false,
+      startSeq: Number(latest.rows[0]!.head_seq), revision: 3
+    });
+    const verify = await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/snapshot/${allowedBody.snapshotId}/verify`, owner.token);
+    assert.notEqual(verify.statusCode, 200, verify.body);
+    assert.equal(verify.body.includes('SECRET-INTERNAL-ONLY-V1'), false);
+    assert.equal(verify.body.includes('客户可见-v2'), false);
+  });
+
+  test('P0-A REPRO_1B sync 快照分页并发删除：续页与 verify 仍按原 H 通过，增量遇已删历史 410 触发重建', async () => {
+    const owner = await seededOwner({ issuer: 'synthetic-idp', subject: `p0b-${randomUUID()}`, displayName: 'P0-B 律师' });
+    const base = await env.poolA.query<{ head_seq: string }>(
+      'SELECT head_seq FROM workspace_heads WHERE workspace_id = $1', [owner.workspaceId]
+    );
+    const baseSeq = Number(base.rows[0]?.head_seq ?? 0);
+    const logA = `p0b-a-${randomUUID()}`;
+    const logB = `p0b-b-${randomUUID()}`;
+    const seqA = await seedSyntheticLog(env.poolA, {
+      workspaceId: owner.workspaceId, memberUuid: owner.memberUuid,
+      portableCaseId: SYNTHETIC_CASES.jia.portableCaseId, logId: logA, logDate: '2026-12-06',
+      content: 'P0-B A 正文', audience: 'personal', clientVisible: false, startSeq: baseSeq
+    });
+    const seqB = await seedSyntheticLog(env.poolA, {
+      workspaceId: owner.workspaceId, memberUuid: owner.memberUuid,
+      portableCaseId: SYNTHETIC_CASES.jia.portableCaseId, logId: logB, logDate: '2026-12-06',
+      content: 'P0-B B 正文-v1', audience: 'personal', clientVisible: false, startSeq: seqA
+    });
+    const first = await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/snapshot?purpose=sync&pageSize=1`, owner.token);
+    assertOk(first, 'snapshot first page');
+    const firstBody = parseJson(first);
+    assert.equal(firstBody.watermark, seqB);
+    assert.ok(firstBody.nextPageToken);
+    assert.equal(firstBody.items[0].objectId, logA, 'first page should return logA');
+
+    // 分页期间删除 B（已在原快照 H 内）。
+    await seedSyntheticLog(env.poolA, {
+      workspaceId: owner.workspaceId, memberUuid: owner.memberUuid,
+      portableCaseId: SYNTHETIC_CASES.jia.portableCaseId, logId: logB, logDate: '2026-12-06',
+      content: '', audience: 'personal', clientVisible: false, deleted: true,
+      startSeq: seqB, revision: 2, action: 'deleted'
+    });
+    // 续页仍在原 H 下返回 B 的 v1。
+    const second = await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/snapshot?purpose=sync&pageSize=1&snapshotId=${firstBody.snapshotId}&pageToken=${encodeURIComponent(firstBody.nextPageToken)}`, owner.token);
+    assertOk(second, 'snapshot second page after delete');
+    const secondBody = parseJson(second);
+    assert.equal(secondBody.watermark, seqB);
+    assert.equal(secondBody.items.length, 1);
+    assert.equal(secondBody.items[0].objectId, logB);
+    assert.equal(secondBody.items[0].deleted, false);
+    assert.equal(secondBody.items[0].payload.content, 'P0-B B 正文-v1');
+
+    // verify 必须按水位固定的 v1 对象态重建，不能因当前 B 已删而少条失败。
+    const verify = await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/snapshot/${firstBody.snapshotId}/verify`, owner.token);
+    assertOk(verify, 'verify after concurrent delete');
+    assert.equal(parseJson(verify).valid, true);
+    assert.equal(parseJson(verify).totalCount, 2);
+
+    // 赛跑窗口内又新建并立即删除 C：增量从原 H 扫到已删对象的创建事件必须 410 重建。
+    const logC = `p0b-c-${randomUUID()}`;
+    const headAfterDeleteB = await env.poolA.query<{ head_seq: string }>(
+      'SELECT head_seq FROM workspace_heads WHERE workspace_id = $1', [owner.workspaceId]
+    );
+    const seqC = await seedSyntheticLog(env.poolA, {
+      workspaceId: owner.workspaceId, memberUuid: owner.memberUuid,
+      portableCaseId: SYNTHETIC_CASES.jia.portableCaseId, logId: logC, logDate: '2026-12-06',
+      content: 'P0-B C 瞬时正文', audience: 'personal', clientVisible: false,
+      startSeq: Number(headAfterDeleteB.rows[0]!.head_seq)
+    });
+    await seedSyntheticLog(env.poolA, {
+      workspaceId: owner.workspaceId, memberUuid: owner.memberUuid,
+      portableCaseId: SYNTHETIC_CASES.jia.portableCaseId, logId: logC, logDate: '2026-12-06',
+      content: '', audience: 'personal', clientVisible: false, deleted: true,
+      startSeq: seqC, revision: 2, action: 'deleted'
+    });
+    const events = await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/events?after=${encodeURIComponent(firstBody.resumeCursor)}&limit=200`, owner.token);
+    assert.equal(events.statusCode, 410, events.body);
+    assert.equal(parseJson(events).error.code, 'CURSOR_EXPIRED');
+    assert.equal(parseJson(events).error.details.reason, 'HISTORY_HIDDEN_BY_DELETION');
+  });
+
+  test('P1-A 首个完整事务即 2,001 行超过 maxScan 必须 410 OVERSIZED_TRANSACTION_REBUILD_SNAPSHOT 而非卡死', async () => {
+    const owner = await seededOwner({ issuer: 'synthetic-idp', subject: `p1a-${randomUUID()}`, displayName: 'P1-A 律师' });
+    const snapshot = parseJson(await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/snapshot?purpose=sync`, owner.token));
+    const baseSeq = Number(snapshot.watermark);
+    const tx = randomUUID();
+    const opId = `oversized-${randomUUID()}`;
+    const logId = `oversized-log-${randomUUID()}`;
+    const eventId = randomUUID();
+    const transactionCount = 2001;
+    const seq1 = baseSeq + 1;
+    const lastSeq = baseSeq + transactionCount;
+    const client = await env.poolA.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(`
+        INSERT INTO collab_operations(
+          workspace_id, operation_id, actor_member_uuid, operation_type, target_type, target_id,
+          original_epoch, request_authz_version, request_fingerprint, execution_id, status,
+          receipt, last_seq, completed_at
+        ) VALUES ($1,$2,$3,'work_log','work_log',$4,1,1,$5,$6,'committed','{}'::jsonb,$7,now())
+      `, [owner.workspaceId, opId, owner.memberUuid, logId, '0'.repeat(64), randomUUID(), lastSeq]);
+      const payload = {
+        logId, portableCaseId: SYNTHETIC_CASES.jia.portableCaseId, caseName: '合成甲案', caseNumber: 'SYN-JIA-001',
+        logDate: '2026-12-24', content: '2001 行事务正文', authorMemberUuid: owner.memberUuid,
+        revision: 1, deleted: false, audience: 'personal', clientVisible: false, lastSeq: seq1
+      };
+      await client.query(`
+        INSERT INTO collab_events(
+          workspace_id, seq, event_id, transaction_id, transaction_index, transaction_count,
+          operation_id, object_type, object_id, previous_revision, new_revision, action,
+          actor_member_uuid, payload
+        ) VALUES ($1,$2,$3,$4,1,$5,$6,'work_log',$7,NULL,1,'created',$8,$9::jsonb)
+      `, [owner.workspaceId, seq1, eventId, tx, transactionCount, opId, logId, owner.memberUuid, JSON.stringify(payload)]);
+      await client.query(`
+        INSERT INTO collab_events(
+          workspace_id, seq, event_id, transaction_id, transaction_index, transaction_count,
+          operation_id, object_type, object_id, action, actor_member_uuid, payload
+        )
+        SELECT $1, $2 + g + 1, gen_random_uuid(), $3, g + 1, $4, $5, 'team_todo', 'hidden-' || g, 'hidden',
+          $6, '{}'::jsonb
+        FROM generate_series(1, $7) g
+      `, [owner.workspaceId, baseSeq, tx, transactionCount, opId, owner.memberUuid, transactionCount - 1]);
+      await client.query(`
+        INSERT INTO work_logs(
+          workspace_id, log_id, portable_case_id, case_name, case_number, log_date, content,
+          author_member_uuid, current_revision, deleted, last_seq, client_visible, audience
+        ) VALUES ($1,$2,$3,'合成甲案','SYN-JIA-001','2026-12-24','2001 行事务正文',$4,1,false,$5,false,'personal')
+      `, [owner.workspaceId, logId, SYNTHETIC_CASES.jia.portableCaseId, owner.memberUuid, seq1]);
+      await client.query(`
+        INSERT INTO work_log_versions(
+          workspace_id, log_id, revision, event_id, portable_case_id, case_name, case_number,
+          log_date, content, author_member_uuid, operator_member_uuid, deleted
+        ) VALUES ($1,$2,1,$3,$4,'合成甲案','SYN-JIA-001','2026-12-24','2001 行事务正文',$5,$5,false)
+      `, [owner.workspaceId, logId, eventId, SYNTHETIC_CASES.jia.portableCaseId, owner.memberUuid]);
+      await client.query(`
+        INSERT INTO log_policy_versions(
+          workspace_id, log_id, revision, event_id, audience, client_visible, classification,
+          policy_revision, writer_member_uuid, actor_member_uuid
+        ) VALUES ($1,$2,1,$3,'personal',false,'internal',1,$4,$4)
+      `, [owner.workspaceId, logId, eventId, owner.memberUuid]);
+      await client.query(`
+        UPDATE workspace_heads SET head_seq = $2, durable_seq = $2, updated_at = now() WHERE workspace_id = $1
+      `, [owner.workspaceId, lastSeq]);
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    } finally { client.release(); }
+    // limit=200 => maxScan=2000；首笔完整事务 2,001 行超出限制必须 410，不得 hasMore=true 且 scannedThrough 不前进。
+    const events = await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/events?after=${encodeURIComponent(snapshot.resumeCursor)}&limit=200`, owner.token);
+    assert.equal(events.statusCode, 410, events.body);
+    assert.equal(parseJson(events).error.code, 'CURSOR_EXPIRED');
+    assert.equal(parseJson(events).error.details.reason, 'OVERSIZED_TRANSACTION_REBUILD_SNAPSHOT');
+  });
+
 });

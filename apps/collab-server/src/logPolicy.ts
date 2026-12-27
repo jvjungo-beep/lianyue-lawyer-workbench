@@ -195,6 +195,11 @@ async function effectivePrivilege(
  * 任何缺失默认拒绝；先核身份，再查禁止项，再选择完整允许路径，最后核动作与版本。
  * 本阶段仅开放个人空间；团队、协作组与 Agent 正文取得一律拒绝。
  */
+export interface WatermarkPinnedLogPolicy {
+  log: PolicyLogRow;
+  policy: LogPolicyRow;
+}
+
 export async function authorizeLog(input: {
   client: DbPool | DbClient;
   auth: AuthContext;
@@ -202,6 +207,11 @@ export async function authorizeLog(input: {
   resource?: AuthorizeResource;
   purpose?: string;
   serverTime?: Date;
+  /**
+   * P0-A：快照/verify 必须按水位 H 固定对象与策略版本做动作判定，
+   * 但身份、功能开关、显式拒绝、案件绑定/状态与特权仍读取实时表。
+   */
+  watermarkPinned?: WatermarkPinnedLogPolicy;
 }): Promise<AuthorizeResult> {
   const { client, auth, action } = input;
   const resource: AuthorizeResource = input.resource ?? {};
@@ -236,21 +246,35 @@ export async function authorizeLog(input: {
   let policy: LogPolicyRow | undefined;
   let portableCaseId: string | null = resource.portableCaseId ?? null;
   if (resource.logId) {
-    const logResult = await client.query<PolicyLogRow>(
-      `SELECT ${WORK_LOG_COLUMNS_SQL} FROM work_logs WHERE workspace_id = $1 AND log_id = $2`,
-      [auth.workspaceId, resource.logId]
-    );
-    log = logResult.rows[0];
-    if (!log) return deny('LOG_NOT_FOUND', policyVersionBase);
-    if (portableCaseId !== null && log.portable_case_id !== portableCaseId) return deny('CASE_SCOPE_VIOLATION', policyVersionBase);
-    portableCaseId = log.portable_case_id;
-    const policyResult = await client.query<LogPolicyRow>(
-      'SELECT * FROM log_policy_versions WHERE workspace_id = $1 AND log_id = $2 ORDER BY revision DESC LIMIT 1',
-      [auth.workspaceId, resource.logId]
-    );
-    policy = policyResult.rows[0];
-    if (!policy) return deny('POLICY_MISSING', policyVersionBase);
-    if (policy.audience !== 'personal') return deny('AUDIENCE_NOT_IMPLEMENTED', Number(policy.policy_revision));
+    if (input.watermarkPinned) {
+      log = input.watermarkPinned.log;
+      policy = input.watermarkPinned.policy;
+      if (!log || log.log_id !== resource.logId || !policy
+        || policy.log_id !== resource.logId
+        || policy.workspace_id !== auth.workspaceId
+        || String(policy.revision) !== String(log.current_revision)) {
+        return deny('SNAPSHOT_INTEGRITY_ERROR', policyVersionBase);
+      }
+    } else {
+      const logResult = await client.query<PolicyLogRow>(
+        `SELECT ${WORK_LOG_COLUMNS_SQL} FROM work_logs WHERE workspace_id = $1 AND log_id = $2`,
+        [auth.workspaceId, resource.logId]
+      );
+      log = logResult.rows[0];
+      if (!log) return deny('LOG_NOT_FOUND', policyVersionBase);
+      if (portableCaseId !== null && log.portable_case_id !== portableCaseId) return deny('CASE_SCOPE_VIOLATION', policyVersionBase);
+      portableCaseId = log.portable_case_id;
+      const policyResult = await client.query<LogPolicyRow>(
+        'SELECT * FROM log_policy_versions WHERE workspace_id = $1 AND log_id = $2 ORDER BY revision DESC LIMIT 1',
+        [auth.workspaceId, resource.logId]
+      );
+      policy = policyResult.rows[0];
+      if (!policy) return deny('POLICY_MISSING', policyVersionBase);
+      if (policy.audience !== 'personal') return deny('AUDIENCE_NOT_IMPLEMENTED', Number(policy.policy_revision));
+    }
+    if (portableCaseId !== null && log!.portable_case_id !== portableCaseId) return deny('CASE_SCOPE_VIOLATION', policyVersionBase);
+    portableCaseId = log!.portable_case_id;
+    if (policy!.audience !== 'personal') return deny('AUDIENCE_NOT_IMPLEMENTED', Number(policy!.policy_revision));
   }
 
   let policyVersion = policy ? Number(policy.policy_revision) : policyVersionBase;
@@ -312,6 +336,21 @@ export async function authorizeLog(input: {
     if (action === 'client_export') {
       if (log && (!policy || !policy.client_visible || log.client_visible === false)) {
         return deny('CLIENT_VISIBLE_REQUIRED', policyVersion);
+      }
+      if (input.watermarkPinned) {
+        if (!log || log.deleted) return deny('DELETED', policyVersion);
+        if (!policy || policy.audience !== 'personal' || policy.client_visible !== true) {
+          return deny('CLIENT_VISIBLE_REQUIRED', policyVersion);
+        }
+        // 即使水位版本当时可对客，当前最新策略撤回 client_visible 后也不得继续外泄。
+        const latest = await client.query<LogPolicyRow>(
+          'SELECT * FROM log_policy_versions WHERE workspace_id = $1 AND log_id = $2 ORDER BY revision DESC LIMIT 1',
+          [auth.workspaceId, resource.logId]
+        );
+        const current = latest.rows[0];
+        if (!current || current.audience !== 'personal' || current.client_visible !== true) {
+          return deny('CLIENT_VISIBLE_REQUIRED', policyVersion);
+        }
       }
     }
     if (action === 'mark_client') {

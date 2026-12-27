@@ -3,7 +3,7 @@ import { after, before, describe, test } from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { hashToken } from '../../src/auth.js';
 import {
-  SYNTHETIC_ACCOUNTS, SYNTHETIC_CASES, enableSyntheticFlags, seedSyntheticCases
+  SYNTHETIC_ACCOUNTS, SYNTHETIC_CASES, enableSyntheticFlags, seedSyntheticCases, seedSyntheticLog
 } from './logBoundaryFixtures.js';
 import {
   TEST_IDENTITY_SECRET, assertOk, bindPersonalSession, createPersonalLog, exchangeSession,
@@ -413,6 +413,42 @@ describe('M1.4 权限决策、拒绝优先、确认与访问审计', { timeout: 
     });
     assert.equal(archivedEdit.statusCode, 403, archivedEdit.body);
     assert.equal(parseJson(archivedEdit).error.details.reason, 'CASE_ARCHIVED');
+  });
+
+  test('P2-B 已删列表逐行拒绝后继续扫描补齐 limit，下一页令牌绑定最后扫描行而非返回最后条目', async () => {
+    const owner = await ownerWithCase({ issuer: 'synthetic-idp', subject: `p2b-${randomUUID()}`, displayName: 'P2-B 律师' });
+    const base = await env.poolA.query<{ head_seq: string }>(
+      'SELECT head_seq FROM workspace_heads WHERE workspace_id = $1', [owner.workspaceId]
+    );
+    let seq = Number(base.rows[0]?.head_seq ?? 0);
+    const prefix = `p2b-${randomUUID().slice(0, 8)}`;
+    const logIds = Array.from({ length: 6 }, (_, index) => `${prefix}-${index}`);
+    for (const logId of logIds) {
+      seq = await seedSyntheticLog(env.poolA, {
+        workspaceId: owner.workspaceId, memberUuid: owner.memberUuid,
+        portableCaseId: SYNTHETIC_CASES.jia.portableCaseId, logId, logDate: '2026-12-07',
+        content: '', audience: 'personal', clientVisible: false, deleted: true, startSeq: seq
+      });
+    }
+    for (const logId of logIds.slice(0, 3)) {
+      await env.poolA.query(`
+        INSERT INTO log_denies(workspace_id, deny_id, subject_member_uuid, scope_type, scope_id, actions, reason, created_by)
+        VALUES ($1,$2,$3,'log',$4,ARRAY['view_deleted'],'已删列表逐行拒绝',$3)
+      `, [owner.workspaceId, randomUUID(), owner.memberUuid, logId]);
+    }
+    const first = await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/logs/deleted?portableCaseId=${SYNTHETIC_CASES.jia.portableCaseId}&limit=2`, owner.token);
+    assertOk(first, 'deleted list first page');
+    const firstBody = parseJson(first);
+    assert.deepEqual(firstBody.logs.map((row: any) => row.logId), logIds.slice(3, 5));
+    assert.ok(firstBody.nextPageToken, '被拒条目之后仍有可见条目，必须返回下一页令牌');
+    assert.equal(first.body.includes(logIds[0]!), false);
+    const second = await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/logs/deleted?portableCaseId=${SYNTHETIC_CASES.jia.portableCaseId}&limit=2&pageToken=${encodeURIComponent(firstBody.nextPageToken)}`, owner.token);
+    assertOk(second, 'deleted list second page');
+    const secondBody = parseJson(second);
+    assert.deepEqual(secondBody.logs.map((row: any) => row.logId), [logIds[5]]);
+    assert.equal(secondBody.nextPageToken, null);
   });
 
 });

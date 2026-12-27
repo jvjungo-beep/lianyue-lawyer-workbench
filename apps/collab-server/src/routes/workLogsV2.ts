@@ -547,7 +547,14 @@ export function registerWorkLogRoutesV2(app: FastifyInstance, pool: DbPool, conf
       }
       afterLogId = token.afterLogId;
     }
-    const rows = await pool.query<{ log_id: string }>(`
+    const logs: Array<{
+      logId: string; portableCaseId: string | null; logDate: string;
+      deletionRevision: number; deletedAt: Date | null;
+    }> = [];
+    const scanBatchSize = Math.max(limit, 50);
+    let scanAfter = afterLogId;
+    let hasMore = false;
+    const fetchDeletedRows = async (after: string, batchSize: number) => pool.query<{ log_id: string }>(`
       SELECT l.log_id FROM work_logs l
       JOIN LATERAL (
         SELECT audience FROM log_policy_versions p
@@ -556,16 +563,28 @@ export function registerWorkLogRoutesV2(app: FastifyInstance, pool: DbPool, conf
       WHERE l.workspace_id = $1 AND l.portable_case_id = $2 AND l.deleted = true
         AND p.audience = 'personal' AND l.log_id > $4
       ORDER BY l.log_id LIMIT $3
-    `, [auth.workspaceId, query.portableCaseId, limit + 1, afterLogId]);
-    const logs = [];
-    for (const row of rows.rows.slice(0, limit)) {
-      const check = await authorizeLog({ client: pool, auth, action: 'view_deleted', resource: { logId: row.log_id } });
-      if (!check.allow) continue;
-      logs.push({
-        logId: check.log!.log_id, portableCaseId: check.log!.portable_case_id,
-        logDate: check.log!.log_date, deletionRevision: Number(check.log!.current_revision),
-        deletedAt: check.log!.deleted_at ?? null
-      });
+    `, [auth.workspaceId, query.portableCaseId, batchSize, after]);
+    // P2-B：逐行鉴权拒绝时也必须继续向后扫描补齐 limit，下一页令牌绑定本页最后扫描到的 row.log_id。
+    while (logs.length < limit) {
+      const batch = await fetchDeletedRows(scanAfter, scanBatchSize);
+      if (batch.rows.length === 0) break;
+      for (const row of batch.rows) {
+        scanAfter = row.log_id;
+        const check = await authorizeLog({ client: pool, auth, action: 'view_deleted', resource: { logId: row.log_id } });
+        if (!check.allow) continue;
+        logs.push({
+          logId: check.log!.log_id, portableCaseId: check.log!.portable_case_id,
+          logDate: check.log!.log_date, deletionRevision: Number(check.log!.current_revision),
+          deletedAt: check.log!.deleted_at ?? null
+        });
+        if (logs.length >= limit) break;
+      }
+      if (logs.length >= limit) {
+        const remaining = await fetchDeletedRows(scanAfter, 1);
+        hasMore = remaining.rows.length > 0;
+        break;
+      }
+      if (batch.rows.length < scanBatchSize) break;
     }
     await recordAccessAudit({
       client: pool, workspaceId: auth.workspaceId, requestId: request.id, actorMemberUuid: auth.memberUuid,
@@ -573,15 +592,14 @@ export function registerWorkLogRoutesV2(app: FastifyInstance, pool: DbPool, conf
       reasonCode: 'OK', purpose: 'list_deleted', objectType: 'work_log_list', objectId: query.portableCaseId,
       visibleCount: logs.length, policyVersionBefore: access.policyVersion
     });
-    const hasMore = rows.rows.length > limit;
     return {
       logs,
-      nextPageToken: hasMore && logs.length
+      nextPageToken: hasMore && scanAfter
         ? signToken(config.cursorSecret, {
           kind: 'deleted_page', protocolVersion: 2, workspaceId: auth.workspaceId,
           memberUuid: auth.memberUuid, deviceId: auth.deviceId ?? '',
           epoch: versions.epoch, authzVersion: versions.authzVersion,
-          portableCaseId: query.portableCaseId, afterLogId: logs.at(-1)!.logId
+          portableCaseId: query.portableCaseId, afterLogId: scanAfter
         }) : null
     };
   });
