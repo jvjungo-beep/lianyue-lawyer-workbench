@@ -316,11 +316,11 @@ const explicitPercent = new RegExp(
   '百分之:?(' + riskValue + ')(?![\\d零一二三四五六七八九十百千万萬亿億点]|[.,/~～至到—–-][\\d零一二三四五六七八九十百]|[eE][+-]?\\d)' +
   '|(?<![+\\-负\\d./零一二三四五六七八九十百千万萬亿億点]|\\d,|\\d[eE])(' + riskValue + ')%', 'g');
 
-// 区间可能只写一次单位，连接符可重复或夹着限额说明。分别检查比例两侧相邻的端点，
-// 不改写原数字、正负号或括号，也不把独立的付款期次和到账天数当成另一比例。
-const rangeConnector = /[至到~〜—–−―‐‑‒…-]+(?:最高|最低|最多|最少|至多|至少|上限|下限|封顶|不超过|不高于|不低于|为|约|含|:|\()*/;
-const lowerEndpoint = new RegExp(/[\d零一二三四五六七八九十百]\)?%?\)?/.source + rangeConnector.source + '$');
-const upperEndpoint = new RegExp(/^\)?/.source + rangeConnector.source + /(?:百分之:?)?\(?[\d零一二三四五六七八九十百]/.source);
+// 比例区间可共用一次单位。连接符后允许重复横线和任意限额说明，遇下一个数字或分句即止。
+// 到账、到款等是收款条件。独立期数里的第二个数也会隔开该区间与实际比例。
+const rangeConnector = /(?:[至~〜—–−―‐‑‒…-]|到(?!账|帳|帐|款|期|手|位))[^\d零一二三四五六七八九十百%,;、。；.!?！？]*/;
+const lowerEndpoint = new RegExp(/[\d零一二三四五六七八九十百]\)?%?\)?(?:\(不?含\))?/.source + rangeConnector.source + '$');
+const upperEndpoint = new RegExp(/^\)?(?:\(不?含\))?/.source + rangeConnector.source + /[\d零一二三四五六七八九十百]/.source);
 
 /** 不从描述反推结构化比例；文字可不同，所有明确比例都须与已核实的比例相等。 */
 function pureRiskDescriptionMatches(description: string, percent: number): boolean {
