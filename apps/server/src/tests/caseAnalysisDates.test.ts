@@ -23,6 +23,23 @@ test('公开开庭按安排语境识别，排除签发、取消和既往叙述',
   assert.equal(hearing(scheduled + '本次开庭已取消。现定于2027年4月8日另行开庭。')?.eventDate, '2027-04-08');
 });
 
+test('M6-53 引文接合排期动词内的软换行，保留日期和改期依据的原始折行', () => {
+  const when = '2027 年 4 月\n3 日 09:30';
+  const where = '合成法院第六法庭';
+  for (const verb of ['定', '将', '安排']) {
+    const text = `法庭调查${verb} \r\n  于 ${when} 在${where}进行`;
+    const page = { pageNumber: 3, text: '通知。' + text + '。请按时到庭。' };
+    const candidate = extractHearing([page]);
+    assert.equal(candidate?.quote, `法庭调查${verb}于 ${when} 在${where}进行`);
+    assert.equal(candidate?.sourceLabel, '第3页');
+    assert.equal(candidate?.eventDate, '2027-04-03');
+    assert.equal(candidate?.eventTime, '09:30');
+    assert.equal(candidate?.place, where);
+    const change = '本次法庭调查\n时间调整至：\n2027年4月8日10时';
+    assert.equal(hearing(text + '。' + change + '。')?.quote, change);
+  }
+});
+
 test('跨行通知、传票时间及具体到庭事项保留各自名称', () => {
   const meeting = hearing('法庭调查定\n于 2027 年 3 月 1 日 09:30 在示例法院第六法庭进\n行。');
   assert.equal(meeting?.title, '法庭调查');
