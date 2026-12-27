@@ -12,7 +12,7 @@ import {
 } from '@litigation/shared';
 import { getCaseRow, getDb, getDocument, withDocumentTransaction } from './db.js';
 import { normalizeQuoteText } from './extraction/quoteVerify.js';
-import { candidateBasis, MAX_PROFILE_DISK_BYTES, profileGeneratedFiles, profileSourceVersion, type CandidateBasis, type ProfileSourceSnapshot } from './modules/caseAnalysis/profileSource.js';
+import { candidateBasis, MAX_PROFILE_DISK_BYTES, ocrRecoveryHint, profileGeneratedFiles, profileSourceVersion, type CandidateBasis, type ProfileSourceSnapshot } from './modules/caseAnalysis/profileSource.js';
 import { updateCaseProfile } from './caseManager.js';
 import { OCR_OUTPUT_DIR } from './caseOcrService.js';
 import { sourceLabel } from './modules/caseAnalysis/sourceLabel.js';
@@ -374,7 +374,7 @@ function candidateSourceIssue(candidate: StoredProfileCandidate, cache?: SourceC
   const { caseId, docId, pageNumber, source, basis, field, quote, sourceKind } = candidate;
   const doc = docId ? getDocument(docId) ?? undefined : undefined;
   const legacyDisk = needsLegacyDiskText(candidate);
-  const changed = '候选依据已变更或不可用，请核对材料和登记页后重新提取';
+  const changed = '候选依据已变更或不可用，请核对材料和登记页后重新提取' + ocrRecoveryHint(source || doc?.relPath || '');
   const row = getCaseRow(caseId);
   if (!row || (doc && doc.caseId !== caseId)) return changed;
   if (sourceKind === 'document_text' && doc?.parseStatus !== 'ready') return changed;

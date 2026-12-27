@@ -24,7 +24,7 @@ import { getCaseRow, getDb, getDocument, getDocumentPages, listDocuments } from 
 import { readSafeCaseFile } from './caseFiles.js';
 import { OCR_LOG_REL, OCR_OUTPUT_DIR } from './caseOcrService.js';
 import { CRIMINAL_REVIEW_ROOT } from './criminalReviewExporter.js';
-import { candidateBasis, fileStamp, profileGeneratedFiles, MAX_PROFILE_DISK_BYTES, partyGrouping, profileSourceVersion, type ProfileSourceVersion } from './modules/caseAnalysis/profileSource.js';
+import { candidateBasis, fileStamp, ocrRecoveryHint, profileGeneratedFiles, MAX_PROFILE_DISK_BYTES, partyGrouping, profileSourceVersion, type ProfileSourceVersion } from './modules/caseAnalysis/profileSource.js';
 import { isIgnoredSyncNoiseFile } from './nutstoreGuard.js';
 import { updateCaseProfile } from './caseManager.js';
 import { parseDocumentForUse } from './documentAccess.js';
@@ -686,7 +686,7 @@ export async function extractCaseProfileFromMaterials(
     const invalidSources = new Set<string>();
     const skipSource = (material: ExtractionMaterial) => {
       invalidSources.add(material.source);
-      warnings.push(`材料「${material.source}」原件或登记页已变更或不可用，已跳过，请核对登记后重新提取`);
+      warnings.push(`材料「${material.source}」原件或登记页已变更或不可用，已跳过，请核对登记后重新提取${ocrRecoveryHint(material.source)}`);
       return false;
     };
     const checkSource = (material: ExtractionMaterial) => !invalidSources.has(material.source) &&

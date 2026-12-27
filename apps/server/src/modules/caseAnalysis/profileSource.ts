@@ -8,6 +8,12 @@ import { listTemplateGenerationRecords } from '../../templateRegistry.js';
 import { splitPlainTextByLines } from '../../docParser.js';
 
 export const MAX_PROFILE_DISK_BYTES = 20 * 1024 * 1024;
+export function ocrRecoveryHint(source: string): string {
+  return source.startsWith(`${OCR_OUTPUT_DIR}/`) && /\.md$/i.test(source)
+    ? '。请核对源 PDF 与本版正文，恢复原件或按新件重新识别后重提，已核人工稿可另存登记'
+    : '';
+}
+
 interface OcrOrigin { path: string; sha: string; stamp: string }
 export interface ProfileSourceVersion { sha: string; stamp: string; ocr?: OcrOrigin }
 export interface ProfileSourceSnapshot extends ProfileSourceVersion { pages?: DocumentPage[] }
@@ -47,6 +53,8 @@ function profileOcrOrigin(
   const prior = !entry ? entries.find(item => item?.priorOutputDigests?.[source]) : undefined;
   const original = entry?.outputSha256 ?? prior?.priorOutputDigests?.[source];
   const origin = readOcrOutputOrigin(output, source);
+  const record = entry ?? prior;
+  if (origin && record && record.sourceRelPath !== origin.path) throw new Error('OCR 来源路径不一致');
   if (typeof original === 'string' && /^[a-f0-9]{64}$/i.test(original) && original.toLowerCase() !== sha &&
       isEditedOcrOutput(output, original.toLowerCase(), entry?.outputBasis ?? prior?.priorOutputBases?.[source],
         entry?.sha256, origin?.sha)) return;

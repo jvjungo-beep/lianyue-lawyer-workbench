@@ -568,6 +568,65 @@ test('M6-43 自动稿格式变动、待核附注与恢复旧版不能证明人�
   }
 });
 
+test('M6-43 旧版整稿摘要保留正文内部空白和折行的来源约束，换件不能直写或采纳', async () => {
+  const pdf = await PDFDocument.create();
+  pdf.addPage();
+  const one = await pdf.save();
+  pdf.addPage();
+  const two = await pdf.save();
+  const court = '合成甲区人民法院';
+  for (const registered of [false, true]) for (const mode of ['blank', 'wrap', 'pending', 'during', 'candidate', 'reviewed', 'changed']) {
+    const { profile: { caseId }, rootPath } = createNewCase({ caseName: '合成格式' + mode });
+    const source = '卷/受理通知书.pdf';
+    const original = path.join(rootPath, source);
+    fs.mkdirSync(path.dirname(original), { recursive: true });
+    fs.writeFileSync(original, one);
+    const { summary } = await runCaseIncrementalOcr(caseId, { folderRelPath: '卷', selectedPaths: [source] }, {
+      parsePdf: async () => ({ markdown: court + '\n受理通知书\n经审查，现已受理。', pageCount: 1 })
+    });
+    const md = summary.entries[0].outputRelPath;
+    const file = path.join(rootPath, md);
+    const src = fs.readFileSync(file, 'utf8');
+    const manifest = path.join(rootPath, OCR_MANIFEST_REL);
+    const parsed = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+    delete parsed.entries[0].outputBasis;
+    const old = JSON.stringify(parsed);
+    fs.writeFileSync(manifest, old);
+    const blank = src.replace(court, court + '\n');
+    const other = '合成乙区人民法院';
+    const current = mode === 'changed' ? other : court;
+    const text = mode === 'changed' ? src.replace(court, other)
+      : mode === 'wrap' ? src.replace('审查', '审\n查')
+      : mode === 'reviewed' ? blank + '\n已人工核对，已确认。'
+      : mode === 'pending' ? blank + '\n尚待复核。'
+      : mode === 'during' ? blank.replace('审查', '审　查').replaceAll('\n', '\r\n') : blank;
+    fs.writeFileSync(file, text);
+    if (registered) await registerCaseFile(caseId, md, { previewOnly: true });
+    if (mode !== 'candidate' && mode !== 'during') fs.writeFileSync(original, two);
+    const report = await extractCaseProfileFromMaterials(caseId, async ({ materials }) => {
+      if (!materials.includes(current)) return extraction({});
+      if (mode === 'during') fs.writeFileSync(original, two);
+      return extraction({ court: current, confidence: mode === 'candidate' ? 0.35 : 0.96,
+        evidence: [{ field: 'court', quote: current }] });
+    });
+    assert.equal(report.profile.court, ['changed', 'reviewed'].includes(mode) ? current : '', mode);
+    if (mode === 'candidate') {
+      const id = report.candidates[0].id;
+      fs.writeFileSync(original, two);
+      assert.equal(listProfileCandidateViews(caseId)[0].quoteVerified, false);
+      assert.equal(acceptProfileCandidate(caseId, id).ok, false);
+      assert.equal(getCaseRow(caseId)?.profile.court, '');
+      fs.writeFileSync(original, one);
+      assert.equal(acceptProfileCandidate(caseId, id).ok, true);
+    } else if (report.profile.court === '') {
+      assert.deepEqual(report.candidates, []);
+      assert.match(report.warnings.join(' '), /源 PDF/);
+    }
+    assert.equal(fs.readFileSync(file, 'utf8'), text);
+    assert.equal(fs.readFileSync(manifest, 'utf8'), old);
+  }
+});
+
 test('机器头和识别日志的案号不作依据，OCR 正文保留实际行号和登记核验', async () => {
   for (const registered of [true, false]) {
     const { profile: { caseId }, rootPath } = createNewCase({ caseName: '合成来源头' + registered });
