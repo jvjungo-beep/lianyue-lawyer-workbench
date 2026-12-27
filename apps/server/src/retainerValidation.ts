@@ -320,16 +320,18 @@ const explicitPercent = new RegExp(
 // 到账、到款是收款条件。比例后还有区间连接符时，即使上界缺失也不能取下界出件。
 const rangeConnector = /(?:[至~〜−…\p{Pd}]|到(?!账|帳|帐|款|期|手|位))/u;
 const rateAtStart = new RegExp('%' + rangeConnector.source, 'u');
-const rateAtEnd = new RegExp(/(?:^|[\d零一二三四五六七八九十百])/.source + rangeConnector.source +
-  /(?:$|[^%,;、。；.!?！？]*%)/.source, 'u');
+const lowerBound = new RegExp(/(?:^|[\d零一二三四五六七八九十百])/.source + rangeConnector.source, 'gu');
 
 // 数量与费率采用不同语法。只有数量能使用千分位、金额量级或期次单位。
 const amountNumber = /(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|[零一二三四五六七八九十百千万萬亿億点]+)/;
 // “一百”也可能是完整的费率端点，不能仅凭“百”当作金额。明确的“百元”和“万”等数量保留。
-const quantity = '(?:第)?' + amountNumber.source + '(?:[百千万萬亿億]*[元圆]|[千万萬亿億]+|[期笔次年月周日天])';
-const comparison = new RegExp('[<>]=?(?=' + quantity + '(?!>))', 'g');
-const groupedQuantity = new RegExp('^' + quantity);
-const independentQuantity = new RegExp(quantity, 'g');
+const quantityValue = '(?:第)?' + amountNumber.source;
+// 量词可带定语（如“个工作日”“个结算周期”）。其他计量对象需有独立计费动作，
+// 不能仅因“第2档最高”一类上限说明带数字，就把后面的费率当成单值。
+const unit = /(?:[百千万萬亿億]*[元圆]|[千万萬亿億]+|[笔次]|[\p{Script=Han}]*?[年月周季日天时期]|[\p{Script=Han}]+?(?=按|计取|计收|收取|支付|回款))/u;
+const quantity = quantityValue + unit.source;
+const comparison = new RegExp('[<>]=?(?=' + quantity + '(?!>))', 'gu');
+const groupedQuantity = new RegExp('^' + quantity, 'u');
 const endpoint = /[\d零一二三四五六七八九十百%]$/;
 
 function rangeGroup(prefix: string, group: string): string {
@@ -341,10 +343,20 @@ function rangeGroup(prefix: string, group: string): string {
   return measured ?? (riskNumber.test(group) ? '0' : '');
 }
 
+function isRange(value: string): boolean {
+  if (rateAtStart.test(value)) return true;
+  for (const bound of value.matchAll(lowerBound)) {
+    const right = value.slice(bound.index! + bound[0].length);
+    if (!right) return true;
+    // 显式比例已经整体换成 %。只有紧接连接符的独立数量才能完成这个区间；
+    // 若同一分句只剩限额说明和比例，共用单位的两个端点仍须拒绝。
+    if (!groupedQuantity.test(right) && /^[^%,;、。；.!?！？]*%/.test(right)) return true;
+  }
+  return false;
+}
+
 function hasRiskRange(text: string): boolean {
   if (!rangeConnector.test(text)) return false;
-  // 有单位的独立数量才隔开区间与后续比例，单纯出现另一数字（如“第2档”）不能消除歧义。
-  const isRange = (value: string) => rateAtStart.test(value) || rateAtEnd.test(value.replace(independentQuantity, '。'));
   // 从内到外检查每层附注。数值分组保留端点，文字附注不隔断区间，也不吞掉其中的比例。
   const stack: { prefix: string; quote: string }[] = [];
   let part = '';
