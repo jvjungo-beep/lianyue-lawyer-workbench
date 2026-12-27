@@ -140,6 +140,65 @@ test('旧留痕先核对容器与时间再去重，坏项不占同 ID，首读�
   originals.forEach((data, i) => assert.equal(fs.readFileSync(path.join(dir, i + '.json'), 'utf8'), data));
 });
 
+test('留痕只读合并不回填，坏本机行不遮挡同 ID 旧记录，有效本机行优先', async (t) => {
+  const { rootPath, profile: { caseId } } = createNewCase({ caseName: '合成留痕只读合并案' });
+  const dir = templateGenerationRecordsDir(rootPath);
+  fs.mkdirSync(dir, { recursive: true });
+  const db = getDb();
+  const rows = () => db.prepare('SELECT * FROM template_generation_records WHERE case_id = ? ORDER BY id').all(caseId);
+  const legacy = { ...legacyRecord(caseId), id: 'readonly-json' };
+  fs.writeFileSync(path.join(dir, 'json.json'), JSON.stringify(legacy));
+  const warnings: string[] = [];
+  assert.deepEqual(listTemplateGenerationRecords(caseId, rootPath, warnings, { backfill: false }), [legacy]);
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(rows(), []);
+  const expected = [legacy];
+  for (const [id, inputs, outputs, createdAt] of [
+    ['array', '[]', '[]', legacy.createdAt], ['blank-time', '{}', '[]', '  '],
+    ['bad-output', '{}', '{', legacy.createdAt], ['blank-input', '', '[]', legacy.createdAt],
+    ['good', '{}', '[]', legacy.createdAt]
+  ]) {
+    db.prepare(`INSERT INTO template_generation_records
+      (id,case_id,registry_version,template_snapshot_json,inputs_snapshot_json,output_files_json,batch_dir_rel_path,created_at)
+      VALUES (?, ?, 'local', '[]', ?, ?, '', ?)`).run(id, caseId, inputs, outputs, createdAt);
+    const record = { ...legacy, id };
+    fs.writeFileSync(path.join(dir, id + '.json'), JSON.stringify(record));
+    if (id !== 'good') expected.push(record);
+  }
+  const before = rows();
+  db.exec('PRAGMA query_only=ON');
+  let merged;
+  try {
+    merged = listTemplateGenerationRecords(caseId, rootPath, warnings, { backfill: false });
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /本机留痕无法解析/);
+    assert.equal(merged.length, expected.length + 1);
+    assert.equal(merged.find((record) => record.id === 'good')?.registryVersion, 'local');
+    for (const item of expected) assert.deepEqual(merged.find((record) => record.id === item.id), item);
+  } finally {
+    db.exec('PRAGMA query_only=OFF');
+  }
+  assert.deepEqual(rows(), before);
+  const app = Fastify();
+  t.after(() => app.close());
+  registerTemplateRoutes(app);
+  const list = async () => (await app.inject({ method: 'GET', url: `/api/cases/${caseId}/template-generations` })).json();
+  const first = await list();
+  assert.equal(first.degraded, true);
+  assert.deepEqual(first.warnings, warnings);
+  assert.deepEqual(first.records, merged);
+  const second = await list();
+  assert.equal(second.degraded, true);
+  for (const item of expected) assert.deepEqual(second.records.find((record: { id: string }) => record.id === item.id), item);
+  const after = rows();
+  assert.equal(after.length, before.length + 1);
+  assert.deepEqual(after.filter((row) => row.id !== legacy.id), before);
+  for (const item of expected) {
+    const file = item.id === legacy.id ? 'json' : item.id;
+    assert.equal(fs.readFileSync(path.join(dir, file + '.json'), 'utf8'), JSON.stringify(item));
+  }
+});
+
 test('旧留痕过滤隐藏文件、锁和同 ID 冲突副本，查询报告冲突且不改动原文件', async (t) => {
   const { rootPath, profile: { caseId } } = createNewCase({ caseName: '合成留痕冲突案' });
   const dir = templateGenerationRecordsDir(rootPath);

@@ -147,6 +147,20 @@ export function templateGenerationRecordsDir(caseRootPath: string): string {
   return path.join(caseRootPath, '.litigation_index', TEMPLATE_GENERATIONS_DIRNAME);
 }
 
+/** 两种来源都先核对必要结构再按 ID 去重，不限制旧时间格式或快照内部字段。 */
+function readableTemplateRecord(record: Record<string, unknown>): RetainerTemplateGenerationRecord | null {
+  const { id, caseId, templateSnapshot, inputsSnapshot, outputFiles, createdAt } = record;
+  if (typeof id !== 'string' || !id.trim() || typeof caseId !== 'string' ||
+      typeof createdAt !== 'string' || !createdAt.trim() ||
+      !Array.isArray(templateSnapshot) || !Array.isArray(outputFiles) ||
+      !inputsSnapshot || typeof inputsSnapshot !== 'object' || Array.isArray(inputsSnapshot)) return null;
+  return {
+    id, caseId, registryVersion: String(record.registryVersion || ''),
+    templateSnapshot, inputsSnapshot: inputsSnapshot as Record<string, unknown>, outputFiles,
+    batchDirRelPath: String(record.batchDirRelPath || ''), createdAt
+  };
+}
+
 /**
  * 旧版留痕只读扫描：用于无损回填 SQLite 与 SQLite 不可用时的只读兼容。
  * 损坏的单个 JSON 不阻断其余记录；不删除、不改写旧文件。
@@ -174,20 +188,12 @@ function readLegacyTemplateGenerationRecords(caseId: string, caseRootPath: strin
     try {
       const record = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf-8')) as Partial<RetainerTemplateGenerationRecord> | null;
       if (record?.caseId !== caseId) continue;
-      const { id, templateSnapshot, inputsSnapshot, outputFiles, createdAt } = record;
-      // 坏项不能先占用同 ID。只核对必要结构，不限定历史时间格式或快照内部字段。
-      if (typeof id !== 'string' || !id.trim() || typeof createdAt !== 'string' || !createdAt.trim() ||
-          !Array.isArray(templateSnapshot) || !Array.isArray(outputFiles) ||
-          !inputsSnapshot || typeof inputsSnapshot !== 'object' || Array.isArray(inputsSnapshot)) {
+      const valid = readableTemplateRecord(record);
+      if (!valid) {
         unreadable++;
         continue;
       }
-      if (records.has(id)) continue;
-      records.set(id, {
-        id, caseId, registryVersion: String(record.registryVersion || ''),
-        templateSnapshot, inputsSnapshot, outputFiles,
-        batchDirRelPath: String(record.batchDirRelPath || ''), createdAt
-      });
+      if (!records.has(valid.id)) records.set(valid.id, valid);
     } catch {
       unreadable++;
     }
@@ -203,30 +209,13 @@ function sortTemplateGenerationRecords(records: RetainerTemplateGenerationRecord
 
 function mapTemplateGenerationRow(row: Record<string, unknown>): RetainerTemplateGenerationRecord | null {
   try {
-    const templateSnapshot = JSON.parse(String(row.template_snapshot_json || '[]'));
-    const inputsSnapshot = JSON.parse(String(row.inputs_snapshot_json || '{}'));
-    const outputFiles = JSON.parse(String(row.output_files_json || '[]'));
-    if (
-      typeof row.id !== 'string' ||
-      typeof row.case_id !== 'string' ||
-      typeof row.created_at !== 'string' ||
-      !Array.isArray(templateSnapshot) ||
-      !inputsSnapshot ||
-      typeof inputsSnapshot !== 'object' ||
-      !Array.isArray(outputFiles)
-    ) {
-      return null;
-    }
-    return {
-      id: row.id,
-      caseId: row.case_id,
-      registryVersion: String(row.registry_version || ''),
-      templateSnapshot,
-      inputsSnapshot,
-      outputFiles,
-      batchDirRelPath: String(row.batch_dir_rel_path || ''),
-      createdAt: row.created_at
-    };
+    return readableTemplateRecord({
+      id: row.id, caseId: row.case_id, registryVersion: row.registry_version,
+      templateSnapshot: JSON.parse(String(row.template_snapshot_json)),
+      inputsSnapshot: JSON.parse(String(row.inputs_snapshot_json)),
+      outputFiles: JSON.parse(String(row.output_files_json)),
+      batchDirRelPath: row.batch_dir_rel_path, createdAt: row.created_at
+    });
   } catch {
     return null;
   }
@@ -279,7 +268,12 @@ function backfillLegacyRecords(caseId: string, legacy: RetainerTemplateGeneratio
   return imported;
 }
 
-export function listTemplateGenerationRecords(caseId: string, caseRootPath: string, warnings: string[] = []): RetainerTemplateGenerationRecord[] {
+export function listTemplateGenerationRecords(
+  caseId: string,
+  caseRootPath: string,
+  warnings: string[] = [],
+  options: { backfill?: boolean } = {}
+): RetainerTemplateGenerationRecord[] {
   const legacy = readLegacyTemplateGenerationRecords(caseId, caseRootPath, warnings);
   let local: RetainerTemplateGenerationRecord[];
   try {
@@ -299,10 +293,12 @@ export function listTemplateGenerationRecords(caseId: string, caseRootPath: stri
   // 先确定可读结果，再尝试回填。只读数据库或写入失败均不影响当前展示。
   const seen = new Set(local.map((item) => item.id));
   const pending = legacy.filter((item) => !seen.has(item.id));
-  try {
-    backfillLegacyRecords(caseId, pending);
-  } catch {
-    warnings.push('旧版留痕回填失败，当前已合并展示可读的本机与旧版记录');
+  if (options.backfill !== false) {
+    try {
+      backfillLegacyRecords(caseId, pending);
+    } catch {
+      warnings.push('旧版留痕回填失败，当前已合并展示可读的本机与旧版记录');
+    }
   }
   return sortTemplateGenerationRecords([...local, ...pending]);
 }
