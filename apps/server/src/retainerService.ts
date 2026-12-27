@@ -281,27 +281,78 @@ function resolveRetainerFee(request: RetainerGenerationRequest): ResolvedRetaine
   return fee;
 }
 
+export function resolveRetainerTarget(caseId: string, caseRootPath: string, targetDirInput: string) {
+  const caseRootReal = fs.realpathSync(caseRootPath);
+  const rootStat = fs.statSync(caseRootReal, { bigint: true });
+  const defaultDir = path.join(caseRootReal, '01_基础信息与代理手续', '01_委托合同与授权委托书');
+  let requestedDirAbs = defaultDir;
+  if (targetDirInput) {
+    requestedDirAbs = path.resolve(targetDirInput);
+    if (!fs.existsSync(requestedDirAbs) || !fs.statSync(requestedDirAbs).isDirectory()) {
+      throw new RetainerInputError(`保存位置不存在或不可访问：${requestedDirAbs}`);
+    }
+    if (fs.lstatSync(requestedDirAbs).isSymbolicLink()) throw new RetainerInputError('保存位置不能是符号链接，请选择解析后的真实目录');
+  }
+  const lexicalRel = path.relative(path.resolve(caseRootPath), requestedDirAbs);
+  const lexicalInside = lexicalRel === '' || (!path.isAbsolute(lexicalRel) && lexicalRel !== '..' && !lexicalRel.startsWith(`..${path.sep}`));
+  let probe = requestedDirAbs;
+  while (probe && !fs.existsSync(probe)) {
+    const next = path.dirname(probe);
+    if (next === probe) break;
+    probe = next;
+  }
+  if (lexicalInside && probe && fs.existsSync(probe)) {
+    const probeReal = fs.realpathSync(probe);
+    const probeRel = path.relative(caseRootReal, probeReal);
+    const probeInside = probeRel === '' || (!path.isAbsolute(probeRel) && probeRel !== '..' && !probeRel.startsWith(`..${path.sep}`));
+    if (!probeInside) throw new RetainerInputError('保存位置通过符号链接跳到案外，已拒绝写入和索引登记');
+  }
+  fs.mkdirSync(requestedDirAbs, { recursive: true });
+  const targetDirAbs = fs.realpathSync(requestedDirAbs);
+  const targetStat = fs.statSync(targetDirAbs, { bigint: true });
+  if (!targetStat.isDirectory()) throw new RetainerInputError('保存位置不是有效目录');
+  const rel = path.relative(caseRootReal, targetDirAbs);
+  const realInside = rel === '' || (!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`));
+  if (lexicalInside && !realInside) throw new RetainerInputError('保存位置通过符号链接跳到案外，已拒绝写入和索引登记');
+  // Python 异步出件期间，原路径可能已被另一案接用。只核对路径字符串不足以辨别换目录。
+  function unchanged(dir: string, real: string, before: fs.BigIntStats): boolean {
+    const now = fs.statSync(dir, { bigint: true, throwIfNoEntry: false });
+    return !!now?.isDirectory() && now.dev === before.dev && now.ino === before.ino && fs.realpathSync(dir) === real;
+  }
+  function checkTarget() {
+    const current = getCaseRow(caseId);
+    if (current?.rootPath !== caseRootPath || !unchanged(caseRootPath, caseRootReal, rootStat) ||
+        !unchanged(requestedDirAbs, targetDirAbs, targetStat) ||
+        !unchanged(normalizeSyncPathNFC(targetDirAbs), targetDirAbs, targetStat)) {
+      throw new Error('案件目录或委托手续保存目录已变更，请核对案件后重新选择保存位置');
+    }
+  }
+  return {
+    caseId, targetDirAbs, targetInsideCase: realInside, targetRelDir: realInside ? rel.split(path.sep).join('/') : '',
+    checkTarget
+  };
+}
+
+type RetainerTarget = ReturnType<typeof resolveRetainerTarget>;
+
 class RetainerPublishError extends Error {
   constructor(readonly target: string, cause: unknown) {
     super(cause instanceof Error ? cause.message : String(cause), { cause });
   }
 }
 
-function uniqueTargetFile(dirAbs: string, fileName: string, sourceAbs: string) {
+function uniqueTargetFile(target: RetainerTarget, fileName: string, sourceAbs: string) {
   if (!fileName || path.basename(fileName) !== fileName || fileName === '.' || fileName === '..') {
     throw new Error(`生成器返回了非法文件名：${fileName}`);
   }
-  // 发布助手会创建父目录，先确认生成期间目标仍可达，NFC 归一后也指向原目录。
-  const dir = normalizeSyncPathNFC(dirAbs);
-  if (!fs.statSync(dir).isDirectory() || (dir !== dirAbs && fs.realpathSync(dir) !== fs.realpathSync(dirAbs))) {
-    throw new Error('委托手续保存目录已变更，请重新选择');
-  }
+  const dir = target.targetDirAbs;
   const data = fs.readFileSync(sourceAbs);
   const ext = path.extname(fileName);
   const base = path.basename(fileName, ext);
   for (let index = 1; index < 100; index++) {
     const candidateName = index === 1 ? fileName : `${base}（${index}）${ext}`;
     const candidate = normalizeSyncPathNFC(path.join(dir, candidateName));
+    target.checkTarget();
     try {
       atomicPublishImmutableFile(candidate, data);
       return { file: candidate, stat: fs.lstatSync(candidate) };
@@ -314,13 +365,8 @@ function uniqueTargetFile(dirAbs: string, fileName: string, sourceAbs: string) {
   throw new Error(`同名文件过多，无法自动命名：${fileName}`);
 }
 
-export function registerGeneratedDocs(
-  caseId: string,
-  targetDirAbs: string,
-  targetRelDir: string,
-  targetInsideCase: boolean,
-  result: GenerateJsonResult
-): RetainerGeneratedFile[] {
+export function registerGeneratedDocs(target: RetainerTarget, result: GenerateJsonResult): RetainerGeneratedFile[] {
+  const { caseId, targetDirAbs, targetInsideCase, targetRelDir } = target;
   const registered: RetainerGeneratedFile[] = [];
   const attemptedFiles: Array<{ file: string; stat?: fs.Stats }> = [];
   const newDocIds: string[] = [];
@@ -329,7 +375,7 @@ export function registerGeneratedDocs(
     const entries = Object.entries(result.files || {});
     if (!entries.length) throw new Error('生成器未返回任何文件');
     for (const [fileName, absPath] of entries) {
-      const published = uniqueTargetFile(targetDirAbs, fileName, absPath);
+      const published = uniqueTargetFile(target, fileName, absPath);
       attemptedFiles.push(published);
       const { file: finalAbs, stat } = published;
       const finalName = path.basename(finalAbs);
@@ -368,6 +414,7 @@ export function registerGeneratedDocs(
       }
       registered.push({ fileName: finalName, kind: meta?.kind || 'other', role: meta?.role || '委托手续', relPath, downloadUrl });
     }
+    target.checkTarget();
     for (const doc of newDocs) caseEvents.emit('case_update', { caseId, type: 'doc_moved', docId: doc.id });
     return registered;
   } catch (error) {
@@ -381,7 +428,11 @@ export function registerGeneratedDocs(
     for (const { file, stat } of attemptedFiles.reverse()) {
       try {
         const current = fs.lstatSync(file, { throwIfNoEntry: false });
-        if (!current) continue;
+        if (!current) {
+          // 目录若被整体移走，原路径查无文件并不代表已撤回交付。
+          if (stat) target.checkTarget();
+          continue;
+        }
         // 只有发布已确认、且仍是当时那份文件才回滚。不能按同名删除后来替换的稿件。
         if (!stat?.ino || !current.isFile() || current.ino !== stat.ino || current.dev !== stat.dev ||
             current.size !== stat.size || current.mtimeMs !== stat.mtimeMs) {
@@ -477,41 +528,8 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
   if (withoutFee) requiredText(court, '办案机关');
   const fee = withoutFee ? undefined : resolveRetainerFee(request);
 
-  // 归档位置必须按 realpath 判定，不能让用户选择的案内 symlink 跳到案外后仍登记假 relPath。
-  const caseRootReal = fs.realpathSync(row.rootPath);
-  const defaultDir = path.join(caseRootReal, '01_基础信息与代理手续', '01_委托合同与授权委托书');
-  let requestedDirAbs = defaultDir;
-  if (targetDirInput) {
-    requestedDirAbs = path.resolve(targetDirInput);
-    if (!fs.existsSync(requestedDirAbs) || !fs.statSync(requestedDirAbs).isDirectory()) {
-      throw new RetainerInputError(`保存位置不存在或不可访问：${requestedDirAbs}`);
-    }
-    if (fs.lstatSync(requestedDirAbs).isSymbolicLink()) throw new RetainerInputError('保存位置不能是符号链接，请选择解析后的真实目录');
-  }
-  const lexicalRel = path.relative(path.resolve(row.rootPath), requestedDirAbs);
-  const lexicalInside = lexicalRel === '' || (!path.isAbsolute(lexicalRel) && lexicalRel !== '..' && !lexicalRel.startsWith(`..${path.sep}`));
-  // Validate existing ancestor path before mkdirSync so a symlink segment inside
-  // the case folder cannot cause directories to be created outside caseRootReal.
-  let probe = requestedDirAbs;
-  while (probe && !fs.existsSync(probe)) {
-    const next = path.dirname(probe);
-    if (next === probe) break;
-    probe = next;
-  }
-  if (lexicalInside && probe && fs.existsSync(probe)) {
-    const probeReal = fs.realpathSync(probe);
-    const probeRel = path.relative(caseRootReal, probeReal);
-    const probeInside = probeRel === '' || (!path.isAbsolute(probeRel) && probeRel !== '..' && !probeRel.startsWith(`..${path.sep}`));
-    if (!probeInside) throw new RetainerInputError('保存位置通过符号链接跳到案外，已拒绝写入和索引登记');
-  }
-  fs.mkdirSync(requestedDirAbs, { recursive: true });
-  const targetDirAbs = fs.realpathSync(requestedDirAbs);
-  if (!fs.statSync(targetDirAbs).isDirectory()) throw new RetainerInputError('保存位置不是有效目录');
-  const rel = path.relative(caseRootReal, targetDirAbs);
-  const realInside = rel === '' || (!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`));
-  if (lexicalInside && !realInside) throw new RetainerInputError('保存位置通过符号链接跳到案外，已拒绝写入和索引登记');
-  const targetInsideCase = realInside;
-  const targetRelDir = targetInsideCase ? rel.split(path.sep).join('/') : '';
+  const target = resolveRetainerTarget(request.caseId, row.rootPath, targetDirInput);
+  const { targetDirAbs, targetInsideCase, targetRelDir } = target;
 
   const args = [`--case-type=${request.caseType}`];
   for (const kind of new Set(request.documentKinds)) args.push(`--document-kind=${kind}`);
@@ -579,7 +597,7 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
       }
       throw new Error(message);
     }
-    const files = registerGeneratedDocs(request.caseId, targetDirAbs, targetRelDir, targetInsideCase, result);
+    const files = registerGeneratedDocs(target, result);
     const outputFiles = files.map((file) => {
       let sha256: string | undefined;
       try {

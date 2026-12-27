@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import type { RetainerFieldIssue, RetainerGenerateRequest, RetainerGenerateResult, RetainerPartyFact, RetainerTemplateGenerationRecord, RetainerTemplateSnapshot } from '@litigation/shared';
 import { getCaseRow } from './db.js';
 import { collectRetainerFactIssues, collectRetainerSelectionIssues, hasRetainerFeeInput, resolveRetainerFixedFees, resolveRetainerPartyNames } from './retainerValidation.js';
-import { normalizeRetainerParties, registerGeneratedDocs, resolveCaseNo, resolveRetainerLawyers, type RetainerGenerationRequest, RetainerInputError, sanitizedPythonEnv, type GenerateJsonResult } from './retainerService.js';
+import { normalizeRetainerParties, registerGeneratedDocs, resolveCaseNo, resolveRetainerTarget, resolveRetainerLawyers, type RetainerGenerationRequest, RetainerInputError, sanitizedPythonEnv, type GenerateJsonResult } from './retainerService.js';
 import { writeTemplateGenerationRecord } from './templateRegistry.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -163,40 +163,6 @@ function runGenerate342(inputFile: string, outDir: string, cwd: string, timeoutM
   });
 }
 
-function resolveTargetDirectory(caseRootPath: string, targetDirInput: string): { targetDirAbs: string; targetInsideCase: boolean; targetRelDir: string } {
-  const caseRootReal = fs.realpathSync(caseRootPath);
-  const defaultDir = path.join(caseRootReal, '01_基础信息与代理手续', '01_委托合同与授权委托书');
-  let requestedDirAbs = defaultDir;
-  if (targetDirInput) {
-    requestedDirAbs = path.resolve(targetDirInput);
-    if (!fs.existsSync(requestedDirAbs) || !fs.statSync(requestedDirAbs).isDirectory()) {
-      throw new RetainerInputError(`保存位置不存在或不可访问：${requestedDirAbs}`);
-    }
-    if (fs.lstatSync(requestedDirAbs).isSymbolicLink()) throw new RetainerInputError('保存位置不能是符号链接，请选择解析后的真实目录');
-  }
-  const lexicalRel = path.relative(path.resolve(caseRootPath), requestedDirAbs);
-  const lexicalInside = lexicalRel === '' || (!path.isAbsolute(lexicalRel) && lexicalRel !== '..' && !lexicalRel.startsWith(`..${path.sep}`));
-  let probe = requestedDirAbs;
-  while (probe && !fs.existsSync(probe)) {
-    const next = path.dirname(probe);
-    if (next === probe) break;
-    probe = next;
-  }
-  if (lexicalInside && probe && fs.existsSync(probe)) {
-    const probeReal = fs.realpathSync(probe);
-    const probeRel = path.relative(caseRootReal, probeReal);
-    const probeInside = probeRel === '' || (!path.isAbsolute(probeRel) && probeRel !== '..' && !probeRel.startsWith(`..${path.sep}`));
-    if (!probeInside) throw new RetainerInputError('保存位置通过符号链接跳到案外，已拒绝写入和索引登记');
-  }
-  fs.mkdirSync(requestedDirAbs, { recursive: true });
-  const targetDirAbs = fs.realpathSync(requestedDirAbs);
-  if (!fs.statSync(targetDirAbs).isDirectory()) throw new RetainerInputError('保存位置不是有效目录');
-  const rel = path.relative(caseRootReal, targetDirAbs);
-  const realInside = rel === '' || (!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`));
-  if (lexicalInside && !realInside) throw new RetainerInputError('保存位置通过符号链接跳到案外，已拒绝写入和索引登记');
-  return { targetDirAbs, targetInsideCase: realInside, targetRelDir: realInside ? rel.split(path.sep).join('/') : '' };
-}
-
 /**
  * 模块 5 · retainer-offline 3.4.2 内容小闭环：
  * 12 个字段 + 收费方式（固定/半风险/全风险）+ 名册律师（1-2，按序）+ 可选多委托方/案号
@@ -279,7 +245,7 @@ export async function generateRetainer342Documents(request: RetainerGenerationRe
   const { group, selectedCore, proceduralIds, proceduralEntries } = selection;
   const targetDirInput = text(request.targetDir);
   if (targetDirInput && !path.isAbsolute(targetDirInput)) throw new RetainerInputError('保存位置必须是绝对目录路径，不能按服务进程目录解析相对路径');
-  const target = resolveTargetDirectory(row.rootPath, targetDirInput);
+  const target = resolveRetainerTarget(request.caseId, row.rootPath, targetDirInput);
   const normalizedParties = parties.map((party) => ({
     name: party.name, partyType: party.partyType, idNo: party.idNo ?? '', creditCode: party.creditCode ?? '',
     legalRep: party.legalRep ?? '', legalRepPosition: party.legalRepPosition ?? '', relationship: party.relationship ?? ''
@@ -307,7 +273,7 @@ export async function generateRetainer342Documents(request: RetainerGenerationRe
       if (result.error_kind === 'input') throw new RetainerInputError(message);
       throw new Error(message);
     }
-    const files = registerGeneratedDocs(request.caseId, target.targetDirAbs, target.targetRelDir, target.targetInsideCase, result);
+    const files = registerGeneratedDocs(target, result);
     const outputFiles = files.map((file) => {
       let sha256: string | undefined;
       try {

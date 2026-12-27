@@ -14,8 +14,10 @@ process.env.KINGLEX_DATA_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-r
 
 const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
 const { createLawyer, resolveLawyersByIds } = await import('../lawyerService.js');
-const { generateRetainerDocuments, generateAgentRetainerDocuments, registerGeneratedDocs, RetainerInputError } = await import('../retainerService.js');
-const { getDb, listDocuments } = await import('../db.js');
+const { generateRetainerDocuments, generateAgentRetainerDocuments, registerGeneratedDocs, resolveRetainerTarget, RetainerInputError } = await import('../retainerService.js');
+const { generateRetainer342Documents } = await import('../retainer342Service.js');
+const { listTemplateGenerationRecords } = await import('../templateRegistry.js');
+const { getDb, listDocuments, updateCaseRootPath } = await import('../db.js');
 
 const lawyerA = createLawyer({ name: '合成甲律师', phone: '13800000101', title: '律师', isDefault: true });
 const lawyerB = createLawyer({ name: '合成乙实习', phone: '13800000102', title: '实习律师' });
@@ -301,6 +303,51 @@ test('重复与并发生成使用排他发布和同名后缀，不覆盖且索�
   for (const file of results) assert.ok(fs.existsSync(path.join(created.rootPath, file.relPath)), file.relPath);
 });
 
+test('两版等待生成期间换绑案件或原地替换实目录，均不向新目录投递或留下索引、留痕', async () => {
+  for (const generate of [generateRetainerDocuments, generateRetainer342Documents]) {
+    for (const change of ['binding', 'inside', 'outside']) {
+      const { profile: { caseId }, rootPath } = newCase();
+      const targetDir = fs.mkdtempSync(path.join(change === 'outside' ? root : rootPath, 'selected-'));
+      const moved = targetDir + '-original';
+      const pending = generate({ ...civilRequest(caseId), targetDir, documentKinds: ['law_firm_letter'] });
+      if (change === 'binding') {
+        updateCaseRootPath(caseId, fs.mkdtempSync(path.join(root, 'new-root-')));
+      } else {
+        fs.renameSync(targetDir, moved);
+        fs.mkdirSync(targetDir);
+      }
+      await assert.rejects(pending, /目录已变更.*重新选择/);
+      assert.deepEqual(fs.readdirSync(targetDir), []);
+      if (change !== 'binding') assert.deepEqual(fs.readdirSync(moved), []);
+      assert.deepEqual(listDocuments(caseId), []);
+      assert.deepEqual(listTemplateGenerationRecords(caseId, rootPath), []);
+    }
+  }
+});
+
+test('第一件登记后原目录被移走，第二件停止投递，回滚索引并提示核对未能撤回的文件', () => {
+  const { rootPath, profile: { caseId } } = newCase();
+  const dir = fs.mkdtempSync(path.join(rootPath, 'batch-'));
+  const target = resolveRetainerTarget(caseId, rootPath, dir);
+  const source = path.join(root, 'synthetic-batch');
+  fs.writeFileSync(source, '本批');
+  const files = { '第一件.docx': source, '第二件.docx': source };
+  const check = target.checkTarget;
+  let attempts = 0;
+  target.checkTarget = () => {
+    if (++attempts === 2) {
+      assert.equal(listDocuments(caseId).length, 1);
+      fs.renameSync(dir, dir + '-moved');
+      fs.mkdirSync(dir);
+    }
+    check();
+  };
+  assert.throws(() => registerGeneratedDocs(target, { success: true, files }), /无法确认全部回滚.*第一件.*目录已变更/);
+  assert.deepEqual(listDocuments(caseId), []);
+  assert.deepEqual(fs.readdirSync(dir), []);
+  assert.deepEqual(fs.readdirSync(dir + '-moved'), ['第一件.docx']);
+});
+
 test('同目录隐藏文件刷盘后排他发布，中途失败会回滚本批文件和索引', async (t) => {
   const created = newCase();
   const flush = fs.fsyncSync.bind(fs);
@@ -352,7 +399,8 @@ test('发布后清理失败提示核对实际目标，只回滚本批可确认�
     unlink(file);
   });
   const files = { '清单.docx': source, '委托.docx': source, '证明.docx': source, '所函.docx': source };
-  assert.throws(() => registerGeneratedDocs(profile.caseId, rootPath, '', true, { success: true, files }), (error) => {
+  const destination = resolveRetainerTarget(profile.caseId, rootPath, rootPath);
+  assert.throws(() => registerGeneratedDocs(destination, { success: true, files }), (error) => {
     assert.ok(error instanceof Error);
     assert.match(error.message, /核对保存目录/);
     assert.ok(error.message.includes(rootPath) && error.message.includes('所函（2）.docx'));
@@ -370,18 +418,22 @@ test('发布后清理失败提示核对实际目标，只回滚本批可确认�
 });
 
 test('案外交付按 NFC 避让同名，目标失联时不重建目录', () => {
+  const { profile, rootPath } = newCase();
   const dir = fs.mkdtempSync(path.join(root, 'synthetic-delivery-'));
   const source = path.join(dir, 'source');
   const existing = path.join(dir, '合成é.docx');
   fs.writeFileSync(source, 'new');
   fs.writeFileSync(existing, 'old');
   const result = { success: true, files: { '合成e\u0301.docx': source } };
-  const [file] = registerGeneratedDocs('unused', dir, '', false, result);
+  const [file] = registerGeneratedDocs(resolveRetainerTarget(profile.caseId, rootPath, dir), result);
   assert.equal(file.fileName, '合成é（2）.docx');
   assert.equal(fs.readFileSync(existing, 'utf8'), 'old');
   assert.equal(fs.readFileSync(path.join(dir, file.fileName), 'utf8'), 'new');
   const absent = path.join(dir, 'absent');
-  assert.throws(() => registerGeneratedDocs('unused', absent, '', false, result), /保存失败/);
+  fs.mkdirSync(absent);
+  const original = resolveRetainerTarget(profile.caseId, rootPath, absent);
+  fs.renameSync(absent, absent + '-moved');
+  assert.throws(() => registerGeneratedDocs(original, result), /保存失败/);
   assert.equal(fs.existsSync(absent), false);
 });
 
