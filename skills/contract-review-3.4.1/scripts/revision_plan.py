@@ -39,12 +39,20 @@ _ORGANISATION = re.compile(r'(?:公司|企业|事务所|合作社|中心|协会|
 _SHORT_NAME = r'[\u3400-\u9fff]{2,4}'
 _SIGNER_NAME = re.compile(r'(?:' + _SHORT_NAME + r'|[\u3400-\u9fff]{1,8}(?:[·•][\u3400-\u9fff]{1,8})+'
                           r"|[A-Za-z][A-Za-z'-]*|[甲乙某])")
-_SIGNER_TITLE = r'(?:' + _REPRESENTATIVE + r'|签字人|签名人|签约人)'
+_SIGNER_TITLE = r'(?:' + _REPRESENTATIVE + r'|(?:授权)?签[署字名约](?:人|代表))'
+# Both "指定某人为…签署人" and "指定的…签署人为某人" refer to the
+# same role. A document can qualify the role, and a repeated party must
+# agree with the party making the appointment.
+_APPOINT = r'(?:指定|委托|授权)'
+_SIGNER_ROLE = (r'(?:(?:其|本方)的?)?(?:在?(?:本|该|此)份?(?:合同|协议)(?:项下|中)?的?)?'
+                r'(?:(?P=party)的?)?' + _SIGNER_TITLE)
 _DECLARATION = re.compile(
     r'(?P<party>' + _PARTY_SIGNATURE + r')?'
-    r'(?:的?(?:(?:指定|委托|授权)的?)?' + _SIGNER_TITLE + r'(?:姓名)?(?:为|系|是|[:：])'
+    r'(?:的?(?:' + _APPOINT + r'的?)?' + _SIGNER_ROLE + r'(?:姓名)?(?:为|系|是|[:：])'
     r'(?P<name>' + _SHORT_NAME + r')'
-    r'|(?:指定|委托|授权)(?P<appointee>' + _SHORT_NAME + r')(?:为|作为|担任)其?' + _SIGNER_TITLE + r')'
+    # End the name at the first complete linking verb. Greedy matching
+    # absorbs the 作 of 作为 into a two- or three-character name.
+    r'|' + _APPOINT + r'(?P<appointee>' + _SHORT_NAME + r'?)(?:作为|担任|为)' + _SIGNER_ROLE + r')'
     r'(?=[。．.，,、；;！？\t\n]|$)')
 _FINAL_DATE = re.compile(_DATE_VALUE.pattern + r'$')
 # The seal can end a condition rather than label a signer: "(签字)即…",
