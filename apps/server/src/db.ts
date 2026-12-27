@@ -498,6 +498,11 @@ export function getDb(): DatabaseSync {
       detail_json TEXT,
       updated_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS case_directory_registration (
+      case_id TEXT PRIMARY KEY REFERENCES cases(id) ON DELETE CASCADE,
+      directory_id TEXT NOT NULL
+    );
   `);
 
   // 协作本地表结构在启动时统一初始化（含旧库升级前备份），避免首次业务调用处于事务中才升级。

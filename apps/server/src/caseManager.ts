@@ -20,6 +20,7 @@ import {
 } from '@litigation/shared';
 import { ensureStorageRoot, runtimeConfig } from './config.js';
 import { readConfirmedAttorney } from './caseAttorney.js';
+import { directoryIdentity } from './caseDirectoryGuard.js';
 import { isClosedCaseName, syncCaseProfileToSummary } from './caseSummary.js';
 import { applyBusinessCategoryRules } from './businessCategoryRules.js';
 import {
@@ -187,6 +188,12 @@ function createOperationConflict(message: string): never {
   throw Object.assign(new Error(message), { statusCode: 409 });
 }
 
+// 只在首次登记或明确指认时保存本机目录身份。重扫、预检和出件都不能刷新旧依据。
+function recordDirectoryRegistration(caseId: string, directoryId: string): void {
+  getDb().prepare(`INSERT INTO case_directory_registration(case_id, directory_id) VALUES (?, ?)
+    ON CONFLICT(case_id) DO UPDATE SET directory_id=excluded.directory_id`).run(caseId, directoryId);
+}
+
 export function createNewCase(input: {
   caseName: string;
   caseNumber?: string;
@@ -294,6 +301,7 @@ export function createNewCase(input: {
     syncCaseProfileToSummary(rootPath, profile);
     saveCaseRow(profile, rootPath, true);
     ensureCaseIdentityBinding(caseId, caseId);
+    recordDirectoryRegistration(caseId, directoryIdentity(rootPath));
     if (operationId) {
       db.prepare(`INSERT INTO case_create_operations(operation_id,request_hash,case_id,root_path,created_at)
         VALUES (?,?,?,?,?)`).run(operationId, requestHash, caseId, rootPath, new Date().toISOString());
@@ -355,6 +363,7 @@ export function registerExistingCaseFolder(input: {
   const normalizedRoot = path.resolve(input.rootPath);
   const rootStat = fs.statSync(normalizedRoot);
   if (!rootStat.isDirectory()) throw new Error(`目录不存在或不可访问：${input.rootPath}`);
+  const directoryId = directoryIdentity(normalizedRoot);
 
   let overrodeExclusion = false;
   const pendingDismissal = input.manualOverride
@@ -406,6 +415,7 @@ export function registerExistingCaseFolder(input: {
       }
       if (pendingDismissal) deleteCaseDismissal(pendingDismissal.id);
       if (disk?.profile || overrodeExclusion) saveCaseRow(profile, rootPath, false);
+      if (input.manualOverride) recordDirectoryRegistration(bound.caseId, directoryId);
       return { existed: true, rootPath, profile, overrodeExclusion };
     }
   }
@@ -432,6 +442,7 @@ export function registerExistingCaseFolder(input: {
         }
         if (pendingDismissal) deleteCaseDismissal(pendingDismissal.id);
         if (disk?.profile || overrodeExclusion) saveCaseRow(profile, existingRow.rootPath, false);
+        if (input.manualOverride) recordDirectoryRegistration(existingSummary.id, directoryId);
         db.exec('RELEASE SAVEPOINT reg_case_existing');
       } catch (err) {
         db.exec('ROLLBACK TO SAVEPOINT reg_case_existing');
@@ -495,6 +506,7 @@ export function registerExistingCaseFolder(input: {
     if (pendingDismissal) deleteCaseDismissal(pendingDismissal.id);
     saveCaseRow(profile, normalizedRoot, true);
     ensureCaseIdentityBinding(caseId, effectivePortableId || caseId);
+    recordDirectoryRegistration(caseId, directoryId);
     db.exec('RELEASE SAVEPOINT reg_case_new');
   } catch (err) {
     db.exec('ROLLBACK TO SAVEPOINT reg_case_new');
@@ -1341,6 +1353,7 @@ export async function relocateCaseFolder(
   }
   if (!stat.isDirectory()) throw Object.assign(new Error('新路径不是目录'), { statusCode: 400 });
   const real = fs.realpathSync.native(target).normalize('NFC');
+  const directoryId = directoryIdentity(real);
   const currentReal = (() => {
     try { return fs.realpathSync.native(row.rootPath).normalize('NFC'); } catch { return path.resolve(row.rootPath).normalize('NFC'); }
   })();
@@ -1495,6 +1508,7 @@ export async function relocateCaseFolder(
       throw Object.assign(new Error('案件路径已被其他窗口修改，请重新核对'), { statusCode: 409, code: 'MAPPING_VERSION_CHANGED' });
     }
     if (!portableId && effectiveId) ensureCaseIdentityBinding(caseId, effectiveId);
+    recordDirectoryRegistration(caseId, directoryId);
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');
