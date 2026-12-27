@@ -23,7 +23,7 @@ import { verifyCaseDirectory, type CaseDirectoryCheck } from '../../caseDirector
 import { createNewCase } from '../../caseManager.js';
 import {
   assertSafeLocalSqliteRoot, atomicPublishImmutableFile, isIgnoredSyncNoiseFile, isNutstoreConflictFileName,
-  normalizeSyncNameNFC, normalizeSyncPathNFC
+  normalizeSyncNameNFC, normalizeSyncPathNFC, withVerifiedSyncDirectory
 } from '../../nutstoreGuard.js';
 import { MODEL_TASK_TIMEOUT_MS } from '../../modelProvider.js';
 import { execPythonAsync } from '../../pythonRuntime.js';
@@ -1154,13 +1154,14 @@ function prepareTransferFiles(project: TempProjectRow, reviews: ReviewRow[]): Tr
 
 const TRANSFER_CONFLICT_HINT = '如果旧版转正曾中断，请先核对已建的常年顾问容器、当事人和已有随案副本，避免反复同名重试。';
 
-function transferTargetExists(target: string, digest: string): boolean {
+function readTransferTarget(target: string, digest: string): Buffer | undefined {
   const stat = fs.lstatSync(target, { throwIfNoEntry: false });
-  if (!stat) return false;
-  if (!stat.isFile() || sha256File(target) !== digest) {
+  if (!stat) return;
+  const bytes = stat.isFile() ? fs.readFileSync(target) : undefined;
+  if (!bytes || sha256(bytes) !== digest) {
     throw new ContractReviewError(`目标案件目录已有不同内容的同名文件，拒绝覆盖：${path.basename(target)}。${TRANSFER_CONFLICT_HINT}`, 409, 'CONTRACT_CONVERT_CONFLICT');
   }
-  return true;
+  return bytes;
 }
 
 function checkedDirectory(caseId: string, options: CaseDirectoryCheck) {
@@ -1189,18 +1190,17 @@ function transferBatch(caseId: string, projectId: string, expected?: string) {
   const undo: Array<() => void> = [];
   let uncertain = false;
 
-  function targetOf(artifact: ConversionArtifact) {
+  function targetOf(artifact: ConversionArtifact, parent = dir) {
     const name = artifact.fileName;
     if (!name || /[/\\]/.test(name) || name === '..' || isIgnoredSyncNoiseFile(name)
         || artifact.caseRelPath !== relative + '/' + name) {
       throw new ContractReviewError('随案清单位置异常或含冲突副本，请人工核对', 409, 'CONTRACT_CONVERT_CONFLICT');
     }
-    return path.join(dir, name);
+    return path.join(parent, name);
   }
 
-  function checkConflicts(files: { artifact: ConversionArtifact }[]) {
-    if (!fs.existsSync(dir)) return;
-    const conflicts = fs.readdirSync(dir).filter(isNutstoreConflictFileName).map(normalizeSyncNameNFC);
+  function checkConflicts(parent: string, files: { artifact: ConversionArtifact }[]) {
+    const conflicts = fs.readdirSync(parent).filter(isNutstoreConflictFileName).map(normalizeSyncNameNFC);
     if (files.some(({ artifact }) => conflicts.some(name => name.startsWith(path.parse(artifact.fileName).name)))) {
       throw new ContractReviewError('发现本批附件的冲突副本，已保留，请核对后重试', 409, 'CONTRACT_CONVERT_CONFLICT');
     }
@@ -1208,43 +1208,65 @@ function transferBatch(caseId: string, projectId: string, expected?: string) {
 
   function verifyFiles(files: { artifact: ConversionArtifact; digest: string }[]) {
     recheck();
-    checkConflicts(files);
-    for (const { artifact, digest } of files) {
-      if (!digest || !transferTargetExists(targetOf(artifact), digest)) {
-        throw new ContractReviewError('随案附件缺失或缺少可核对的摘要，请核对原转正清单及案卷', 409, 'CONTRACT_TRANSFER_INCOMPLETE');
-      }
+    if (!fs.existsSync(dir)) {
+      throw new ContractReviewError('随案目录缺失，请核对原转正清单及案卷', 409, 'CONTRACT_TRANSFER_INCOMPLETE');
     }
+    withVerifiedSyncDirectory(dir, recheck, stable => {
+      checkConflicts(stable, files);
+      for (const { artifact, digest } of files) {
+        const bytes = digest && readTransferTarget(targetOf(artifact, stable), digest);
+        if (!bytes) {
+          throw new ContractReviewError('随案附件缺失或缺少可核对的摘要，请核对原转正清单及案卷', 409, 'CONTRACT_TRANSFER_INCOMPLETE');
+        }
+        if (artifact.kind !== 'report') continue;
+        // The verified case copy records which optional files actually shipped.
+        // Its empty paths are deliberate. Later supplements cannot change this batch.
+        const report = JSON.parse(bytes.toString('utf8'));
+        const emitted = (report?.data ?? report)?.emitted;
+        for (const kind of ['redline', 'clean'] as const) {
+          const referenced = emitted?.[kind]?.path;
+          if (referenced && !files.some(f => f.artifact.kind === kind && f.artifact.caseRelPath === referenced)) {
+            throw new ContractReviewError('随案底稿引用的附件不在转正清单中，请核对原交付记录', 409, 'CONTRACT_TRANSFER_INCOMPLETE');
+          }
+        }
+      }
+    });
     recheck();
   }
 
   function publish(files: TransferFile[]) {
-    recheck();
-    checkConflicts(files);
-    const pending = files.map(file => ({ file, target: targetOf(file.artifact) }))
-      .filter(({ file, target }) => !transferTargetExists(target, file.digest));
     let parent = rootReal;
     // Only undo directories created by this batch, still bound and empty.
     for (const part of relative.split('/')) {
-      parent = path.join(parent, part);
-      const folder = parent;
-      recheck();
-      if (!fs.lstatSync(folder, { throwIfNoEntry: false })) {
-        fs.mkdirSync(folder);
+      const base = parent, folder = path.join(base, part);
+      withVerifiedSyncDirectory(base, recheck, stable => {
+        const child = path.join(stable, part);
+        if (fs.lstatSync(child, { throwIfNoEntry: false })) return;
+        fs.mkdirSync(child);
         uncertain = true;
         const created = check(folder).targetToken;
         undo.push(() => {
-          check(folder, created);
-          fs.rmdirSync(folder);
+          withVerifiedSyncDirectory(base, () => check(folder, created), current => {
+            fs.rmdirSync(path.join(current, part));
+          });
+          check(base);
         });
         uncertain = false;
-      }
+      });
       token = recheck().targetToken;
+      parent = folder;
     }
-    for (const { file, target } of pending) {
+    const pending = withVerifiedSyncDirectory(dir, recheck, stable => {
+      checkConflicts(stable, files);
+      return files.filter(file => !readTransferTarget(targetOf(file.artifact, stable), file.digest));
+    });
+    for (const file of pending) {
       const bytes = file.reportBytes ?? readReviewArtifact(file.sourcePath, file.digest, file.artifact.kind === 'original').bytes;
       recheck();
+      const inTarget = <T>(run: (filePath: string) => T) =>
+        withVerifiedSyncDirectory(dir, recheck, stable => run(targetOf(file.artifact, stable)));
       try {
-        atomicPublishImmutableFile(target, bytes, recheck);
+        atomicPublishImmutableFile(targetOf(file.artifact), bytes, recheck);
       } catch (error) {
         if (error instanceof ContractReviewError || (error as { code?: string }).code === 'IMMUTABLE_PUBLISH_UNCERTAIN') {
           uncertain = true;
@@ -1252,24 +1274,23 @@ function transferBatch(caseId: string, projectId: string, expected?: string) {
         }
         if ((error as { statusCode?: number }).statusCode !== 409) {
           uncertain = true;
-          recheck();
-          uncertain = !!fs.lstatSync(target, { throwIfNoEntry: false });
+          uncertain = inTarget(target => !!fs.lstatSync(target, { throwIfNoEntry: false }));
           throw error;
         }
-        recheck();
-        if (transferTargetExists(target, file.digest)) continue;
+        if (inTarget(target => readTransferTarget(target, file.digest))) continue;
         throw new ContractReviewError('目标案件文件状态发生变化，请重试', 409, 'CONTRACT_CONVERT_CONFLICT');
       }
       uncertain = true;
-      recheck();
-      const created = fs.lstatSync(target, { bigint: true });
+      const created = inTarget(target => fs.lstatSync(target, { bigint: true }));
       undo.push(() => {
+        inTarget(target => {
+          const stat = fs.lstatSync(target, { bigint: true });
+          if (stat.dev !== created.dev || stat.ino !== created.ino || stat.ctimeNs !== created.ctimeNs ||
+              !readTransferTarget(target, file.digest)) throw new Error('随案文件已改变');
+          recheck();
+          fs.unlinkSync(target);
+        });
         recheck();
-        const stat = fs.lstatSync(target, { bigint: true });
-        if (stat.dev !== created.dev || stat.ino !== created.ino || stat.ctimeNs !== created.ctimeNs ||
-            !transferTargetExists(target, file.digest)) throw new Error('随案文件已改变');
-        recheck();
-        fs.unlinkSync(target);
       });
       uncertain = false;
     }
