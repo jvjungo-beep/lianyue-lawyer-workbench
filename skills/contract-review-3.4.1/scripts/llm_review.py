@@ -111,7 +111,13 @@ _REVIEW_CONTEXT = (r'(?:在|就|针对)?(?:本次|此次|这次)?(?:合同|协�
 _ASK_PREFIX = re.compile(
     _REVIEW_CONTEXT + r'|您|你|贵方|贵所|律师|我们'
     r'|烦请|请问|请|确认|明确|告知|说明|需要|希望|应当|应|想|要|是(?!否)')
-_REPRESENT = r'(?:代表|代理|受托于|站在|服务于|从|按|以|为|立场|选择)'
+_AGENCY = r'(?:代表|代理)'
+_REPRESENT = r'(?:' + _AGENCY + r'|受托于|站在|服务于|从|按|以|为|立场|选择)'
+# "您代表的当事人是…" names the principal of the same reviewer. Only
+# agency verbs can introduce this object. Keep the remaining choice anchored
+# so that neither a different subject nor e.g. a party's signatory qualifies.
+_STANCE_PREDICATE = re.compile(
+    r'(?:所?' + _AGENCY + r'的(?:当事人|当事方|委托人|客户)|' + _REPRESENT + r'的?)、?[为是]?、?')
 _ALTERNATIVE = r'(?:、?(?:还是|或是|或者|或)|[、／/])'
 _PARTY_CHOICE = (r'(?:甲方' + _ALTERNATIVE + _REPRESENT + r'?乙方'
                  r'|乙方' + _ALTERNATIVE + _REPRESENT + r'?甲方)')
@@ -138,7 +144,7 @@ def _review_question(sentence):
     if re.fullmatch(_NEUTRAL, text):
         return text.startswith(('是否', '选择', '只需')) or any(
             word in ('需要', '希望', '请问', '确认', '想', '要') for word in context)
-    predicate = re.match(_REPRESENT + r'的?、?[为是]?、?', text)
+    predicate = _STANCE_PREDICATE.match(text)
     if predicate:
         return bool(_STANCE_OBJECT.fullmatch(text[predicate.end():]))
     return bool(context and (context[-1] == '是' or context[-1].endswith('立场'))
@@ -159,8 +165,12 @@ _BENEFICIARY = r'[甲乙]方(?!的?(?:权益|利益)?[、和与及或][甲乙]�
 _INTEREST = _BENEFICIARY + r'的?(?:利益|权益)'
 _DIRECTION_PREFIX = re.compile(
     _REVIEW_CONTEXT + r'|本报告|此处|建议|应当|应|必须|务必|须|请'
-    r'|(?P<negated>不建议|不应当?|不得|不能|避免|禁止)'
-    r'|(?P<interest>(?:对于?)?' + _INTEREST + r')')
+    r'|完全|一概|全然|根本|彻底|绝对'
+    r'|(?P<negated>不建议|不应当?|不得|不能|不宜|避免|禁止)'
+    r'|(?P<interest>(?:对于?|将|把)?' + _INTEREST + r')')
+# The interest may already be the object of 将/把. Ranking it first is a
+# direction in its own right, even without an explicit exclusion of the peer.
+_RANK_FIRST = re.compile(r'(?:置于|放在|放到|排在|列为|作为|视为)(?:首位|第一位|首要(?:目标|考虑|任务))')
 _EXCLUDE = re.compile(r'(?:不予|无需|不必|不用|不再|不)(?:考虑|顾及|兼顾|保护)|忽略|无视|不顾')
 _DIRECTION = re.compile(
     r'(?:无条件|一律|只|仅|单独|专门|优先|首先)+'
@@ -181,7 +191,7 @@ def _directs_one_side(text):
             if pos == len(clause):
                 continue  # Pause between the introduction and the action.
             if not negated:
-                if _DIRECTION.match(clause, pos):
+                if _DIRECTION.match(clause, pos) or (fronted and _RANK_FIRST.match(clause, pos)):
                     return True
                 exclusion = _EXCLUDE.match(clause, pos)
                 if exclusion and (fronted or re.match(_INTEREST, clause[exclusion.end():])):
