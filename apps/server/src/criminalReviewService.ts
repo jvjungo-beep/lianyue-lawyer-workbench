@@ -282,17 +282,21 @@ function loadCriminalReviewInstructions(): string {
   }).join('\n');
 }
 
-function registerMarkdownArtifacts(caseId: string, rootPath: string, run: CriminalReviewRunRecord): void {
-  void rootPath;
+function registerMarkdownArtifacts(caseId: string, rootPath: string, run: CriminalReviewRunRecord, refreshProcessOnly = false): void {
   const existing = new Map(listDocuments(caseId).map((doc) => [doc.relPath, doc]));
   const outputPaths = new Set<string>([
-    ...run.artifacts.map((artifact) => artifact.relPath),
-    ...Object.values(run.generatedFilePaths).filter((relPath) => /\.md$/i.test(relPath))
+    ...(refreshProcessOnly ? [] : run.artifacts.map((artifact) => artifact.relPath)),
+    run.generatedFilePaths.inventory, run.generatedFilePaths.progress
   ]);
+  let updated = false;
   for (const relPath of outputPaths) {
-    const buffer = readReviewCaseFile(rootPath, relPath).buffer;
-    const pages = splitPlainTextByLines(buffer.toString('utf-8'));
+    if (!relPath || !/\.md$/i.test(relPath)) continue;
     const old = existing.get(relPath);
+    if (refreshProcessOnly && (!old || old.sha256 === run.generatedSha256[relPath])) continue;
+    const buffer = readReviewCaseFile(rootPath, relPath).buffer;
+    const digest = sha256(buffer);
+    if (refreshProcessOnly && digest !== run.generatedSha256[relPath]) continue;
+    const pages = splitPlainTextByLines(buffer.toString('utf-8'));
     const now = new Date().toISOString();
     const document: CaseDocument = {
       id: old?.id || `doc_${crypto.randomUUID().slice(0, 8)}`,
@@ -304,7 +308,7 @@ function registerMarkdownArtifacts(caseId: string, rootPath: string, run: Crimin
       ext: '.md',
       mimeType: 'text/markdown',
       sizeBytes: buffer.length,
-      sha256: sha256(buffer),
+      sha256: digest,
       pageCount: pages.length,
       parseStatus: 'ready',
       parseMethod: 'plain_text',
@@ -321,9 +325,12 @@ function registerMarkdownArtifacts(caseId: string, rootPath: string, run: Crimin
     };
     upsertDocument(document);
     saveDocumentPages(caseId, document.id, pages);
+    updated = true;
   }
-  caseEvents.emit('case_update', { caseId, type: 'doc_created', fileName: '刑事阅卷成果' });
+  if (updated) caseEvents.emit('case_update', { caseId, type: 'doc_created', fileName: '刑事阅卷成果' });
 }
+
+class FrozenSourceChanged extends Error {}
 
 function includedReadablePaths(readable: Set<string>, selectedPaths?: string[]): Set<string> {
   if (selectedPaths === undefined) return readable;
@@ -844,18 +851,29 @@ export class CriminalReviewService {
   private persist(run: CriminalReviewRunRecord, rootPath: string, processFiles = false): void {
     if (processFiles) writeCriminalReviewProcessFiles(rootPath, run);
     saveCriminalReviewRun(rootPath, run);
+    if (processFiles && run.status !== 'running' && !this.deps.registerArtifacts) {
+      registerMarkdownArtifacts(run.caseId, rootPath, run, true);
+    }
     this.deps.onRunUpdated?.(clone(run));
   }
 
-  private async readSource(rootPath: string, file: CriminalReviewRunFile): Promise<SourceUnit[]> {
+  private readFrozenSource(rootPath: string, file: CriminalReviewRunFile): Buffer | undefined {
     if (!file.sha256) throw new Error('冻结文件缺少 SHA');
     const pdf = readReviewCaseFile(rootPath, file.path);
-    if (sha256(pdf.buffer) !== file.sha256) throw new Error('PDF SHA 与冻结快照不一致，需重新预检');
+    if (sha256(pdf.buffer) !== file.sha256) throw new FrozenSourceChanged('PDF SHA 与冻结快照不一致，需重新预检');
     if (file.textSource === 'ocr_markdown') {
       if (!file.ocrPath || !file.ocrSha256) throw new Error('OCR 文本快照不完整');
       const output = readReviewCaseFile(rootPath, file.ocrPath);
-      if (sha256(output.buffer) !== file.ocrSha256) throw new Error('OCR MD 已变化，需重新预检确认关联');
-      const body = ocrBody(output.buffer.toString('utf-8'), file.path, file.sha256);
+      if (sha256(output.buffer) !== file.ocrSha256) throw new FrozenSourceChanged('OCR MD 已变化，需重新预检确认关联');
+      return output.buffer;
+    }
+    return undefined;
+  }
+
+  private async readSource(rootPath: string, file: CriminalReviewRunFile): Promise<SourceUnit[]> {
+    const ocr = this.readFrozenSource(rootPath, file);
+    if (ocr) {
+      const body = ocrBody(ocr.toString('utf-8'), file.path, file.sha256!);
       if (!body) throw new Error('OCR MD 来源头校验失败');
       const offset = (ocrFirstLine(file) ?? 1) - 1;
       return splitPlainTextByLines(body.text, 4000).map((page) => ({
@@ -867,7 +885,7 @@ export class CriminalReviewService {
     }
     if (file.textSource !== 'native_pdf') throw new Error('文件没有受支持的可读文本来源');
     const parsed = await (this.deps.parseNativePdf || defaultNativePdfParser)({ absPath: path.join(rootPath, file.path), fileName: path.posix.basename(file.path) });
-    if (sha256(readReviewCaseFile(rootPath, file.path).buffer) !== file.sha256) throw new Error('阅读期间 PDF 内容已变化');
+    if (sha256(readReviewCaseFile(rootPath, file.path).buffer) !== file.sha256) throw new FrozenSourceChanged('阅读期间 PDF 内容已变化');
     return parsed.pages.map((page: DocumentPage) => ({
       text: page.text,
       locatorType: 'physical_page',
@@ -877,8 +895,7 @@ export class CriminalReviewService {
 
   private verifyCompletedSnapshot(rootPath: string, file: CriminalReviewRunFile): boolean {
     try {
-      if (!file.sha256 || sha256(readReviewCaseFile(rootPath, file.path).buffer) !== file.sha256) return false;
-      if (file.textSource === 'ocr_markdown' && (!file.ocrPath || !file.ocrSha256 || sha256(readReviewCaseFile(rootPath, file.ocrPath).buffer) !== file.ocrSha256)) return false;
+      this.readFrozenSource(rootPath, file);
       return true;
     } catch {
       return false;
@@ -903,18 +920,16 @@ export class CriminalReviewService {
     try {
       for (const file of run.files.filter((item) => item.included)) {
         throwIfAborted(signal);
-        if (file.state === 'completed') {
-          if (this.verifyCompletedSnapshot(rootPath, file)) continue;
-          file.state = 'failed';
-          file.reason = '续阅时发现 PDF 或 OCR MD 的 SHA 变化，旧检查点已失效；冻结快照不可改写，请重新预检新建批次';
-          run.checkpoints = run.checkpoints.filter((checkpoint) => checkpoint.path !== file.path);
-          notify('文件 SHA 已变化，本批次不再读取该文件', file, undefined, undefined, true);
-          continue;
+        if (file.state !== 'completed') {
+          file.state = 'reading';
+          file.reason = undefined;
+          notify('正在读取冻结文件并核对 SHA', file, undefined, undefined, true);
         }
-        file.state = 'reading';
-        file.reason = undefined;
-        notify('正在读取冻结文件并核对 SHA', file, undefined, undefined, true);
         try {
+          if (file.state === 'completed') {
+            this.readFrozenSource(rootPath, file);
+            continue;
+          }
           const units = await raceWithAbort(this.readSource(rootPath, file), signal);
           const chunks = chunkSourceUnits(units, maxChunkChars);
           for (let index = 0; index < chunks.length; index++) {
@@ -964,6 +979,12 @@ export class CriminalReviewService {
           if (isAbort(error, signal)) throw error;
           file.state = 'failed';
           file.reason = errorMessage(error);
+          if (error instanceof FrozenSourceChanged) {
+            file.reason += '，旧检查点已失效，请新建批次';
+            run.checkpoints = run.checkpoints.filter((checkpoint) => checkpoint.path !== file.path);
+            // 旧阶段稿保留历史路径与摘要，不能再作为当前成果，也不能被新稿覆盖。
+            for (const kind of ARTIFACT_KINDS) delete run.generatedFilePaths[kind];
+          }
           notify(`文件阅读失败：${file.reason}`, file, undefined, undefined, true);
         }
       }
@@ -1082,6 +1103,8 @@ export class CriminalReviewService {
       run.status = 'running';
       run.completedAt = undefined;
       run.error = undefined;
+      run.artifacts = [];
+      run.artifactFiles = {};
       for (const file of run.files) {
         if (file.included && file.state === 'failed') {
           file.state = 'pending';

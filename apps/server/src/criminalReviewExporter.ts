@@ -322,7 +322,7 @@ function writeProtectedMarkdown(
   if (existing) {
     const currentSha = sha256(readReviewCaseFile(rootPath, relPath).buffer);
     const systemSha = run.generatedSha256[relPath];
-    if (!systemSha || currentSha !== systemSha) {
+    if (!run.generatedFilePaths[logicalName] || !systemSha || currentSha !== systemSha) {
       const extension = path.posix.extname(defaultBaseName);
       const stem = defaultBaseName.slice(0, -extension.length);
       relPath = `${run.outputDir}/${stem}_系统更新_${timestampForName()}${extension}`;

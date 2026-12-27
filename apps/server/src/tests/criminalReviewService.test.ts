@@ -338,6 +338,104 @@ test('待预检与运行中均只复用实际纳入集合相同的批次', async
   }
 });
 
+test('未完成件续阅遇明确换件清理该件检查点，临时读失败则仍可从第二片恢复', async () => {
+  for (const replace of [false, true]) {
+    const { rootPath, profile } = virtualCase(`虚拟分片续阅${replace}`);
+    const source = '卷宗/笔录.pdf';
+    const abs = writePdf(rootPath, source);
+    const pages = [1, 2].map(pageNumber => ({
+      pageNumber, text: '被告人于某日到案。'.repeat(140), locatorType: 'physical_page' as const
+    }));
+    const parseNativePdf = async () => ({ pages, pageCount: 2, parseMethod: 'native_pdf' as const });
+    const log: CriminalReviewModelRequest[] = [];
+    const base = immediateModel(log);
+    const first = new CriminalReviewService({
+      parseNativePdf, maxChunkChars: 2000,
+      model: { async complete(request) {
+        if (JSON.parse(request.user).chunk === 2) throw new Error('合成故障');
+        return base.complete(request);
+      } }
+    });
+    const { caseId } = profile;
+    await first.start(caseId, { sourceRelativePaths: [source] });
+    const partial = await waitForRun(first, caseId, r => r.status === 'failed');
+    assert.equal(partial.checkpoints.length, 1);
+    log.length = 0;
+    if (replace) writePdf(rootPath, source, '替换件');
+    else fs.renameSync(abs, abs + '.offline');
+    const second = new CriminalReviewService({ parseNativePdf, maxChunkChars: 2000, model: base });
+    await second.resume(caseId, partial.runId);
+    const failed = await waitForRun(second, caseId, r => r.status === 'failed');
+    assert.equal(failed.files[0].sha256, partial.files[0].sha256);
+    assert.deepEqual(failed.checkpoints, replace ? [] : partial.checkpoints);
+    assert.equal(log.length, 0);
+    const progress = failed.generatedFilePaths.progress;
+    assert.equal(listDocuments(caseId).some(doc => doc.relPath === progress), false);
+    if (replace) {
+      assert.match(failed.files[0].reason || '', /旧检查点已失效/);
+      assert.doesNotMatch(fs.readFileSync(path.join(rootPath, progress), 'utf8'), /摘要：已阅/);
+    } else {
+      fs.renameSync(abs + '.offline', abs);
+      await second.resume(caseId, partial.runId);
+      await waitForRun(second, caseId, r => r.status === 'completed');
+      assert.deepEqual(log.map(r => JSON.parse(r.user).chunk || r.purpose), [2, 'final_synthesis']);
+    }
+  }
+});
+
+test('阶段稿后换件保留历史文件，只同步当前过程页和仍可核实的文件', async () => {
+  for (const mixed of [false, true]) {
+    const { rootPath, profile: { caseId } } = virtualCase(`虚拟阶段稿续阅${mixed}`);
+    const source = '卷宗/笔录.pdf';
+    const files = mixed ? [source, '卷宗/另件.pdf'] : [source];
+    files.forEach(name => writePdf(rootPath, name));
+    const log: CriminalReviewModelRequest[] = [];
+    const base = immediateModel(log);
+    const first = new CriminalReviewService({
+      parseNativePdf: nativeParser(),
+      model: { async complete(request) {
+        if (request.purpose === 'final_synthesis') throw new Error('合成汇总失败');
+        return base.complete(request);
+      } }
+    });
+    await first.start(caseId, { sourceRelativePaths: files });
+    const previous = await waitForRun(first, caseId, r => r.status === 'failed');
+    assert.equal(previous.artifacts.length, 4);
+    const read = (rel: string) => fs.readFileSync(path.join(rootPath, rel), 'utf8');
+    const oldProgress = previous.generatedFilePaths.progress;
+    if (mixed) fs.appendFileSync(path.join(rootPath, oldProgress), '\n人工备注必须保留\n');
+    const oldFiles = previous.artifacts.map(artifact => read(artifact.relPath));
+    const snapshot = read(previous.outputDir + '/source-sha.json');
+    writePdf(rootPath, source, '替换件');
+    log.length = 0;
+    const second = new CriminalReviewService({ parseNativePdf: nativeParser(), model: base });
+    await second.resume(caseId, previous.runId);
+    const current = await waitForRun(second, caseId, r => r.status === (mixed ? 'completed' : 'failed'));
+    assert.equal(read(previous.outputDir + '/source-sha.json'), snapshot);
+    assert.deepEqual(current.checkpoints.map(cp => cp.path), files.slice(1));
+    assert.deepEqual(log.map(request => request.purpose), mixed ? ['final_synthesis'] : []);
+    assert.deepEqual(previous.artifacts.map(artifact => read(artifact.relPath)), oldFiles);
+    assert.equal(current.artifacts.length, mixed ? 4 : 0);
+    assert.equal(Object.keys(current.artifactFiles).length, mixed ? 4 : 0);
+    for (const artifact of previous.artifacts) {
+      assert.notEqual(current.generatedFilePaths[artifact.kind], artifact.relPath);
+    }
+    if (mixed) {
+      assert.match(read(oldProgress), /人工备注必须保留/);
+      assert.notEqual(current.generatedFilePaths.progress, oldProgress);
+    }
+    for (const key of ['inventory', 'progress']) {
+      const rel = current.generatedFilePaths[key];
+      const doc = listDocuments(caseId).find(entry => entry.relPath === rel);
+      assert.ok(doc);
+      assert.equal(doc.sha256, sha256(read(rel)));
+      assert.equal(getDocumentPages(doc.id)[0].text, read(rel).trim());
+      assert.ok(!read(rel).includes('摘要：已阅 ' + source));
+    }
+    assert.ok(read(current.generatedFilePaths.progress).includes(mixed ? '已完成：1/2' : '已完成：0/1'));
+  }
+});
+
 test('重复启动不建第二批，取消与续阅保留 runId，四份 MD、快照和人工修改保护有效', async () => {
   const { rootPath, profile } = virtualCase('阅卷运行恢复测试');
   const sources = ['卷宗/起诉书.pdf', '卷宗/证言.pdf'];
