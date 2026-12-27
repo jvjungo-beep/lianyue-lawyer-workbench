@@ -428,6 +428,38 @@ test('342 半风险合同使用规范金额与比例，直接出件与预检均�
   }
 });
 
+test('342 半风险合同旧描述不能截取金额片段，完整金额和中文比例仍可直接出件', async () => {
+  const base = { ...letter, contentVersion: '342', feeType: 'semi-risk' };
+  for (const [partyType, kind] of [['individual', 'civil_contract'], ['organization', 'civil_contract_org']]) {
+    const ctx = fixture();
+    const contract = { ...base, partyType, documentKinds: [kind] };
+    for (const amount of ['2千元', '2亿元', '2 千 元', '2.5億', '2万亿', '2百万元', '2美元', '2k', '2加元', '.5万元']) {
+      const input = { ...contract, feeDesc: '前期' + amount + '加回款5%' };
+      const result = await ctx.generate(input);
+      assert.equal(result.statusCode, 400, result.body);
+      assert.match(result.json().message, /金额.*单位|单位.*金额/);
+    }
+    ctx.untouched();
+    for (const [feeDesc, amount, rate] of [
+      ['前期2万元加回款5%', '20000', '5'], ['前期2000加回款5%', '2000', '5'],
+      ['前期2万+5%', '20000', '5'], ['前期2万再加回款5%', '20000', '5'],
+      ['前期2,000.15元，按执行回款12.5%', '2000.15', '12.5'],
+      ['前期3000元+回款额的百分之五', '3000', '5']
+    ]) {
+      const input = { ...contract, feeDesc };
+      assert.equal((await ctx.validate(input)).json().issues[0]?.field, 'upfrontFee');
+      const result = await ctx.generate(input);
+      assert.equal(result.statusCode, 200, result.body);
+      const { files, recordId } = result.json();
+      assert.equal(files.length, 1);
+      const doc = await mammoth.extractRawText({ path: path.join(ctx.rootPath, files[0].relPath) });
+      assert.ok(doc.value.includes('前期律师费' + amount + '元'));
+      assert.ok(doc.value.includes('实际回款总额的' + rate + '%'));
+      assert.equal(ctx.records().find((record) => record.id === recordId)?.inputsSnapshot.feeDesc, feeDesc);
+    }
+  }
+});
+
 test('刑事阶段预检和生成均拒绝未知、重复和倒序，342 合同与授权期限同序', async () => {
   const ctx = fixture();
   const request = {

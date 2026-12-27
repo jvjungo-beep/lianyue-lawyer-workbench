@@ -73,7 +73,7 @@ def _parse_chinese_rate(text):
     return str(whole) + ('.' + ''.join(str(mapping.index(c)) for c in frac) if frac else '')
 
 
-def parse_fee_342(desc, fee_type):
+def parse_fee_342(desc, fee_type, *, contract=True):
     s = str(desc or '').strip().replace('％', '%').replace('萬', '万')
     if fee_type == 'fixed':
         # 固定收费是完整金额，不能从带未知单位的描述中截取一个数字。
@@ -89,7 +89,7 @@ def parse_fee_342(desc, fee_type):
     elif chinese:
         rate = _parse_chinese_rate(chinese[0])
         s = re.sub(r'百分之[零〇一二两三四五六七八九十百点\d.]+', '', s, count=1)
-    amounts = re.findall(r'\d[\d,]*(?:\.\d+)?\s*万?元?', s)
+    amounts = list(re.finditer(r'\d[\d,]*(?:\.\d+)?(?:\s*万)?(?:\s*元)?', s))
     if len(amounts) > 1 or re.search(r'[-负]|结果|另付|后期\s*\d', s):
         fail('请提供一个明确金额；多金额、分期或结果收费暂不支持自动生成')
     if fee_type == 'pure_risk':
@@ -100,7 +100,15 @@ def parse_fee_342(desc, fee_type):
         return {'upfront': '零元整', 'upfront_short': '0', 'cents': '0', 'risk_rate': _rate_text(rate), 'risk_rate_num': rate}
     if len(amounts) != 1:
         fail('请提供一个明确金额')
-    m = _money(amounts[0])
+    amount = amounts[0]
+    # 旧描述允许纯数字、元、万、万元。裸数字或“万”后必须已到金额边界，
+    # 不能把“2千元”“2亿元”“2万亿”截成可由 _money 解析的前缀。
+    if contract:
+        following = s[amount.end():].lstrip()
+        boundary = re.match(r'[，,、；;。+＋）)]|(?:另|再)?(?:加|及|与|和)?\s*(?:$|按|后期|风险|律师费|(?:执行|实际)?回款)', following)
+        if s[:amount.start()].endswith(('.', '．')) or (not amount.group().endswith('元') and not boundary):
+            fail('半风险收费前期金额单位无法完整识别，请使用纯数字、元或万元')
+    m = _money(amount.group())
     if rate is None or Decimal(rate) <= 0 or Decimal(rate) > 100:
         fail('半风险收费需要前期金额和 0 至 100 之间的费率')
     m['risk_rate'] = _rate_text(rate)
@@ -262,7 +270,9 @@ def normalize_342(inp):
     if letter_only:
         fi = {'upfront': '______', 'upfront_short': '______', 'risk_rate': '______', 'risk_rate_num': '______', 'second_instance_fee_short': '______'}
     else:
-        fi = parse_fee_342(p['fee_desc'], fee_type)
+        kinds = inp.get('document_kinds')
+        contract = not kinds or any(kind in ('civil_contract', 'civil_contract_org') for kind in kinds)
+        fi = parse_fee_342(p['fee_desc'], fee_type, contract=contract)
         fi.setdefault('risk_rate_num', '______')
         fi.setdefault('second_instance_fee_short', '______')
         if fee_type == 'fixed' and case_type == 'civil':
