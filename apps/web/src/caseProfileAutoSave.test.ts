@@ -85,3 +85,37 @@ test('请求序号守卫丢弃同案乱序慢响应，切案后旧响应也一�
   guard.invalidate();
   assert.equal(guard.isCurrent(currentB), false, '卸载后响应同样无效');
 });
+
+test('M5-28/38 双方人员原文回输不改档，调整名单只保留仍在场的原人身份', () => {
+  const org = { name: '虚构星环（器件、配套〔集成、测试〕）有限公司', aliases: ['星环合成别名'], roleLabel: '申请人' };
+  const other = { name: '甲、乙有限公司', aliases: ['甲乙'], roleLabel: '单位' };
+  const first = { name: '合成李甲', aliases: ['小李'], roleLabel: '本人' };
+  const second = { name: '合成李甲', aliases: ['大李'], roleLabel: '代理人' };
+  const renamed = { name: '虚构新星（原料、组件）公司', aliases: [] };
+  for (const field of ['ourParties', 'opponentParties'] as const) {
+    for (const rows of [[org], [other], [org, first, second, other]]) {
+      const profile = { ...profileFixture(), [field]: rows };
+      const draft = makeCaseProfileDraft(profile);
+      const patch = (value: string) => buildProfilePatch([field], { ...draft, [field]: value }, profile);
+      assert.deepEqual(patch(draft[field]), {});
+      assert.deepEqual(patch(' ' + draft[field] + ' '), {});
+      assert.deepEqual(patch('  '), { [field]: [] });
+      assert.deepEqual(patch(renamed.name), { [field]: [renamed] });
+      if (rows.length > 1) {
+        assert.deepEqual(patch([other, first, org, second].map(p => p.name).join('、')),
+          { [field]: [other, first, org, second] });
+        assert.deepEqual(patch([first, renamed, second].map(p => p.name).join('、')),
+          { [field]: [first, renamed, second] });
+      }
+    }
+  }
+});
+
+test('M5-28/38 顿号外的分隔符沿用面板约定，新增同名不复制原别名', () => {
+  const profile = profileFixture();
+  const draft = makeCaseProfileDraft(profile);
+  draft.ourParties = '甲公司、甲公司、乙;丙, Inc.、虚构[原料、成品]厂';
+  assert.deepEqual(buildProfilePatch(['ourParties'], draft, profile).ourParties,
+    [profile.ourParties[0], { name: '甲公司', aliases: [] }, { name: '乙;丙, Inc.', aliases: [] },
+      { name: '虚构[原料、成品]厂', aliases: [] }]);
+});

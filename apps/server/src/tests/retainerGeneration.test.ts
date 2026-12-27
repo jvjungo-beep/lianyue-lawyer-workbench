@@ -1073,7 +1073,8 @@ test('M5-27 升级后首次读取旧号，无需先列表，失败不认领，�
   registerSystemRoutes(app);
   const db = getDb();
   for (const generate of [generateRetainerDocuments, generateRetainer342Documents]) {
-    for (const mode of ['no-url', 'bad-role', 'empty', 'broken', 'no-trace']) {
+    for (const mode of ['no-url', 'bad-role', 'empty', 'broken', 'no-url-or-digest', 'bad-digest', 'path-only',
+      'mixed', 'other-file', 'invalid-url', 'invalid-digest-with-link', 'no-trace']) {
       const { profile: { caseId }, rootPath } = newCase();
       const other = newCase().rootPath;
       const [file] = (await generate({ ...civilRequest(caseId), documentKinds: ['law_firm_letter'] })).files;
@@ -1082,8 +1083,15 @@ test('M5-27 升级后首次读取旧号，无需先列表，失败不认领，�
       const id = doc.id.replace('doc_retainer_', 'doc_');
       const url = file.downloadUrl!.replace(doc.id, id);
       const item = { ...batch.outputFiles[0], downloadUrl: url };
-      const local = mode === 'no-url' ? [{ ...item, downloadUrl: undefined }] :
-        mode === 'bad-role' ? [{ ...item, role: '' }] : mode === 'broken' ? [null] : [];
+      const partial = { ...item, downloadUrl: undefined, sha256: undefined };
+      const variants: Record<string, unknown[]> = {
+        'no-url': [{ ...item, downloadUrl: undefined }], 'bad-role': [{ ...item, role: '' }], broken: [null],
+        'no-url-or-digest': [partial], 'bad-digest': [{ ...partial, sha256: 'bad' }], 'path-only': [{ relPath: item.relPath }],
+        mixed: [{ relPath: '另一件.docx' }, { ...partial, relPath: item.relPath.replaceAll('/', '\\') }],
+        'other-file': [{ ...item, downloadUrl: '/api/documents/doc_12345678/raw?download=1', relPath: '另一件.docx' }],
+        'invalid-url': [{ ...partial, downloadUrl: '损坏' }], 'invalid-digest-with-link': [{ ...item, sha256: '坏摘要' }]
+      };
+      const local = variants[mode] ?? [];
       db.prepare('UPDATE documents SET id=? WHERE id=?').run(id, doc.id);
       db.prepare('UPDATE template_generation_records SET output_files_json=? WHERE id=?').run(JSON.stringify(local), batch.id);
       const old = path.join(templateGenerationRecordsDir(rootPath), 'old.json');
@@ -1103,6 +1111,7 @@ test('M5-27 升级后首次读取旧号，无需先列表，失败不认领，�
       fs.writeFileSync(peer, replaced);
       const saved = () => db.prepare('SELECT * FROM retainer_download_evidence WHERE document_id=?').all(id);
       const routes = [url, url.split('?')[0], '/api/documents/' + id + '/docx-preview'];
+      if (generate === generateRetainerDocuments) routes.reverse();
       if (mode !== 'no-trace') {
         fs.renameSync(rootPath, rootPath + '-甲');
         fs.renameSync(other, rootPath);
@@ -1127,6 +1136,13 @@ test('M5-27 升级后首次读取旧号，无需先列表，失败不认领，�
       assert.deepEqual(fs.readFileSync(peer), replaced);
       if (mode === 'no-trace') assert.deepEqual(saved(), []);
       else {
+        if (mode === 'no-url-or-digest') {
+          // 展示合并后的本机项没有 URL，但只读旧 JSON 的精确链接在核过原件后仍可证明来源。
+          assert.equal(saved()[0]?.sha256, doc.sha256);
+          fs.writeFileSync(original, replaced);
+          for (const route of routes) assert.equal((await app.inject({ url: route })).statusCode, 409);
+          fs.writeFileSync(original, bytes);
+        }
         assert.equal(fs.readFileSync(old, 'utf8'), record);
         assert.equal(db.prepare('SELECT output_files_json FROM template_generation_records WHERE id=?').get(batch.id)?.output_files_json, JSON.stringify(local));
       }
