@@ -278,22 +278,28 @@ test('旧磁盘来源按原页核对引文或聚类案号，单条恢复和待�
   assert.equal((await act(cluster.id, 'accept')).statusCode, 200);
 });
 
-test('同路径先补读后登记，登记失效不遮蔽仍可核实的旧磁盘来源', async () => {
-  const { profile: { caseId }, rootPath } = createCase('合成补登记');
+async function checkDiskBeforeRegistration(versioned: boolean) {
+  const { profile: { caseId }, rootPath } = createCase('合成补登记' + (versioned ? '新版' : '旧版'));
   const source = '受理通知书.txt';
   const file = path.join(rootPath, source);
   const court = '甲区人民法院';
   const caseNumber = '（2026）沪0115民初523号';
-  fs.writeFileSync(file, court);
-  const [old] = upsertProfileCandidates(caseId, [{
-    field: 'court', value: court, quote: court, page: 1, source, sourceKind: 'disk_preview', confidence: 0.3
-  }]);
-  fs.writeFileSync(file, court + '。案号：' + caseNumber);
+  const suffix = '。案号：' + caseNumber;
+  const original = court + (versioned ? ' '.repeat(Buffer.byteLength(suffix)) : '');
+  fs.writeFileSync(file, original);
+  const [old] = versioned
+    ? (await extractCaseProfileFromMaterials(caseId, async () => ({
+      court, confidence: 0.3, evidence: [{ field: 'court', quote: court }]
+    }))).candidates
+    : upsertProfileCandidates(caseId, [{
+      field: 'court', value: court, quote: court, page: 1, source, sourceKind: 'disk_preview', confidence: 0.3
+    }]);
+  fs.writeFileSync(file, court + suffix);
   await registerCaseFile(caseId, source, { previewOnly: true });
   await extractCaseProfileFromMaterials(caseId, async () => ({
     caseNumber, confidence: 0.3, evidence: [{ field: 'caseNumber', quote: caseNumber }]
   }));
-  fs.writeFileSync(file, court);
+  fs.writeFileSync(file, original);
   const base = `/api/cases/${caseId}/profile-candidates`;
   const [number, pending] = (await app.inject({ method: 'GET', url: base + '?status=pending', headers: UI_HEADERS })).json().candidates;
   assert.equal(number.field, 'caseNumber');
@@ -302,7 +308,10 @@ test('同路径先补读后登记，登记失效不遮蔽仍可核实的旧磁�
   assert.equal(pending.quoteVerified, true);
   const response = await app.inject({ method: 'POST', url: `${base}/${old.id}/accept`, headers: UI_HEADERS, payload: {} });
   assert.equal(response.json().profile.court, court);
-});
+}
+
+test('同路径先补读后登记，登记失效不遮蔽仍可核实的旧磁盘来源', () => checkDiskBeforeRegistration(false));
+test('新版补读件恢复原字节，后登记的同大小文件失效不影响原候选', () => checkDiskBeforeRegistration(true));
 
 test('候选回读区分已知行段、无范围旧行段和文档结构，不把段序作为页码', async () => {
   const { profile: { caseId } } = createCase('虚构来源定位');

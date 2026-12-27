@@ -20,9 +20,8 @@ export function profileSourceVersion(
   try {
     if (doc && doc.relPath.replace(/\\/g, '/').normalize('NFC') !== source.normalize('NFC')) return;
     const stat = inspectSafeCasePath(rootPath, source, 'file')!.stat;
-    if (doc && stat.size !== doc.sizeBytes) return;
+    if (doc ? stat.size !== doc.sizeBytes : stat.size > MAX_PROFILE_DISK_BYTES) return;
     const stamp = fileStamp(stat);
-    if (readText && stat.size > MAX_PROFILE_DISK_BYTES) return;
     if (!readText && previous?.stamp === stamp) {
       return doc && previous.sha !== doc.sha256 ? undefined : { sha: previous.sha, stamp };
     }

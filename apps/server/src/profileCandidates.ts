@@ -345,16 +345,23 @@ function needsLegacyDiskText(candidate: StoredProfileCandidate): boolean {
     /\.(txt|md|csv|json)$/i.test(candidate.source);
 }
 
+type DiskCheck = 'text' | 'digest';
 interface SourceCache {
   files: Map<string, ProfileSourceSnapshot | undefined>;
-  textPaths?: Set<string>;
+  diskPaths?: Map<string, DiskCheck>;
 }
 
 export function listProfileCandidateViews(caseId: string, status?: string | null): StoredProfileCandidateView[] {
   const candidates = listProfileCandidates(caseId, status);
-  // 同一来源可能同时有新旧候选。先标明需要原页的路径，避免先核摘要、再读一次文本。
-  const textPaths = new Set(candidates.filter(needsLegacyDiskText).map(item => item.source.normalize('NFC')));
-  const cache: SourceCache = { files: new Map(), textPaths };
+  // 同路径的补读件可能后来才登记。仅旧文本需要拆页，新版补读只需实件摘要。
+  const diskPaths = new Map<string, DiskCheck>();
+  for (const item of candidates) {
+    if (item.status !== 'pending') continue;
+    const key = item.source.normalize('NFC');
+    if (needsLegacyDiskText(item)) diskPaths.set(key, 'text');
+    else if (!item.docId && item.basis && !diskPaths.has(key)) diskPaths.set(key, 'digest');
+  }
+  const cache: SourceCache = { files: new Map(), diskPaths };
   return candidates.map(candidate => toProfileCandidateView(candidate, cache));
 }
 
@@ -371,10 +378,10 @@ function candidateSourceIssue(candidate: StoredProfileCandidate, cache?: SourceC
   if (sourceKind === 'document_text' && doc?.parseStatus !== 'ready') return changed;
   const relPath = source || doc?.relPath || '';
   const key = relPath.normalize('NFC');
-  // 旧补读和后登记的候选可指向同一路径。共享限额内的实件，登记是否相符逐条判断。
-  const readText = legacyDisk || cache?.textPaths?.has(key);
+  // 共享限额内的实件，登记是否相符逐条判断。
+  const disk = legacyDisk ? 'text' : cache?.diskPaths?.get(key);
   const version = cache?.files.has(key) ? cache.files.get(key)
-    : profileSourceVersion(row.rootPath, relPath, readText ? undefined : doc, cache ? basis : undefined, readText);
+    : profileSourceVersion(row.rootPath, relPath, disk ? undefined : doc, cache ? basis : undefined, disk === 'text');
   cache?.files.set(key, version);
   if (!version || (doc && (sourcePath(doc.relPath) !== key || doc.sha256 !== version.sha))) return changed;
   const registeredPage = doc && pageNumber > 0 && sourceKind !== 'disk_preview'
