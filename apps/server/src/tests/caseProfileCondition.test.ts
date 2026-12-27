@@ -1,3 +1,4 @@
+import childProcess from 'node:child_process';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -182,5 +183,123 @@ test('M5-38 每个合并读取点返回后交换案卷，最终写档不得沿�
       fs.readFileSync = read;
     }
     if (at) assert.deepEqual(a.state().files, other.files);
+  }
+});
+
+test('M5-38 打开临时件前换主，原目录和接手目录的双档与摘要均不改写', async t => {
+  const a = fixture(), b = fixture();
+  const before = a.state(), other = b.state(), moved = a.rootPath + '-原甲';
+  const parent = fs.statSync(path.dirname(legacyProfilePath(a.rootPath)), { bigint: true });
+  let hit = false;
+  const open = fs.openSync;
+  t.mock.method(fs, 'openSync', (...args: Parameters<typeof open>) => {
+    const name = String(args[0]);
+    if (!hit && args[1] === 'wx' && path.basename(name).startsWith('.case_profile.json.')) {
+      hit = true;
+      fs.renameSync(a.rootPath, moved);
+      fs.renameSync(b.rootPath, a.rootPath);
+      const actual = fs.statSync(path.dirname(name), { bigint: true });
+      assert.deepEqual([actual.dev, actual.ino], [parent.dev, parent.ino]);
+    }
+    return open(...args);
+  });
+  const result = await a.patch({ expectedDirectory: a.expectedDirectory, expectedProfile: { court: a.profile.court }, court: '甲院' });
+  assert.ok(hit);
+  assert.equal(result.statusCode, 409);
+  assert.deepEqual(a.state().files, other.files);
+  assert.deepEqual(a.state().db, before.db);
+  fs.renameSync(a.rootPath, b.rootPath);
+  fs.renameSync(moved, a.rootPath);
+  assert.deepEqual(a.state(), before);
+  assert.deepEqual(b.state(), other);
+});
+
+test('M5-38 双档间换主、同目录并发和交换后异常，核对实际替换的文件并保留人工改动', async t => {
+  const exec = childProcess.execFileSync;
+  for (const phase of ['swap', 'edit', 'replace', 'throw']) {
+    const a = fixture(), b = fixture();
+    const before = a.state(), other = b.state(), moved = a.rootPath + '-原甲';
+    const body = { expectedDirectory: a.expectedDirectory, expectedProfile: { court: a.profile.court }, court: '甲院' };
+    const concurrent = JSON.stringify({ ...JSON.parse(before.files[0]), court: '另一窗', notes: '保留原文' });
+    let hit = false;
+    const hook = t.mock.method(childProcess, 'execFileSync', (file: string, args: string[], options: { stdio: number[] }) => {
+      const name = args.at(-1);
+      const run = () => Reflect.apply(exec, childProcess, [file, args, options]);
+      if (hit || !args.includes('-IS') || name !== (phase === 'replace' ? path.basename(a.disk) : 'case_profile.json')) return run();
+      hit = true;
+      const actual = fs.fstatSync(options.stdio[3], { bigint: true });
+      const expected = fs.statSync(phase === 'replace' ? a.rootPath : path.dirname(legacyProfilePath(a.rootPath)), { bigint: true });
+      assert.deepEqual([actual.dev, actual.ino], [expected.dev, expected.ino]);
+      if (phase === 'replace') {
+        fs.writeFileSync(a.disk + '.tmp', concurrent);
+        fs.renameSync(a.disk + '.tmp', a.disk);
+      }
+      const result = run();
+      if (phase === 'throw') throw new Error('交换后失去回执');
+      if (phase === 'swap') {
+        fs.renameSync(a.rootPath, moved);
+        fs.renameSync(b.rootPath, a.rootPath);
+      }
+      if (phase === 'edit') fs.writeFileSync(a.disk, concurrent);
+      return result;
+    });
+    const res = await a.patch(body);
+    hook.mock.restore();
+    assert.ok(hit, phase);
+    assert.equal(res.statusCode, phase === 'throw' ? 503 : 409, res.body);
+    if (phase === 'swap') {
+      assert.deepEqual(a.state().files, other.files);
+      fs.renameSync(a.rootPath, b.rootPath);
+      fs.renameSync(moved, a.rootPath);
+    }
+    if (phase === 'edit' || phase === 'replace') {
+      assert.deepEqual(res.json().fields, ['court']);
+      before.files[0] = concurrent;
+      body.expectedProfile.court = '另一窗';
+    }
+    assert.deepEqual(a.state(), before);
+    assert.deepEqual(b.state(), other);
+    assert.equal((await a.patch(body)).statusCode, 200);
+    assert.equal(a.state().manual.court?.value, '甲院');
+    if (phase === 'edit' || phase === 'replace') assert.equal(getCaseRow(a.id)?.profile.notes, '保留原文');
+  }
+});
+
+test('M5-38 手填登记异常时回滚原始行与三份文件，失败条件可重试', async () => {
+  const a = fixture(), before = a.state();
+  const body = { expectedDirectory: a.expectedDirectory, expectedProfile: { court: a.profile.court }, court: '甲院' };
+  getDb().exec(`CREATE TEMP TRIGGER reject_manual BEFORE UPDATE OF profile_json ON cases
+    WHEN json_extract(NEW.profile_json, '$.fieldManualEdits.court.value') = '甲院'
+    BEGIN SELECT RAISE(ABORT, '合成手填登记异常'); END`);
+  try {
+    const result = await a.patch(body);
+    assert.equal(result.statusCode, 500);
+    assert.match(result.body, /合成手填登记异常/);
+    assert.deepEqual(a.state(), before);
+  } finally {
+    getDb().exec('DROP TRIGGER reject_manual');
+  }
+  assert.equal((await a.patch(body)).statusCode, 200);
+  assert.equal(a.state().manual.court?.value, '甲院');
+});
+
+test('M5-38 条件保存缺解释器时给出明确失败，常规 PATCH 和同值重试不依赖解释器', async () => {
+  const { resetPythonResolution } = await import('../pythonRuntime.js');
+  const a = fixture(), before = a.state(), saved = process.env.PYTHON_BIN;
+  const conditions = { expectedDirectory: a.expectedDirectory, expectedProfile: { court: a.profile.court } };
+  try {
+    process.env.PYTHON_BIN = path.join(temp, '不存在的解释器');
+    resetPythonResolution();
+    const result = await a.patch({ ...conditions, court: '甲院' });
+    assert.equal(result.statusCode, 503);
+    assert.equal(result.json().code, 'CASE_PROFILE_PYTHON_UNAVAILABLE');
+    assert.equal((await a.patch({ ...conditions, court: a.profile.court })).statusCode, 200);
+    assert.deepEqual(a.state(), before);
+    assert.equal((await a.patch({ court: '常规保存' })).statusCode, 200);
+    assert.equal(a.state().manual.court?.value, '常规保存');
+  } finally {
+    if (saved === undefined) delete process.env.PYTHON_BIN;
+    else process.env.PYTHON_BIN = saved;
+    resetPythonResolution();
   }
 });
