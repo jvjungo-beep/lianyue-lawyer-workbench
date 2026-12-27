@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { Document, Packer, Paragraph, TextRun } from 'docx';
 import { PDFDocument } from 'pdf-lib';
 import type { CaseProfileExtraction } from '../caseProfileExtractor.js';
 import { removeTempDir } from './helpers/winCompat.js';
@@ -99,6 +100,62 @@ test('M6-46 置信度为零的待定法院仍阻断后批案号，驳回后解�
     rejectProfileCandidate(caseId, id);
   }
   assert.equal((await next()).profile.caseNumber, '(2028)沪0115民初728号');
+});
+
+test('M6-38 同路径恢复生成记录后，缺版本的旧候选须由现稿同页同时支持引文和取值', async () => {
+  const old = '北京市合成旧区人民法院', fresh = '上海市合成新区人民法院';
+  const notice = (court: string) => Packer.toBuffer(new Document({ sections: [{ children: [
+    new Paragraph('受理通知书'),
+    new Paragraph({ children: [new TextRun(court.slice(0, 4)), new TextRun(court.slice(4))] })
+  ] }] }));
+  const letter = await notice(old);
+  const current = await notice(fresh);
+  for (const keepKind of [true, false]) for (const independent of [false, true]) {
+    const { profile: { caseId }, rootPath } = createNewCase({ caseName: '合成旧版未登记通知' });
+    const relPath = '通知书.docx';
+    const file = path.join(rootPath, relPath);
+    fs.writeFileSync(file, independent ? current : letter);
+    const run = (court: string) => extractCaseProfileFromMaterials(caseId, async ({ materials }) => {
+      assert.ok(materials.includes(court));
+      return extraction({ court, confidence: 0.28, evidence: [{ field: 'court', quote: court }] });
+    });
+    const id = (await run(independent ? fresh : old)).candidates[0].id;
+    getDb().prepare("UPDATE case_profile_candidates SET source_kind=?, locator_type='line_range' WHERE id=?")
+      .run(keepKind ? 'disk_preview' : '', id);
+    const dir = templateGenerationRecordsDir(rootPath);
+    fs.mkdirSync(dir, { recursive: true });
+    const record = JSON.stringify({ id: caseId, caseId, registryVersion: 'test', templateSnapshot: [],
+      inputsSnapshot: {}, createdAt: '2026-12-27', batchDirRelPath: '',
+      outputFiles: [{ relPath, sha256: createHash('sha256').update(letter).digest('hex') }] });
+    fs.writeFileSync(path.join(dir, 'legacy.json'), record);
+    if (!independent) fs.writeFileSync(file, current);
+    const view = () => listProfileCandidateViews(caseId).find(item => item.id === id)!;
+    assert.equal(view().quoteVerified, independent);
+    if (!independent) {
+      assert.equal(view().sourceChanged, true);
+      assert.equal(acceptProfileCandidate(caseId, id, { overwriteManual: true }).ok, false);
+      getDb().prepare("UPDATE case_profile_candidates SET quote='受理通知书' WHERE id=?").run(id);
+      assert.equal(acceptProfileCandidate(caseId, id).ok, false, '共同引文不能给旧院背书');
+      assert.equal(getCaseRow(caseId)?.profile.court, '');
+      const next = (await run(fresh)).candidates.find(item => item.value === fresh)!;
+      assert.equal(view().sourceChanged, true);
+      assert.ok(acceptProfileCandidate(caseId, next.id).ok);
+    } else {
+      const setPage = getDb().prepare('UPDATE case_profile_candidates SET page_number=? WHERE id=?');
+      for (const page of [0, 2]) {
+        setPage.run(page, id);
+        assert.equal(acceptProfileCandidate(caseId, id).ok, false);
+      }
+      setPage.run(1, id);
+      fs.writeFileSync(file, '受理通知书' + fresh);
+      assert.equal(acceptProfileCandidate(caseId, id).ok, false, '损坏的 Word 不能当作纯文本');
+      fs.writeFileSync(file, current);
+      assert.ok(acceptProfileCandidate(caseId, id).ok);
+    }
+    assert.equal(getCaseRow(caseId)?.profile.court, fresh);
+    assert.equal(fs.readFileSync(path.join(dir, 'legacy.json'), 'utf8'), record);
+    assert.deepEqual(fs.readFileSync(file), current);
+  }
 });
 
 test('M6-38 再现同号完整留痕后拒绝旧候选与等待中生成件，独立通知仍可用', async () => {

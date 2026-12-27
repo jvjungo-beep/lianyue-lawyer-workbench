@@ -373,7 +373,6 @@ function candidateSourceIssue(candidate: StoredProfileCandidate, cache?: SourceC
   if (candidate.status !== 'pending') return;
   const { caseId, docId, pageNumber, source, basis, field, quote, sourceKind } = candidate;
   const doc = docId ? getDocument(docId) ?? undefined : undefined;
-  const legacyDisk = needsLegacyDiskText(candidate);
   const changed = '候选依据已变更或不可用，请核对材料和登记页后重新提取' + ocrRecoveryHint(source || doc?.relPath || '');
   const row = getCaseRow(caseId);
   if (!row || (doc && doc.caseId !== caseId)) return changed;
@@ -383,21 +382,25 @@ function candidateSourceIssue(candidate: StoredProfileCandidate, cache?: SourceC
   const generated = cache?.generated ?? profileGeneratedFiles(caseId, row.rootPath);
   if (cache) cache.generated = generated;
   const digests = generated.get(key);
-  if (digests) {
-    const sha = basis?.sha ?? doc?.sha256 ?? profileSourceVersion(caseId, row.rootPath, relPath)?.sha;
-    if (!sha || digests.has(sha.toLowerCase())) return '候选来源为本案已生成文书或无法核对版本，请核对独立材料后重新提取';
-  }
+  const generatedIssue = '候选来源为本案已生成文书或无法核对版本，请核对独立材料后重新提取';
+  if (basis && digests?.has(basis.sha.toLowerCase())) return generatedIssue;
+  // 现件不同于留痕原件，只能说明现件可取材，不能追认旧候选。必须在同页复核引文和取值。
+  const proveCurrentPage = !!digests && !basis;
+  if (proveCurrentPage && (pageNumber <= 0 || (docId && !doc))) return changed;
+  const legacyDisk = needsLegacyDiskText(candidate) || (proveCurrentPage && (!docId || sourceKind === 'disk_preview'));
   // 无来源类型的旧候选可能只带历史标识，仍先排除命中留痕的原件。
   if (!basis && !doc && !sourceKind && !legacyDisk) return;
   if (docId && !doc) return changed;
   if (!basis && !docId && sourceKind !== 'document_text' && !legacyDisk) return;
   // 超出补读上限的登记件只能按登记大小核实，不与同路径补读共享结果。
-  const cacheKey = !legacyDisk && doc && doc.sizeBytes > MAX_PROFILE_DISK_BYTES ? `${doc.id}\0${key}` : key;
+  const cacheKey = legacyDisk && cache?.diskPaths?.get(key) !== 'text' ? `text\0${key}`
+    : !legacyDisk && doc && doc.sizeBytes > MAX_PROFILE_DISK_BYTES ? `${doc.id}\0${key}` : key;
   const disk = legacyDisk ? 'text' : cache?.diskPaths?.get(cacheKey);
   const version = cache?.files.has(cacheKey) ? cache.files.get(cacheKey)
     : profileSourceVersion(caseId, row.rootPath, relPath, disk ? undefined : doc, cache ? basis : undefined, disk === 'text');
   cache?.files.set(cacheKey, version);
   if (!version || (doc && (sourcePath(doc.relPath) !== key || doc.sha256 !== version.sha))) return changed;
+  if (digests?.has(version.sha.toLowerCase())) return generatedIssue;
   const registeredPage = doc && pageNumber > 0 && sourceKind !== 'disk_preview'
     ? getDb().prepare('SELECT text FROM document_pages WHERE case_id = ? AND doc_id = ? AND page_number = ?')
       .get(caseId, docId, pageNumber)?.text : undefined;
@@ -413,9 +416,12 @@ function candidateSourceIssue(candidate: StoredProfileCandidate, cache?: SourceC
   if (legacyDisk || (doc && sourceKind !== 'disk_preview' && pageNumber > 0)) {
     if (!text && (!basis || sourceKind === 'document_text')) return changed;
     if (text && quote && !normalizeQuoteText(text).includes(normalizeQuoteText(quote))) return changed;
-    if (text && !basis && !quote && (legacyDisk || sourceKind === 'document_text' || sourceKind === 'case_number_cluster')) {
+    const needsValue = proveCurrentPage || (!basis && !quote &&
+      (legacyDisk || sourceKind === 'document_text' || sourceKind === 'case_number_cluster'));
+    if (text && needsValue) {
       const normalize = field === 'caseNumber' ? normalizeCaseNumber : normalizeCandidateValue;
-      if (!normalize(text).includes(normalize(candidate.value))) return changed;
+      const value = normalize(candidate.value);
+      if (!value || !normalize(text).includes(value)) return changed;
     }
   }
 }

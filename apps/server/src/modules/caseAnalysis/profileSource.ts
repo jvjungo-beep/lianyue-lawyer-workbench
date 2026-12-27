@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto';
+import { strFromU8, unzipSync } from 'fflate';
 import type { Stats } from 'node:fs';
 import type { CaseDocument, DocumentPage, PartyPosition, ProfileExtractionField } from '@litigation/shared';
 import { inspectSafeCasePath, readSafeCaseFile } from '../../caseFiles.js';
 import { isEditedOcrOutput, readOcrOutputOrigin, type ProtectedCaseOcrFileEntry, OCR_MANIFEST_REL, OCR_OUTPUT_DIR } from '../../caseOcrService.js';
 import { isIgnoredSyncNoiseFile } from '../../nutstoreGuard.js';
 import { listTemplateGenerationRecords } from '../../templateRegistry.js';
-import { splitPlainTextByLines } from '../../docParser.js';
+import { splitMarkdownIntoPages, splitPlainTextByLines } from '../../docParser.js';
+import { decodeXmlEntities, scanXmlElementTags } from '../drafting/xmlText.js';
 
 export const MAX_PROFILE_DISK_BYTES = 20 * 1024 * 1024;
 export function ocrRecoveryHint(source: string): string {
@@ -74,6 +76,34 @@ function profileOcrOrigin(
   return { path, sha: expected, stamp };
 }
 
+/** 无版本旧候选在同步采纳时只读现件。简单 Word 正文沿用预览的段落、制表和结构分页。
+ *  有修订、隐藏文字、可选分支等无法可靠还原正文的文件，提示重新提取。 */
+function legacyProfilePages(source: string, buffer: Buffer): DocumentPage[] | undefined {
+  if (/\.(txt|md|csv|json)$/i.test(source)) return splitPlainTextByLines(buffer.toString('utf8'));
+  if (!/\.docx$/i.test(source)) return;
+  const main = 'word/document.xml';
+  let seen = false;
+  const part = unzipSync(buffer, { filter: entry => {
+    if (entry.name !== main) return false;
+    if (seen || entry.originalSize > 2_000_000) throw new Error('无法核实 Word 正文');
+    seen = true;
+    return true;
+  } })[main];
+  if (!part) return;
+  const xml = strFromU8(part);
+  const tags = scanXmlElementTags(xml);
+  if (tags[0]?.qualifiedName !== 'w:document' || tags.some(tag =>
+    /^(del|moveFrom|vanish|webHidden|AlternateContent|txbxContent|altChunk|fldChar)$/.test(tag.localName))) return;
+  const body = /<w:body(?:\s[^>]*)?>([\s\S]*?)<\/w:body\s*>/.exec(xml)?.[1];
+  if (!body) return;
+  const pieces: string[] = [];
+  for (const match of body.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t\s*>|<w:tab[\s/][^>]*>|<\/w:p\s*>/g)) {
+    pieces.push(match[1] !== undefined ? decodeXmlEntities(match[1]) : match[0].startsWith('</') ? '\n\n' : '\t');
+  }
+  const text = pieces.join('').trim();
+  return splitMarkdownIntoPages(text, Math.max(1, Math.ceil(text.length / 1800)));
+}
+
 /** 文件状态未变时可沿用上次摘要。OCR 文本还须核对生成时的 PDF。 */
 export function profileSourceVersion(
   caseId: string, rootPath: string, source: string, doc?: CaseDocument, previous?: ProfileSourceVersion, readText = false
@@ -92,7 +122,7 @@ export function profileSourceVersion(
     if (doc && sha !== doc.sha256) return;
     const ocr = checkOcr ? profileOcrOrigin(caseId, rootPath, source, snapshot.buffer, sha, previous?.ocr) : undefined;
     if (previous?.ocr && !ocr) return;
-    if (readText) return { sha, stamp, ocr, pages: splitPlainTextByLines(snapshot.buffer.toString('utf-8')) };
+    if (readText) return { sha, stamp, ocr, pages: legacyProfilePages(source, snapshot.buffer) };
     return { sha, stamp, ocr };
   } catch {
     return;
