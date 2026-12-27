@@ -451,6 +451,41 @@ test('移动登记件后只拦截涉及旧路径的清单，重选、手填和�
   assert.deepEqual(restored.json().entries.map((entry: { relPath: string }) => entry.relPath), [oldRel]);
 });
 
+test('M6-50 别名与顶层选件同路径须核登记，混合手填和未选坏件不误绑', async () => {
+  const { caseId, rootPath, ids } = seedCaseWithDocuments('合成明确身份', [
+    { folderPath: OUR_EVIDENCE_FOLDER, fileName: '甲件.txt', pageCount: 4 },
+    { folderPath: OUR_EVIDENCE_FOLDER, fileName: '乙件.txt', pageCount: 6 }
+  ]);
+  const [a, b] = ids;
+  const relPath = OUR_EVIDENCE_FOLDER + '/甲件.txt';
+  fs.appendFileSync(path.join(rootPath, OUR_EVIDENCE_FOLDER, '乙件.txt'), '换件');
+  const send = (entries: object[], documentIds?: string[]) => exportEvidenceList(caseId, { entries, documentIds });
+  const old = { relPath, pageCount: 2 };
+  const baseline = listDocuments(caseId).length;
+  const alias = await send([{ ...old, documentId: a }]);
+  assert.equal(alias.statusCode, 409);
+  const { version } = alias.json().currentRegistration;
+  assert.equal((await send([old], [a])).statusCode, 409);
+  assert.equal((await send([{ ...old, relPath: relPath.replaceAll('/', '\\') }], [a])).statusCode, 409);
+  for (const row of [{ docId: a, documentId: b }, { documentId: '' }, { documentId: null },
+    { documentId: 5 }, { documentIds: [a] }, { documentId: a, relPath: '其他/甲件.txt' }]) {
+    assert.equal((await send([row])).statusCode, 400);
+  }
+  assert.equal(listDocuments(caseId).length, baseline);
+  const mixed = await send([
+    { name: '手填', pageCount: 7 }, { name: '同名异目录', relPath: '其他/甲件.txt', pageCount: 9 },
+    { name: '甲登记', relPath }, { documentId: a, docId: a }, { ...old, pageCountOverrideFor: version }
+  ], [a, a]);
+  assert.equal(mixed.statusCode, 200, mixed.body);
+  const { entries, document } = mixed.json();
+  assert.deepEqual(entries.map((e: { pageCount: number }) => e.pageCount), [7, 9, 4, 4, 2]);
+  assert.deepEqual(entries.map((e: { docId?: string }) => e.docId), [undefined, undefined, a, a, a]);
+  assert.match(await readDocxText(path.join(rootPath, document.relPath)), /甲登记\s+我方｜复印件（核对原件）\s+4/);
+  assert.equal((await send([old])).statusCode, 200); // 未选任何登记件，仅为手填回查路径。
+  assert.equal((await send([{ pageCount: 7 }], [b])).statusCode, 200);
+  assert.equal((await send([{ documentId: b }])).statusCode, 409);
+});
+
 test('M6-50 混合条目的省略页数取本案当前登记，手工覆盖限于指定版', async () => {
   const { caseId, rootPath, ids } = seedCaseWithDocuments('合成清单登记页数', [
     { folderPath: OUR_EVIDENCE_FOLDER, fileName: '乙回单.txt', pageCount: 2 }

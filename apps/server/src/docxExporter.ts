@@ -32,6 +32,7 @@ interface EvidenceListParams {
   rootPath: string;
   profile: CaseProfile;
   entries: EvidenceListEntryInput[];
+  documentIds?: string[];
   title?: string;
 }
 
@@ -41,7 +42,7 @@ export async function generateEvidenceListDocx(params: EvidenceListParams): Prom
 
 export async function exportEvidenceList(params: EvidenceListParams) {
   const { caseId, rootPath, profile } = params;
-  const { entries, verifyBeforeWrite } = await prepareEvidenceList(caseId, rootPath, params.entries);
+  const { entries, verifyBeforeWrite } = await prepareEvidenceList(caseId, rootPath, params.entries, params.documentIds);
   const docTitle = params.title || '证 据 清 单';
   const ourPartyNames = profile.ourParties.map((p) => p.name).join('、') || '我方当事人';
   const nowDate = new Date();
