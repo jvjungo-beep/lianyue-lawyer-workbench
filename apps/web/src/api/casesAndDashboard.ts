@@ -114,6 +114,8 @@ export const casesAndDashboardApi = {
   createDemoCase: () => req<{ profile: CaseProfile; rootPath: string }>('/api/cases/demo', { method: 'POST' }),
   getCase: (caseId: string) =>
     req<{ profile: CaseProfile; rootPath: string; documents: CaseDocument[] }>(`/api/cases/${encodeURIComponent(caseId)}`),
+  getCaseDirectory: (caseId: string) =>
+    req<{ profile: CaseProfile; rootPath: string; directoryToken: string }>(`/api/cases/${encodeURIComponent(caseId)}/directory`),
   updateCaseProfile: (caseId: string, patch: Partial<CaseProfile>) =>
     req<{ profile: CaseProfile }>(`/api/cases/${encodeURIComponent(caseId)}/profile`, {
       method: 'PATCH',
