@@ -20,16 +20,23 @@ PORT_VAL=${PORT_VAL:-3090}
 # 每个已登记案件目录会占用一个文件监听描述符，案件量大时必须抬高手动上限
 ulimit -n 65536 2>/dev/null || true
 
-# 桌面壳一次性启动票据（P1-1/P2-3）：
+# 桌面壳一次性启动票据（P1-1/P2-3/P2-C）：
 # - 不把票据放进 open 的命令行参数（避免 ps 进程表可见）；
 # - 创建 0700 临时目录，在其中写入 0600 的 bootstrap.html（固定 .html 扩展名，macOS open 可用默认浏览器打开）；
 # - 待 /api/health 就绪后打开，浏览器重定向到首开页面后延迟清理（10 秒避免冷启动竞态），EXIT/INT/TERM 兜底清理；
 # - 服务端读取后立即从环境变量移除，不传给 dsh/MCP 子进程。
-BOOTSTRAP_DIR="$(mktemp -d -t lianyue-workbench-bootstrap)"
+BOOTSTRAP_DIR=""
+if ! BOOTSTRAP_DIR="$(mktemp -d -t lianyue-workbench-bootstrap)" || [ -z "${BOOTSTRAP_DIR:-}" ] || [ ! -d "${BOOTSTRAP_DIR:-}" ]; then
+  BOOTSTRAP_DIR=""
+  echo "无法创建临时启动跳转目录（mktemp 失败）；请检查系统临时目录权限后重试。如仍失败，请停止本服务后在本机终端手工执行 pnpm start 并查看一次性启动地址（勿写入共享/低权限日志）。" >&2
+  exit 1
+fi
 chmod 700 "$BOOTSTRAP_DIR"
 BOOTSTRAP_PAGE="${BOOTSTRAP_DIR}/bootstrap.html"
 cleanup_bootstrap() {
-  rm -rf "${BOOTSTRAP_DIR:-}"
+  if [ -n "${BOOTSTRAP_DIR:-}" ] && [ -d "${BOOTSTRAP_DIR}" ]; then
+    rm -rf "${BOOTSTRAP_DIR}"
+  fi
   if [ -n "${SERVER_PID:-}" ] && kill -0 "${SERVER_PID}" 2>/dev/null; then
     kill "${SERVER_PID}" 2>/dev/null || true
   fi
@@ -53,8 +60,15 @@ for _ in $(seq 1 150); do
   sleep 0.2
 done
 if [ "${READY}" = "1" ]; then
-  open "$BOOTSTRAP_PAGE"
-  (sleep 10; rm -rf "$BOOTSTRAP_DIR") &
+  if open "$BOOTSTRAP_PAGE"; then
+    (sleep 10; rm -rf "$BOOTSTRAP_DIR") >/dev/null 2>&1 </dev/null &
+  else
+    echo "无法用默认浏览器打开临时启动页；请检查系统默认浏览器/LaunchServices 设置后重新启动工作台。" >&2
+    echo "如需手工启动地址：请停止本服务后在终端手工执行 pnpm start 并查看一次性地址，勿将含票据 stdout 写入共享/低权限日志。" >&2
+    if [ -n "${BOOTSTRAP_DIR:-}" ] && [ -d "${BOOTSTRAP_DIR}" ]; then
+      rm -rf "${BOOTSTRAP_DIR}"
+    fi
+  fi
 else
   echo "服务未能就绪，请查看上方日志；未打开浏览器。"
 fi
