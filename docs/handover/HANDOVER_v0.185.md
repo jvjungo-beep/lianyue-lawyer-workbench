@@ -1,5 +1,7 @@
 # v0.185　按 Antigravity 复审整改 v0.184：P0-A + P1-A/B/C + P2-A/B/C/D
 
+> **v0.186 复审整改更正**：Antigravity 复审 v0.185 指出案件级 `log_denies` 在仅传 `logId` 的单条接口与 `/events` 被绕过（P1-1）、`client_report` 续页撤回仍返回旧切片（P2-1）、`lockAndClearCursorV2` 对未同步分区 UPDATE 零行（P2-2）、启动器票据进入 open 命令行参数（P2-3）。以上及任务安排 UX 简化已在 [HANDOVER_v0.186.md](HANDOVER_v0.186.md) 整改；本文件保留为 v0.185 当时状态记录。
+
 2026-12-27 · 基线 v0.184（`3641c6c`） · 审计报告：`/Users/jujun/orca/projects/Home/.agent-loop/harness-log-system/10-antigravity-audit-v0.184.md`（VERDICT: REQUEST_CHANGES）
 
 ## 背景与思路

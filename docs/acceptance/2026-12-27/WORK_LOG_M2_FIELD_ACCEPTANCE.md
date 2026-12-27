@@ -82,6 +82,14 @@ Antigravity v0.184 REQUEST_CHANGES 复审整改后新增：
 - 全量结果：`pnpm build` 通过；`pnpm test:all` 合计 **1,506 项**（服务端 952、前端 341、协作 66、MCP 5、vendor 141、执行计算 1），module7 PASS。
 - 仍未测/缺环境：真实桌面启动器一次性票据人工目检与 1366×768/1440×900 键鼠/Word/JPG 目检、真实 dsh 子进程回环访问现场抓包/渗透、真实双设备与 100 笔延迟采集、真实异机 PostgreSQL 主备与故障切换、真实受信 IdP；V2 `.lhb` 新格式打包与到期处置、中央 KMS/钥匙串仍未实施，均不得宣称通过。
 
-## 六、证据记录空白表
+## 六、v0.186 安全复审与任务安排 UX 补充证据
+
+- 安全隔离 PostgreSQL 回归：`CT/logPolicyV2.test.ts` **10 / 10 通过**（P1-1 案件级 log_denies 覆盖详情/编辑/删除/历史/确认/回查/watermarkPinned 零泄露）；`CT/logSyncV2.test.ts` **12 / 12 通过**（P1-1 `/events` 410 零正文、P2-1 client_report 续页撤回 410 零旧切片）。
+- 本机回归：`ST/logSyncV2.test.ts` **7 / 7**（P2-2 未同步分区首轮 401 锁定）；`ST/logRealCentralV2.test.ts` **12 / 12**（P2-2 真实未同步分区自吊销锁定）；`ST/workbenchLauncher.test.ts` **2 / 2**（P2-3 open 参数无票据、0600 跳转页与 stdout 警告）。
+- 前端与浏览器冒烟：`W` **347 / 347**；`scripts/smoke-task-assignment-v0186.mjs` 隔离 Chrome **20 / 20 检查通过**（创建→卡片待接手→快速切换操作人→卡片直接确认接手→已接手徽标→显式改派→代为办结确认→周/月视图切换→设置高级项折叠），截图位于 `/Users/jujun/orca/projects/Home/.agent-loop/ux-tests/shots/v0186-*.png`。
+- 全量结果：`pnpm build` 通过（首页资源 `assets/index-jlvMxLE2.js`）；`pnpm test:all` 合计 **1,519 项**（服务端 956、前端 347、协作 69、MCP 5、vendor 141、执行计算 1），module7 PASS。
+- 仍未测/缺环境：真实桌面双击启动器人工目检、真实双设备/100 笔延迟、真实桌面全页面与 Word/JPG 目检、真实 dsh 回环现场渗透、真实异机 PostgreSQL 主备与故障切换、真实受信 IdP；V2 `.lhb` 新格式打包与到期处置、中央 KMS/钥匙串仍未实施，均不得宣称通过。
+
+## 七、证据记录空白表
 
 见同目录 `WORK_LOG_M2_FIELD_ACCEPTANCE_BLANK.csv`。真实双机/桌面/灾备/人员验收由验收人现场填写环境、版本、操作者、次数、失败、修复与复测证据。
