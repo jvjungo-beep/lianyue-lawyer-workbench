@@ -221,3 +221,37 @@ test('保全候选排除程序性日期和期限推算，定位保留文本行�
   assert.equal(extractPreservationExpiries([{ ...page, locatorType: 'document_structure' }])[0].sourceLabel, '第2段');
   assert.equal(extractPreservationExpiries([page])[0].sourceLabel, '第2页');
 });
+
+test('M6-53 同一庭次连续变更、夹地点后撤销、再确定，只引用当前安排', () => {
+  const first = '本院定于2027年4月3日9时开庭审理。';
+  const place = '开庭地点为第六法庭。';
+  for (const change of ['变更为', '调整为', '改为', '改期至：', '已改期至\n']) {
+    const next = first + place + '本次开庭时间' + change + '2027年4月8日10时。';
+    assert.equal(hearing(next)?.eventDate, '2027-04-08');
+    assert.equal(hearing(next)?.eventTime, '10:00');
+    const last = next + '现调整为2027年4月9日15时。';
+    assert.equal(hearing(last)?.eventDate, '2027-04-09');
+    assert.doesNotMatch(hearing(last)?.quote || '', /4月[38]日/);
+    for (const stop of ['本次开庭时间现予取消。', '因工作安排，本次开庭已取消。', '开庭时间另行通知。', '本次开庭改期至：4月10日。']) {
+      assert.equal(hearing(last + place + stop), undefined, stop);
+      assert.equal(hearing(last + stop + '现定于2027年5月1日开庭。')?.eventDate, '2027-05-01');
+    }
+  }
+  for (const other of ['本次庭前会议现予取消。', '取消开庭前提交材料的要求。', '提交材料时间调整为2027年4月8日。', '开庭地点变更为第三法庭。']) {
+    assert.equal(hearing(first + place + other)?.eventDate, '2027-04-03');
+  }
+  const changed = extractHearing([
+    { pageNumber: 1, text: first + place },
+    { pageNumber: 2, text: '本次开庭时间调整为2027年4月8日。', locatorType: 'line_range', startLine: 5, endLine: 6 }
+  ]);
+  assert.equal(changed?.sourceLabel, '第5至6行');
+  assert.equal(changed?.sourcePage, 2);
+});
+
+test('M6-53 同名不同庭次的变更或取消按序号关联，折行日期仍可核实', () => {
+  const two = '第一次开庭时间为2027年4月3日。第二次开庭时间为2027年4月10日。';
+  assert.equal(hearing(two + '取消第二次开庭。')?.eventDate, '2027-04-03');
+  assert.equal(hearing(two + '第一次开庭已取消。')?.eventDate, '2027-04-10');
+  assert.equal(hearing(two + '第一次开庭改期至：2027年\n4月5日。')?.eventDate, '2027-04-05');
+  assert.equal(hearing('法庭调查定\n于 2027 年 4 月\n3 日 10:00 在合成第六法庭进\n行。')?.place, '合成第六法庭');
+});
