@@ -1,5 +1,7 @@
 # v0.187　按 Antigravity 最终复审整改 v0.186（P1-1 启动器 macOS 回归 + P2-1/2/3/4）
 
+> **v0.188 收尾整改**：Antigravity 对 v0.187 结论 APPROVE（0 P0/P1），遗留 3 个非阻塞 P2（排期页未订阅设置事件、创建弹窗缺内联错误、启动器 mktemp/open/fd 防御守卫）已在 [HANDOVER_v0.188.md](HANDOVER_v0.188.md) 修复；本文件保留为 v0.187 当时状态记录。
+
 2026-12-27 · 基线 v0.186（`4b7e301`） · 审计报告：`/Users/jujun/orca/projects/Home/.agent-loop/harness-log-system/16-antigravity-audit-v0.186.md`（VERDICT: REQUEST_CHANGES）
 
 ## 背景与思路

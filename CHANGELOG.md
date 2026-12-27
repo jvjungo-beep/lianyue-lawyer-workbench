@@ -6,6 +6,10 @@
 
 ---
 
+## v0.188（2026-12-27）— 修复 v0.187 APPROVE 复审的 3 个非阻塞 P2
+
+P2-A `TeamSchedulePage` 通过新增 `subscribeTeamTodoSettingsChanged` 在挂载时订阅 `TEAM_TODO_SETTINGS_CHANGED_EVENT`、卸载时移除监听；事件触发复用 `onRefreshDashboard` + `loadTeamOverview({ preserveConflicts: true })` 刷新当前操作人与任务状态，并以 `inflight` 防重入、`overviewGuard` 防竞态。P2-B `TeamSchedulePage` 新增任务弹窗表单内联展示 `operationError`，失败保留已填内容、`createRequestRef` 与「重试原请求」；`TeamTodoPanel` 既有 `createError` 内联提示补断言。P2-C `启动工作台.command` 增加 mktemp 失败/空/非目录守卫（清晰报错退出，不继续 chmod/printf）、`open` 失败可操作提示与临时目录清理（均不泄露票据）、`cleanup_bootstrap` 目录安全检查、后台清理 `(sleep 10; rm -rf "$BOOTSTRAP_DIR") >/dev/null 2>&1 </dev/null &` fd 重定向。测试：`ST/workbenchLauncher.test.ts` 6/6（实际执行 .html 路径/0700/0600、mktemp 失败三分支、open 失败分支、后台清理与 fd 重定向、bash -n）；`W/taskAssignmentUx.test.ts` 7/7；浏览器冒烟 `scripts/smoke-task-assignment-v0186.mjs` 22/22（新增 P2-A 设置事件自动刷新断言）。验证：`pnpm build` 通过（首页 `index-Dlouv7kN.js`），`pnpm test:all` 服务端 960、前端 352、协作 69、MCP 5、vendor 141、执行计算 1 全通过（1,528 项），module7 PASS；四开关仍默认关闭，真实桌面启动器人工目检/dsh/双机/主备/IdP/V2 .lhb 仍列未测/未实施。见[交接](docs/handover/HANDOVER_v0.188.md)。
+
 ## v0.187（2026-12-27）— 最终复审整改（启动器 macOS P1-1 + P2-1/2/3/4）
 
 针对 Antigravity 对 v0.186 的最终复审：P1-1 修复 `启动工作台.command` 在 macOS BSD mktemp 下生成的跳转页无 .html 扩展名导致无法打开浏览器的阻断回归，改为 0700 临时目录 + 0600 `bootstrap.html`，open 仍只传页面路径且票据不进命令行参数/stdout；P2-3 后台清理由 2 秒放宽为 10 秒并保留 EXIT/INT/TERM 兜底；P2-1 `TeamTodoPanel` 快速切换当前操作人成功后广播 `TEAM_TODO_SETTINGS_CHANGED_EVENT`；P2-2 `TeamSchedulePage` 按 `reassigned/accepted/completed/comment` 精确映射失败提示并在改派弹窗内展示 `operationError`；P2-4 `TeamLogControls` 残留「团队待办/当前记录人」同步为「团队任务/当前操作人」，右侧待分配池的未分配团队任务卡新增显式「改派」按钮复用同一改派弹窗与 `reassigned` 事件。测试：`ST/workbenchLauncher.test.ts` 真实执行脚本片段校验 .html 路径/0700 目录/0600 文件与 bash -n；前端新增失败映射、弹窗错误、术语与未分配卡片改派断言。验证：`pnpm build` 通过（首页 `index-CpRcjBxR.js`），`pnpm test:all` 服务端 957、前端 350、协作 69、MCP 5、vendor 141、执行计算 1 全通过（1,523 项），module7 PASS；隔离 Chrome 冒烟 20/20；四开关保持默认关闭，真实桌面启动器人工目检/dsh/双机/主备/IdP/V2 .lhb 仍列未测/未实施。见[交接](docs/handover/HANDOVER_v0.187.md)。

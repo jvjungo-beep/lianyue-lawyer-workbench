@@ -98,6 +98,14 @@ Antigravity v0.184 REQUEST_CHANGES 复审整改后新增：
 - 全量结果：`pnpm build` 通过（首页资源 `assets/index-CpRcjBxR.js`）；`pnpm test:all` 合计 **1,523 项**（服务端 957、前端 350、协作 69、MCP 5、vendor 141、执行计算 1），module7 PASS。
 - 仍未测/缺环境：真实桌面人工双击启动器目检、真实双设备/100 笔延迟、真实桌面全页面与 Word/JPG 目检、真实 dsh 回环现场渗透、真实异机 PostgreSQL 主备与故障切换、真实受信 IdP；V2 `.lhb` 新格式打包与到期处置、中央 KMS/钥匙串仍未实施，均不得宣称通过。
 
-## 八、证据记录空白表
+## 八、v0.188 收尾整改补充证据
+
+- 启动器 P2-C：`bash -n 启动工作台.command` 通过；`ST/workbenchLauncher.test.ts` **6 / 6 通过**（含实际执行 .html 路径/0700 目录/0600 文件、mktemp 失败/空/非目录三分支、open 失败提示与清理、后台清理子 shell 运行与 fd 重定向断言）。
+- 前端 P2-A/P2-B：`W` **352 / 352 通过**（新增 `TeamSchedulePage` 设置事件订阅/事件投递/卸载清理与防重入断言、创建弹窗内联错误与重试断言、TeamTodoPanel 创建错误断言）。
+- 隔离 Chrome 冒烟：`scripts/smoke-task-assignment-v0186.mjs` **22 / 22 检查通过**（新增 P2-A 设置事件自动刷新排期页操作人断言；截图同 `/Users/jujun/orca/projects/Home/.agent-loop/ux-tests/shots/v0186-*.png`，本轮重新运行覆盖）。
+- 全量结果：`pnpm build` 通过（首页资源 `assets/index-Dlouv7kN.js`）；`pnpm test:all` 合计 **1,528 项**（服务端 960、前端 352、协作 69、MCP 5、vendor 141、执行计算 1），module7 PASS。
+- 仍未测/缺环境：真实桌面人工双击启动器目检、真实双设备/100 笔延迟、真实桌面全页面与 Word/JPG 目检、真实 dsh 回环现场渗透、真实异机 PostgreSQL 主备与故障切换、真实受信 IdP；V2 `.lhb` 新格式打包与到期处置、中央 KMS/钥匙串仍未实施，均不得宣称通过。
+
+## 九、证据记录空白表
 
 见同目录 `WORK_LOG_M2_FIELD_ACCEPTANCE_BLANK.csv`。真实双机/桌面/灾备/人员验收由验收人现场填写环境、版本、操作者、次数、失败、修复与复测证据。
