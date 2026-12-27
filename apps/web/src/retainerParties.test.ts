@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { changedLawyerFields } from './components/LawyerRosterPanel';
-import { intakeDocumentError, intakePartyText, parseIntakePartyNames, planIntakeProfileSync, resolveSelectedLawyerIds, retainerSelectionMatches, selectedRetainerLawyers, type IntakeProfile } from './intake';
+import { confirmedIntakeProfilePatch, intakeDocumentError, intakePartyText, parseIntakePartyNames, planIntakeProfileSync, resolveSelectedLawyerIds, retainerSelectionMatches, selectedRetainerLawyers, type IntakeProfile } from './intake';
 import {
   RETAINER_PARTY_LIMIT, buildRetainerParties, composeRetainerPartyFields, createPartyDraft,
   criminalClientFieldsFromParties, isBlankPartyDraft, partyDraftNames, partyDraftsFromNames,
@@ -38,6 +38,30 @@ test('出件前按案件字段核对，仅写本次变动的值并保留当事�
     assert.equal(result.conflicts.length, 1);
     assert.deepEqual(result.patch, {});
   }
+});
+
+test('晚到回执仅确认同案本次已存字段，新草稿可重试，另窗改动仍提示冲突', () => {
+  const base = {
+    caseId: '同案', businessCategory: 'civil' as const, stage: '一审', causeOfAction: '合成纠纷', caseNumber: '',
+    court: '甲法院', attorney: '甲律师', ourParties: [{ name: '甲', aliases: [] }], opponentParties: [{ name: '乙', aliases: [] }]
+  };
+  const first = { name: '首次名', aliases: ['曾用名'], roleLabel: '委托人' };
+  const sent = { ourParties: [first], opponentParties: [], court: '乙法院', attorney: '乙律师' };
+  const saved = { ...base, ...sent };
+  assert.deepEqual(confirmedIntakeProfilePatch(base.caseId, sent, { ...saved, caseId: '另一案' }), {});
+  assert.deepEqual(confirmedIntakeProfilePatch(base.caseId, sent, {
+    ...saved, attorney: '外部律师', ourParties: [{ ...first, roleLabel: '新身份' }]
+  }), { court: '乙法院', opponentParties: [] });
+  const confirmed = confirmedIntakeProfilePatch(base.caseId, sent, { ...saved, stage: '二审' });
+  assert.deepEqual(confirmed, sent);
+  const updated = { ...base, ...confirmed };
+  const form = { ourPartyName: '再次名', oppPartyName: '', court: '乙法院', attorney: '乙律师' };
+  assert.deepEqual(planIntakeProfileSync(updated, saved, form), {
+    conflicts: [], patch: { ourParties: [{ name: '再次名', aliases: [] }] }
+  });
+  assert.deepEqual(planIntakeProfileSync(updated, { ...saved, stage: '二审' }, form), { conflicts: ['阶段'], patch: {} });
+  assert.deepEqual(planIntakeProfileSync(updated, { ...saved, ourParties: [{ name: '外部名', aliases: [] }] }, form),
+    { conflicts: ['委托方'], patch: {} });
 });
 
 test('未编辑的展示名单按原行核对，机构标点不拆行，同文不同分组仍提示冲突', () => {

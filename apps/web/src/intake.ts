@@ -96,6 +96,20 @@ export function planIntakeProfileSync(base: IntakeProfile, latest: IntakeProfile
   return { conflicts, patch: conflicts.length ? {} : patch };
 }
 
+/** 保存期间表单又有编辑时，只把同案响应确认的本次改动记入下次比较基线。 */
+export function confirmedIntakeProfilePatch(caseId: string, sent: Partial<IntakeProfile>, saved: IntakeProfile & { caseId: string }): Partial<IntakeProfile> {
+  if (saved.caseId !== caseId) return {};
+  const confirmed: Partial<IntakeProfile> = {};
+  for (const field of ['court', 'attorney'] as const) {
+    if (sent[field] !== undefined && sent[field] === saved[field]) confirmed[field] = saved[field];
+  }
+  const rows = (parties: CaseProfile['ourParties']) => JSON.stringify(parties.map(({ name, aliases, roleLabel }) => [name, aliases, roleLabel]));
+  for (const field of ['ourParties', 'opponentParties'] as const) {
+    if (sent[field] && rows(sent[field]) === rows(saved[field])) confirmed[field] = saved[field];
+  }
+  return confirmed;
+}
+
 export function intakeCaseError(input: {
   caseName: string;
   category: CaseBusinessCategory;

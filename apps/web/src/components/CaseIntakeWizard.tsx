@@ -33,7 +33,7 @@ import {
 } from '../kinglexFiling';
 import {
   attachPartyMatches, buildConflictEvidence, buildDuplicateEvidence,
-  buildFinalFormSummary, confirmedSaveTarget, currentGenerationResult, defaultRetainerTargetDir,
+  buildFinalFormSummary, confirmedIntakeProfilePatch, confirmedSaveTarget, currentGenerationResult, defaultRetainerTargetDir,
   generatedDirectory, generatedFilePath, generationInputFingerprint, intakeCaseError, intakeDocumentError,
   intakeFeeError, legalAidEvidenceFromOpenForm, manualPartyMatchError, manualPartyReference, observedPartyDefaults,
   oneTimeConditionFromDraft, intakePartyText, parseIntakePartyNames, planIntakeProfileSync, type IntakeProfile,
@@ -477,8 +477,18 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
     const { patch, conflicts } = planIntakeProfileSync(created.profile, latest, desired);
     if (conflicts.length) rejectConflict(conflicts, latest);
     const expected = { ...created.profile, ...latest, ...patch };
+    const attempt = pendingGeneration.current;
     const profile = Object.keys(patch).length ? (await api.updateCaseProfile(created.caseId, patch)).profile : expected;
-    if (!isCurrent()) return;
+    if (!isCurrent()) {
+      // 本次 PATCH 可能已成功。保留新草稿，且不把旧响应带入重开后的向导。
+      if (attempt && pendingGeneration.current === attempt) {
+        const confirmed = confirmedIntakeProfilePatch(created.caseId, patch, profile);
+        if (Object.keys(confirmed).length) {
+          setCreated((current) => current === created ? { ...created, profile: { ...created.profile, ...confirmed } } : current);
+        }
+      }
+      return;
+    }
     if (checked) {
       const changed = planIntakeProfileSync(expected, profile, desired).conflicts;
       if (changed.length) rejectConflict(changed, profile);
