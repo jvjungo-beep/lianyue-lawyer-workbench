@@ -314,7 +314,8 @@ const riskNumber = /(?:\d+(?:\.\d{1,2})?|[零一二三四五六七八九十百]+
 const riskValue = '(?:' + riskNumber.source + '|\\(' + riskNumber.source + '\\))';
 const explicitPercent = new RegExp(
   '百分之:?(' + riskValue + ')(?![\\d零一二三四五六七八九十百千万萬亿億点]|[.,/~～至到—–-][\\d零一二三四五六七八九十百]|[eE][+-]?\\d)' +
-  '|(?<![+\\-负\\d./零一二三四五六七八九十百千万萬亿億点]|\\d,|\\d[eE])(' + riskValue + ')%', 'g');
+  // “统一5%”的“一”属于前词。消费完整前词后仍须从头核完整数字，不能放宽相邻数字限制。
+  '|(?:[统統]一|(?<![+\\-负\\d./零一二三四五六七八九十百千万萬亿億点]|\\d,|\\d[eE]))(' + riskValue + ')%', 'g');
 
 // 显式比例经逐项核对后用 % 占位。区间可共用单位，但独立的期数、金额会在比例前另有数字。
 // 到账、到款是收款条件。比例后还有区间连接符时，即使上界缺失也不能取下界出件。
@@ -326,10 +327,12 @@ const lowerBound = new RegExp(/(?:^|[\d零一二三四五六七八九十百])/.s
 const amountNumber = /(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|[零一二三四五六七八九十百千万萬亿億点]+)/;
 // “一百”也可能是完整的费率端点，不能仅凭“百”当作金额。明确的“百元”和“万”等数量保留。
 const quantityValue = '(?:第)?' + amountNumber.source;
-// 量词可带定语（如“个工作日”“个结算周期”）。其他计量对象需有独立计费动作，
-// 不能仅因“第2档最高”一类上限说明带数字，就把后面的费率当成单值。
-const unit = /(?:[百千万萬亿億]*[元圆]|[千万萬亿億]+|[笔次]|[\p{Script=Han}]*?[年月周季日天时期]|[\p{Script=Han}]+?(?=按|计取|计收|收取|支付|回款))/u;
-const quantity = quantityValue + unit.source;
+// 数量在数值紧邻的单位处成立，不向后搜索计费动词或跨过附注找时间字。
+// “批”“份”等量词本身就限定计量对象；“个”也能带定语，但百分点、基点仍是比例单位。
+const amountUnit = /(?:[百千万萬亿億]*[元圆]|[千万萬亿億]+)/;
+const countUnit = /(?:[笔筆次批宗件份名户戶家单單项項轮輪场場套张張组組]|[个個](?!百分[点點]|基[点點]|[点點]))/;
+const timeUnit = /(?:(?:自然|工作|营业|交易|结算|会计|日历|履约|服务|计费)?(?:年度|季度|周期|阶段|小时|分钟|星期|[年月周季日天时期]))/;
+const quantity = quantityValue + '(?:' + [amountUnit, countUnit, timeUnit].map(unit => unit.source).join('|') + ')';
 const comparison = new RegExp('[<>]=?(?=' + quantity + '(?!>))', 'gu');
 const groupedQuantity = new RegExp('^' + quantity, 'u');
 const endpoint = /[\d零一二三四五六七八九十百%]$/;
