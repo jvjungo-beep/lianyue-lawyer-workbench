@@ -382,6 +382,22 @@ function localProfileSnapshot(caseId: string) {
   }
 }
 
+function checkPendingProfile(
+  checked: ReturnType<typeof verifyCaseDirectory>, expected: Partial<CaseProfile>, patch: Partial<CaseProfile>
+) {
+  const { profile, secondary } = checked;
+  const pending = secondary && legacyChanges(secondary, localProfileSnapshot(profile.caseId));
+  checkProfileValues(profile, expected, patch, pending && mergePortableProfile(profile, pending));
+  return pending;
+}
+
+/** 每次出件前传入刚核验的目录快照。只读比较主档与旧档独改，不假定会再写入草稿。 */
+export function assertCheckedProfileExpected(
+  checked: ReturnType<typeof verifyCaseDirectory>, expected: Partial<CaseProfile>
+): void {
+  checkPendingProfile(checked, expected, {});
+}
+
 export function updateCaseProfile(
   caseId: string, patch: Partial<CaseProfile>, condition?: CaseProfileWriteCondition
 ): CaseProfile | null {
@@ -400,8 +416,7 @@ export function updateCaseProfile(
   try {
     const checked = verifyCaseDirectory(caseId, condition);
     const merged = checked.profile;
-    const pending = checked.secondary && legacyChanges(checked.secondary, localProfileSnapshot(caseId));
-    checkProfileValues(merged, condition.expectedProfile, patch, pending && mergePortableProfile(merged, pending));
+    const pending = checkPendingProfile(checked, condition.expectedProfile, patch);
     const verify = () => {
       const next = verifyCaseDirectory(caseId, condition);
       const changed = legacyChanges(next.secondary, checked.secondary);

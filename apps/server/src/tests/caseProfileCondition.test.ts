@@ -10,7 +10,7 @@ import { removeTempDir } from './helpers/winCompat.js';
 const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'case-condition-')));
 process.env.CASE_STORAGE_ROOT = path.join(temp, 'local');
 process.env.KINGLEX_DATA_ROOT = path.join(temp, 'private');
-const { closeAllCaseWatchers, createNewCase, updateCaseProfile, assertCaseProfileExpected } = await import('../caseManager.js');
+const { closeAllCaseWatchers, createNewCase, updateCaseProfile, assertCaseProfileExpected, assertCheckedProfileExpected } = await import('../caseManager.js');
 const { verifyCaseDirectory } = await import('../caseDirectoryGuard.js');
 const { legacyProfilePath, portableMetadataPath } = await import('../casePortableMetadata.js');
 const { registerCasesAndDashboardRoutes } = await import('../routes/casesAndDashboard.js');
@@ -116,6 +116,29 @@ test('常规 PATCH 与条件 PATCH 共存，无关并发值、人工登记、别
     assert.equal(data.attorney, '新律师');
     assert.deepEqual(data.ourParties, profile.ourParties);
     assert.doesNotMatch(json, /expectedDirectory|expectedProfile|fieldManualEdits/);
+  }
+});
+
+test('M5-38 出件前只读复核无 PATCH 和已 PATCH 后的旧档独改，不写档、不更改镜像', async () => {
+  for (const save of [false, true]) {
+    const a = fixture();
+    const court = save ? '已保存法院' : a.profile.court;
+    if (save) {
+      const result = await a.patch({ expectedDirectory: a.expectedDirectory, expectedProfile: { court: a.profile.court }, court });
+      assert.equal(result.statusCode, 200);
+    }
+    const check = () => assertCheckedProfileExpected(verifyCaseDirectory(a.id), { court });
+    const file = legacyProfilePath(a.rootPath);
+    const legacy = { ...JSON.parse(a.state().files[1]), notes: '另一窗手填' };
+    fs.writeFileSync(file, JSON.stringify(legacy));
+    const same = a.state();
+    check();
+    assert.deepEqual(a.state(), same);
+    fs.writeFileSync(file, JSON.stringify({ ...legacy, court: '旧档另改' }));
+    const pending = a.state();
+    assert.throws(check, { statusCode: 409, code: 'CASE_PROFILE_CONFLICT', fields: ['court'], message: /办案机关.*旧档案/ });
+    assert.deepEqual(a.state(), pending);
+    assert.equal(getDb().isTransaction, false);
   }
 });
 
