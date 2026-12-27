@@ -9,8 +9,8 @@ import { removeTempDir } from './helpers/winCompat.js';
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-profile-pipeline-'));
 process.env.CASE_STORAGE_ROOT = root;
 
-const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
-const { closeDb, getCaseRow, getDb } = await import('../db.js');
+const { createNewCase, closeAllCaseWatchers, updateCaseProfile } = await import('../caseManager.js');
+const { closeDb, getCaseRow, getDb, updateSinglePageText } = await import('../db.js');
 const { registerCaseFile } = await import('../wordEditor.js');
 const { extractCaseProfileFromMaterials } = await import('../caseProfileExtractor.js');
 const {
@@ -175,6 +175,50 @@ test('同字段的多条引文按实际值匹配，案号沿用 OCR 归一，材
   assert.deepEqual(report.sources.map(item => item.quote), ['原告：甲公司', '乙公司']);
   assert.equal(report.candidates[0].field, 'court');
   assert.match(report.candidates[0].reason || '', /原文窗口未包含/);
+});
+
+test('分类期间切换地位不发布旧分组，独立字段和重提后的新分组仍能直写', async () => {
+  const { profile: { caseId }, rootPath } = createNewCase({ caseName: '合成地位切换', ourPosition: 'plaintiff' });
+  writeMaterial(rootPath, '起诉状.txt', '原告：甲公司。被告：乙公司。此致示例人民法院。');
+  const result = extraction({
+    ourParties: ['甲公司'], opponentParties: ['乙公司'], partyRoles: { 甲公司: '原告', 乙公司: '被告' },
+    court: '示例人民法院'
+  });
+  const report = await extractCaseProfileFromMaterials(caseId, async () => {
+    updateCaseProfile(caseId, { ourPosition: 'defendant' });
+    return result;
+  });
+  assert.match(report.message, /诉讼地位已变更.*重新提取/);
+  assert.deepEqual(report.updatedFields, ['court']);
+  assert.deepEqual(listProfileCandidates(caseId), []);
+  const retry = await extractCaseProfileFromMaterials(caseId, async () => result);
+  assert.deepEqual(retry.profile.ourParties.map(item => item.name), ['乙公司']);
+  assert.deepEqual(retry.profile.opponentParties.map(item => item.name), ['甲公司']);
+});
+
+test('换件、重新登记或校对正文会使本轮旧取材失效，含无独立引文的直写及案号聚类', async () => {
+  for (const change of ['before', 'during', 'reregister', 'correct', 'disk']) {
+    const { profile: { caseId }, rootPath } = createNewCase({ caseName: '合成换件' + change });
+    const file = '受理通知书.txt';
+    writeMaterial(rootPath, file, '受理通知书。甲区人民法院。（2026）沪0115民初123号。');
+    const doc = change === 'disk' ? undefined : (await registerCaseFile(caseId, file, { previewOnly: true })).document;
+    const replace = () => writeMaterial(rootPath, file, '受理通知书。乙区人民法院。（2026）沪0115民初456号。');
+    if (change === 'before') replace();
+    let calls = 0;
+    const report = await extractCaseProfileFromMaterials(caseId, async () => {
+      calls++;
+      if (change === 'correct') updateSinglePageText(doc!.id, 1, '乙区人民法院。');
+      else replace();
+      if (change === 'reregister') assert.equal((await registerCaseFile(caseId, file, { previewOnly: true })).document.id, doc!.id);
+      return extraction({ court: '甲区人民法院' });
+    });
+    assert.equal(calls, change === 'before' ? 0 : 1, change);
+    assert.match(report.message, /重新提取/);
+    assert.deepEqual(report.updatedFields, []);
+    assert.deepEqual(report.candidates, []);
+    assert.equal(getCaseRow(caseId)?.profile.court, '');
+    assert.equal(getCaseRow(caseId)?.profile.caseNumber, '');
+  }
 });
 
 test('低置信度只生成候选不直写，候选附待确认原因', async () => {

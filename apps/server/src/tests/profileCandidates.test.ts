@@ -10,6 +10,7 @@ process.env.CASE_STORAGE_ROOT = root;
 
 const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
 const { closeDb, getCaseRow, getDb } = await import('../db.js');
+const { registerCaseFile } = await import('../wordEditor.js');
 const {
   acceptProfileCandidate,
   computeProfileCandidateDedupeKey,
@@ -121,13 +122,16 @@ test('列表按字段顺序与置信度排序，confirmed 与 accepted 同义', 
   assert.deepEqual(all.map((item) => `${item.field}:${item.value}`), ['caseNumber:（2026）沪0115民初1号', 'court:乙法院', 'court:甲法院']);
 });
 
-test('采纳成功写入概况与 candidate_accept 账本；重复采纳幂等', () => {
+test('采纳成功写入概况与 candidate_accept 账本；重复采纳幂等', async () => {
   const created = createNewCase({ caseName: '采纳候选测试案' });
   const caseId = created.profile.caseId;
+  fs.writeFileSync(path.join(created.rootPath, '起诉状.md'), '甲'.repeat(2200) + '\n此致上海市浦东新区人民法院');
+  const { document, pages } = await registerCaseFile(caseId, '起诉状.md', { previewOnly: true });
+  assert.match(pages[1].text, /上海市浦东新区人民法院/);
   const candidate = upsertProfileCandidates(caseId, [{
     field: 'court',
     value: '上海市浦东新区人民法院',
-    docId: 'doc_court',
+    docId: document.id,
     page: 2,
     sourceKind: 'document_text',
     quote: '上海市浦东新区人民法院',

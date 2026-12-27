@@ -211,6 +211,10 @@ test('仅首次抽取兼容旧冲突列表，刷新后不补回已决定项，�
     const result = await action(deps, 'case_1', 'one');
     assert.deepEqual(result, { outcome: 'failed', message: '候选已处理', candidates: [second] });
   }
+  const changed = async () => { throw new ApiError('材料已变更，请重新提取', 409, 'PROFILE_CANDIDATE_SOURCE_CHANGED'); };
+  const stale = { ...first, quoteVerified: false };
+  const response = await acceptCandidateAndRefresh({ ...deps, accept: changed, listPending: async () => [stale] }, 'case_1', 'one');
+  assert.deepEqual(response, { outcome: 'failed', message: '材料已变更，请重新提取', candidates: [stale] });
 });
 
 test('处理唯一异值后保留同值的两个来源，清除当前冲突提示且恢复异值后重新并列', () => {

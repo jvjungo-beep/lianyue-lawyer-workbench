@@ -21,7 +21,8 @@ import {
   parseCaseNumber,
   validateCaseNumberWithCourt
 } from '@litigation/shared';
-import { getCaseRow, getDb, getDocumentPages, listDocuments } from './db.js';
+import { getCaseRow, getDb, getDocument, getDocumentPages, listDocuments } from './db.js';
+import { candidateBasis, fileStamp, partyGrouping, profileSourceVersion, type ProfileSourceVersion } from './modules/caseAnalysis/profileSource.js';
 import { isIgnoredSyncNoiseFile } from './nutstoreGuard.js';
 import { updateCaseProfile } from './caseManager.js';
 import { parseDocumentForUse } from './documentAccess.js';
@@ -86,6 +87,7 @@ interface ExtractionMaterial {
   kind: DocKind;
   pages: DocumentPage[];
   fromDisk: boolean;
+  version?: ProfileSourceVersion;
   sourceKind: 'document_text' | 'disk_preview';
 }
 
@@ -291,6 +293,7 @@ async function gatherMaterials(
     materials.push({
       key: doc.id,
       docId: doc.id,
+      version: doc.parseStatus === 'ready' ? profileSourceVersion(rootPath, source, doc) : undefined,
       source,
       fileName: doc.originalFileName || doc.fileName,
       docType: doc.docType,
@@ -308,6 +311,8 @@ async function gatherMaterials(
       const source = candidate.name.replace(/\\/g, '/');
       if (seenSources.has(source)) continue;
       try {
+        const matchedDoc = docByRel.get(source);
+        const before = fileStamp(fs.statSync(candidate.absPath));
         const parsed = await parseDocumentForUse('preview', {
           absPath: candidate.absPath,
           fileName: path.basename(candidate.absPath),
@@ -324,7 +329,7 @@ async function gatherMaterials(
           warnings.push(`材料「${source}」未读到本地文本层，已跳过（未调用 OCR/视觉）`);
           continue;
         }
-        const matchedDoc = docByRel.get(source);
+        const version = profileSourceVersion(rootPath, source, matchedDoc);
         const kind = classifyDocumentKind({
           docType: matchedDoc?.docType,
           fileName: path.basename(candidate.absPath),
@@ -333,6 +338,7 @@ async function gatherMaterials(
         materials.push({
           key: matchedDoc?.id ?? source,
           docId: matchedDoc?.id ?? '',
+          version: version?.stamp === before ? version : undefined,
           source,
           fileName: path.basename(candidate.absPath),
           docType: matchedDoc?.docType,
@@ -350,6 +356,24 @@ async function gatherMaterials(
 
   if (truncated) warnings.push(`材料较多，仅读取前 ${MAX_MATERIALS} 份`);
   return { materials, truncated };
+}
+
+function sourceStillCurrent(caseId: string, rootPath: string, material: ExtractionMaterial): boolean {
+  if (!material.version) return false;
+  const doc = material.docId ? getDocument(material.docId) : undefined;
+  if (material.docId && doc?.caseId !== caseId) return false;
+  const version = profileSourceVersion(rootPath, material.source, doc ?? undefined, material.version);
+  if (version?.sha !== material.version.sha) return false;
+  material.version = version;
+  if (material.fromDisk) return true;
+  if (doc?.parseStatus !== 'ready') return false;
+  // 登记页允许人工校对，原件摘要不变时页文本也可能变化。
+  const pages = toExtractionPages(getDocumentPages(material.docId));
+  return pages.length === material.pages.length && pages.every((page, index) => {
+    const original = material.pages[index];
+    return page.pageNumber === original.pageNumber && page.text === original.text &&
+      page.locatorType === original.locatorType && page.startLine === original.startLine && page.endLine === original.endLine;
+  });
 }
 
 function prioritizeModelMaterials(materials: ExtractionMaterial[]): ExtractionMaterial[] {
@@ -594,16 +618,25 @@ export async function extractCaseProfileFromMaterials(
     const warnings: string[] = [];
     const rejected: RejectedProfileCandidate[] = [];
     let truncated = false;
-    const { materials, truncated: materialsTruncated } = await gatherMaterials(caseId, row.rootPath, warnings);
+    const { materials: gathered, truncated: materialsTruncated } = await gatherMaterials(caseId, row.rootPath, warnings);
+    const invalidSources = new Set<string>();
+    const skipSource = (material: ExtractionMaterial) => {
+      invalidSources.add(material.source);
+      warnings.push(`材料「${material.source}」原件或登记页已变更或不可用，已跳过，请核对登记后重新提取`);
+      return false;
+    };
+    const checkSource = (material: ExtractionMaterial) => !invalidSources.has(material.source) &&
+      (sourceStillCurrent(caseId, row.rootPath, material) || skipSource(material));
+    const materials = gathered.filter(material => material.version || skipSource(material));
     truncated = truncated || materialsTruncated;
     if (!materials.length) {
       return {
-        profile: row.profile,
+        profile: getCaseRow(caseId)?.profile ?? row.profile,
         updatedFields: [],
         sourceDocumentCount: 0,
         diskReadCount: 0,
         sources: [],
-        message: '暂未找到可读取的案卷正文，请先上传材料或检查原文件',
+        message: invalidSources.size ? '材料已变更或不可用，请核对登记后重新提取' : '暂未找到可读取的案卷正文，请先上传材料或检查原文件',
         conflicts: [],
         candidates: [],
         rejected,
@@ -662,6 +695,7 @@ export async function extractCaseProfileFromMaterials(
         warnings.push(`材料「${material.source}」未定位到字段窗口，已跳过`);
         continue;
       }
+      if (!checkSource(material)) continue;
       const contextText = `【材料：${material.source}】\n${materialPlan.text}`;
       let extraction: CaseProfileExtraction;
       try {
@@ -690,7 +724,6 @@ export async function extractCaseProfileFromMaterials(
           continue;
         }
         const field = rejectedQuote.field;
-        unverifiedFields.add(field);
         const scalarValue = SCALAR_FIELD_SET.has(field)
           ? cleanText((extraction as Record<string, unknown>)[field], 240)
           : cleanParties((extraction as Record<string, unknown>)[field]).map((party) => party.name).join('、');
@@ -704,11 +737,21 @@ export async function extractCaseProfileFromMaterials(
       extractionContexts.push({ material, extraction, windows: materialPlan.windows, verified, rejectedQuotes: verification.rejected });
     }
 
-    const businessCategory = row.profile.businessCategory || '';
+    // 所有异步分类结束后重新读取，后续分组、直写和入库之间不再等待模型。
+    const latest = getCaseRow(caseId);
+    if (!latest || latest.rootPath !== row.rootPath) throw new Error('案件目录已变化，请重新打开案件后提取');
+    const currentMaterials = materials.filter(checkSource);
+    const positionChanged = latest.profile.ourPosition !== row.profile.ourPosition;
+    if (positionChanged) warnings.push('我方诉讼地位已变更，已跳过受影响的当事人分组，请重新提取');
+    const businessCategory = latest.profile.businessCategory || '';
     const blockCaseNumber = BUSINESS_CATEGORY_CASE_NUMBER_BLOCK.has(businessCategory);
-    const position = validOurPosition(row.profile.ourPosition);
+    const position = validOurPosition(latest.profile.ourPosition);
 
     for (const { material, extraction, windows, verified, rejectedQuotes } of extractionContexts) {
+      if (invalidSources.has(material.source)) continue;
+      for (const quote of rejectedQuotes) {
+        if (isProfileExtractionField(quote.field)) unverifiedFields.add(quote.field);
+      }
       const values: ExtractedValue[] = [];
       for (const field of ['caseNumber', 'court', 'causeOfAction'] as const) {
         if (field === 'caseNumber' && blockCaseNumber) continue;
@@ -784,6 +827,7 @@ export async function extractCaseProfileFromMaterials(
         pushPartySeed(mapped, name, arrayField);
       }
       for (const candidate of values) {
+        if (partyGrouping(candidate.field, row.profile.ourPosition) !== partyGrouping(candidate.field, latest.profile.ourPosition)) continue;
         const support = valueSupport(candidate, values, windows, verified, rejectedQuotes);
         seeds.push({
           tempId: nextTempId(),
@@ -800,7 +844,7 @@ export async function extractCaseProfileFromMaterials(
     }
 
     // 第六段：案号聚类（全部已读取材料，引用区不投票，一材料一票）。
-    const clusterMaterials: ClusterMaterial[] = materials.map((material) => ({
+    const clusterMaterials: ClusterMaterial[] = currentMaterials.map((material) => ({
       id: material.key,
       source: material.source,
       pages: material.pages,
@@ -823,7 +867,7 @@ export async function extractCaseProfileFromMaterials(
         existingCaseNumbers.add(normalized);
         const hit = cluster.hits.find((item) => !item.citation) || cluster.hits[0];
         if (!hit) continue;
-        const material = materials.find((item) => item.source === hit.source);
+        const material = currentMaterials.find((item) => item.source === hit.source);
         const materialPlan = planBySource.get(hit.source);
         let quote = '';
         let page = hit.pageNumber;
@@ -873,10 +917,10 @@ export async function extractCaseProfileFromMaterials(
       if (!list || !list.length) continue;
       const isManual = Boolean(manualEdits[field]);
       const scalarCurrent = SCALAR_FIELD_SET.has(field)
-        ? cleanText((row.profile as unknown as Record<string, unknown>)[field], 240)
+        ? cleanText((latest.profile as unknown as Record<string, unknown>)[field], 240)
         : '';
       const currentPartyNames = PARTY_FIELD_SET.has(field)
-        ? cleanParties((row.profile as unknown as Record<string, unknown>)[field]).map((party) => normalizeCandidateValue(party.name))
+        ? cleanParties((latest.profile as unknown as Record<string, unknown>)[field]).map((party) => normalizeCandidateValue(party.name))
         : [];
       const hasCurrent = SCALAR_FIELD_SET.has(field) ? Boolean(scalarCurrent) : currentPartyNames.length > 0;
       if (!isManual && !hasCurrent) continue;
@@ -905,7 +949,7 @@ export async function extractCaseProfileFromMaterials(
     const conflictFields = new Set(conflicts.map((conflict) => conflict.field));
 
     const topCourtSeed = pickBestSeed((grouped.get('court') ?? []).filter(seed => !seed.supportIssue));
-    const effectiveCourt = row.profile.court.trim() || topCourtSeed?.value || '';
+    const effectiveCourt = latest.profile.court.trim() || topCourtSeed?.value || '';
     const businessCategoryBlock = blockCaseNumber;
     const directFields = new Set<ProfileExtractionField>();
     const patch: Partial<CaseProfile> = {};
@@ -958,15 +1002,22 @@ export async function extractCaseProfileFromMaterials(
       }
     }
 
-    const updatedProfile = Object.keys(patch).length ? (updateCaseProfile(caseId, patch) || row.profile) : row.profile;
+    const updatedProfile = Object.keys(patch).length ? (updateCaseProfile(caseId, patch) || latest.profile) : latest.profile;
     const updatedFields = PROFILE_EXTRACTION_FIELDS.filter((field) => directFields.has(field));
     const deferredSeeds = remainingSeeds.filter((seed) => seed.supportIssue || !directFields.has(seed.field));
 
     let stored: StoredProfileCandidate[] = [];
     if (deferredSeeds.length) {
+      const bySource = new Map(currentMaterials.map(material => [material.source, material]));
+      const basisFor = (seed: CandidateSeed) => {
+        const material = bySource.get(seed.source)!;
+        const page = material.fromDisk ? undefined : material.pages.find(page => page.pageNumber === seed.page);
+        return candidateBasis(material.version!, page?.text, seed.field, latest.profile.ourPosition);
+      };
       stored = upsertProfileCandidates(
         caseId,
         deferredSeeds.map((seed) => ({
+          basis: basisFor(seed),
           field: seed.field,
           value: seed.value,
           docId: seed.docId,
@@ -1049,7 +1100,8 @@ export async function extractCaseProfileFromMaterials(
       sourceDocumentCount: modelMaterials.length,
       diskReadCount: modelMaterials.filter((material) => material.fromDisk).length,
       sources: supportingSources,
-      message,
+      message: [message, positionChanged && '我方诉讼地位已变更，请重新提取当事人',
+        invalidSources.size && '部分材料已变更或不可用，请核对登记后重新提取'].filter(Boolean).join('。'),
       conflicts: mappedConflicts,
       candidates: [...storedById.values()],
       rejected,

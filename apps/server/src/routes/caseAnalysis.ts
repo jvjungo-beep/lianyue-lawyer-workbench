@@ -104,7 +104,9 @@ export function registerCaseAnalysisRoutes(app: FastifyInstance): void {
 
   app.get<{ Params: { caseId: string }; Querystring: { status?: string } }>('/api/cases/:caseId/profile-candidates', async (req, reply) => {
     if (!getCaseRow(req.params.caseId)) return reply.code(404).send({ error: '案件不存在' });
-    const candidates = listProfileCandidates(req.params.caseId, req.query.status ?? null).map(toProfileCandidateView);
+    const sources = new Map();
+    const candidates = listProfileCandidates(req.params.caseId, req.query.status ?? null)
+      .map(candidate => toProfileCandidateView(candidate, sources));
     return { caseId: req.params.caseId, candidates };
   });
 
@@ -119,6 +121,9 @@ export function registerCaseAnalysisRoutes(app: FastifyInstance): void {
           decidedBy: typeof body.decidedBy === 'string' ? body.decidedBy : undefined
         });
         if (!result.ok) {
+          if (result.reason === 'source_changed') {
+            return reply.code(409).send({ code: 'PROFILE_CANDIDATE_SOURCE_CHANGED', error: result.message });
+          }
           if (result.reason === 'decision_conflict') {
             return reply.code(409).send({ code: 'PROFILE_CANDIDATE_DECIDED', error: result.message });
           }

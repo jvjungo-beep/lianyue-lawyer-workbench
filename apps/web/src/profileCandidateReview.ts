@@ -254,7 +254,8 @@ type CandidateActionFailure = { outcome: 'failed'; message: string; candidates?:
 
 async function failedCandidateAction(deps: CandidateReviewDeps, caseId: string, error: unknown): Promise<CandidateActionFailure> {
   const failure: CandidateActionFailure = { outcome: 'failed', message: candidateErrorMessage(error) };
-  if ((error as ErrorLike | null)?.status === 409 && (error as ErrorLike).code === 'PROFILE_CANDIDATE_DECIDED') {
+  const { status, code } = (error as ErrorLike | null) ?? {};
+  if (status === 409 && (code === 'PROFILE_CANDIDATE_DECIDED' || code === 'PROFILE_CANDIDATE_SOURCE_CHANGED')) {
     try {
       failure.candidates = await deps.listPending(caseId);
     } catch (refreshError) {

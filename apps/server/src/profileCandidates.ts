@@ -9,7 +9,9 @@ import {
   type ProfileCandidateStatus,
   type ProfileExtractionField
 } from '@litigation/shared';
-import { getCaseRow, getDb, withDocumentTransaction } from './db.js';
+import { getCaseRow, getDb, getDocument, withDocumentTransaction } from './db.js';
+import { normalizeQuoteText } from './extraction/quoteVerify.js';
+import { candidateBasis, profileSourceVersion, type CandidateBasis, type ProfileSourceVersion } from './modules/caseAnalysis/profileSource.js';
 import { updateCaseProfile } from './caseManager.js';
 import { sourceLabel } from './modules/caseAnalysis/sourceLabel.js';
 import {
@@ -27,6 +29,7 @@ export { readProfileFieldManualEdits, recordManualProfileEditsIfChanged, writePr
 export type StoredCandidateStatus = 'pending' | 'accepted' | 'rejected';
 
 export interface ProfileCandidateInput {
+  basis?: CandidateBasis;
   field: ProfileExtractionField | string;
   value: string;
   docId?: string;
@@ -43,6 +46,7 @@ export interface ProfileCandidateInput {
 }
 
 export interface StoredProfileCandidate {
+  basis?: CandidateBasis;
   id: string;
   caseId: string;
   field: ProfileExtractionField;
@@ -86,7 +90,7 @@ export type AcceptProfileCandidateResult =
     }
   | {
       ok: false;
-      reason: 'not_found' | 'manual_conflict' | 'decision_conflict';
+      reason: 'not_found' | 'manual_conflict' | 'decision_conflict' | 'source_changed';
       message: string;
       field?: ProfileExtractionField;
       candidate?: StoredProfileCandidate;
@@ -170,18 +174,22 @@ interface CandidateRow {
   source: string;
 }
 
-// 既有表没有行号列。只在范围已知时给定位类型附上可逆的行段，读出时恢复标准类型。
+// 沿用既有可逆定位格式。抽取依据摘要只用于回查，既不进入去重键，也不改变对外定位类型。
 function storedLocator(input: ProfileCandidateInput): string {
   const type = cleanText(input.locatorType, 40) || 'physical_page';
   const { startLine, endLine } = input;
-  return type === 'line_range' && startLine && endLine && Number.isSafeInteger(startLine) &&
+  const locator = type === 'line_range' && startLine && endLine && Number.isSafeInteger(startLine) &&
     Number.isSafeInteger(endLine) && startLine > 0 && endLine >= startLine
     ? `line_range:${startLine}-${endLine}` : type;
+  const basis = input.basis;
+  return basis ? `${locator}|basis:${basis.sha}:${basis.stamp}:${basis.context}` : locator;
 }
 
 function mapCandidateRow(row: CandidateRow): StoredProfileCandidate {
   const status: StoredCandidateStatus = row.status === 'accepted' || row.status === 'rejected' ? row.status : 'pending';
-  const range = /^line_range:(\d+)-(\d+)$/.exec(row.locator_type);
+  const bound = /^(.*)\|basis:([a-f0-9]{64}):([a-f0-9]{64}):([a-f0-9]{64})$/.exec(row.locator_type);
+  const locator = bound?.[1] ?? row.locator_type;
+  const range = /^line_range:(\d+)-(\d+)$/.exec(locator);
   const candidate: StoredProfileCandidate = {
     id: String(row.id),
     caseId: String(row.case_id),
@@ -189,7 +197,8 @@ function mapCandidateRow(row: CandidateRow): StoredProfileCandidate {
     value: String(row.value ?? ''),
     docId: String(row.doc_id ?? ''),
     pageNumber: Number(row.page_number) || 0,
-    locatorType: range ? 'line_range' : String(row.locator_type ?? ''),
+    locatorType: range ? 'line_range' : String(locator ?? ''),
+    ...(bound && { basis: { sha: bound[2], stamp: bound[3], context: bound[4] } }),
     ...(range && { startLine: Number(range[1]), endLine: Number(range[2]) }),
     quote: String(row.quote ?? ''),
     sourceKind: String(row.source_kind ?? ''),
@@ -329,14 +338,47 @@ export function getProfileCandidate(caseId: string, candidateIdValue: string): S
   return row ? mapCandidateRow(row) : null;
 }
 
-export function toProfileCandidateView(candidate: StoredProfileCandidate): StoredProfileCandidateView {
+type SourceCache = Map<string, ProfileSourceVersion | undefined>;
+
+function candidateSourceIssue(candidate: StoredProfileCandidate, cache?: SourceCache): string | undefined {
+  if (candidate.status !== 'pending') return;
+  const { caseId, docId, pageNumber, source, basis, field, quote } = candidate;
+  const doc = docId ? getDocument(docId) : undefined;
+  // 旧手工候选和未登记的磁盘补读没有可据以回查的版本，明确来自登记页的则须有现件。
+  if (!basis && !doc && !candidate.sourceKind) return;
+  if (!basis && !docId && candidate.sourceKind !== 'document_text') return;
+  const changed = '候选依据已变更或不可用，请核对材料和登记页后重新提取';
+  const row = getCaseRow(caseId);
+  if (!row || (docId && doc?.caseId !== caseId)) return changed;
+  if (candidate.sourceKind === 'document_text' && doc?.parseStatus !== 'ready') return changed;
+  const relPath = source || doc?.relPath || '';
+  const key = JSON.stringify([caseId, docId, relPath.normalize('NFC')]);
+  // 列表内按来源复用，实际采纳不传缓存，重新核对这一份原件。
+  const version = cache?.has(key) ? cache.get(key)
+    : profileSourceVersion(row.rootPath, relPath, doc ?? undefined, cache ? basis : undefined);
+  cache?.set(key, version);
+  if (!version) return changed;
+  const registeredPage = doc && pageNumber > 0 && candidate.sourceKind !== 'disk_preview'
+    ? getDb().prepare('SELECT text FROM document_pages WHERE case_id = ? AND doc_id = ? AND page_number = ?')
+      .get(caseId, docId, pageNumber)?.text : undefined;
+  const text = typeof registeredPage === 'string' ? registeredPage : undefined;
+  if (basis && (version.sha !== basis.sha || candidateBasis(version, text, field, row.profile.ourPosition).context !== basis.context)) {
+    return PARTY_FIELDS.has(field) ? '材料或我方诉讼地位已变更，请核对后重新提取当事人' : changed;
+  }
+  if (doc && candidate.sourceKind !== 'disk_preview' && pageNumber > 0) {
+    if (!text && (!basis || candidate.sourceKind === 'document_text')) return changed;
+    if (text && quote && !normalizeQuoteText(text).includes(normalizeQuoteText(quote))) return changed;
+  }
+}
+
+export function toProfileCandidateView(candidate: StoredProfileCandidate, cache: SourceCache = new Map()): StoredProfileCandidateView {
   const status: ProfileCandidateStatus = candidate.status === 'accepted'
     ? 'confirmed'
     : candidate.status === 'rejected'
       ? 'rejected'
       : 'pending';
-  // 视图由不变量回推：表不存 quoteVerified，confidence>0 且 quote 非空才视为已核验引文。
-  const quoteVerified = candidate.confidence > 0 && candidate.quote.trim() !== '';
+  const issue = candidateSourceIssue(candidate, cache);
+  const quoteVerified = !issue && candidate.confidence > 0 && candidate.quote.trim() !== '';
   // 历史抽取曾给纯文本分段统一标 physical_page，无法推回起止行。
   const locatorType = candidate.locatorType === 'physical_page' && /\.(txt|md|csv|json)$/i.test(candidate.source)
     ? 'line_range' : candidate.locatorType;
@@ -353,7 +395,7 @@ export function toProfileCandidateView(candidate: StoredProfileCandidate): Store
     quoteVerified,
     page: candidate.pageNumber,
     source: candidate.source,
-    reason: candidate.note,
+    reason: issue ? [issue, candidate.note].filter(Boolean).join('；') : candidate.note,
     updatedAt: candidate.decidedAt || candidate.createdAt,
     docId: candidate.docId,
     dedupeKey: candidate.dedupeKey,
@@ -430,6 +472,8 @@ export function acceptProfileCandidate(
   if (candidate.status === 'rejected') {
     return { ok: false, reason: 'decision_conflict', message: '候选已被忽略，请先恢复再采纳', candidate };
   }
+  const issue = candidateSourceIssue(candidate);
+  if (issue) return { ok: false, reason: 'source_changed', message: issue, candidate };
   const manualEdits = readProfileFieldManualEdits(caseId);
   const hasManualEdit = Boolean(manualEdits[candidate.field]);
   if (hasManualEdit && options?.overwriteManual !== true) {

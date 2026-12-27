@@ -10,7 +10,9 @@ process.env.CASE_STORAGE_ROOT = root;
 
 const { createApp } = await import('../index.js');
 const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
-const { closeDb } = await import('../db.js');
+const { closeDb, getCaseRow, updateSinglePageText } = await import('../db.js');
+const { registerCaseFile } = await import('../wordEditor.js');
+const { extractCaseProfileFromMaterials } = await import('../caseProfileExtractor.js');
 const { upsertProfileCandidates, readProfileFieldManualEdits } = await import('../profileCandidates.js');
 const app = await createApp();
 const UI_HEADERS = {
@@ -149,6 +151,79 @@ test('采纳路由：手填冲突 409 零写入，显式 overwriteManual 才覆�
     payload: {}
   });
   assert.equal(missing.statusCode, 404);
+});
+
+test('待选依据随换件失效，重提更新同一候选，文件只改时间不拦截采纳', async () => {
+  const { rootPath, profile: { caseId } } = createCase('合成登记候选');
+  const source = '受理通知书.txt';
+  const file = path.join(rootPath, source);
+  const court = '甲区人民法院';
+  fs.writeFileSync(file, court + '受理通知书。');
+  const register = async () => (await registerCaseFile(caseId, source, { previewOnly: true })).document;
+  const doc = await register();
+  const extract = () => extractCaseProfileFromMaterials(caseId, async () => ({
+    court, confidence: 0.3, evidence: [{ field: 'court', quote: court }]
+  }));
+  const [first] = (await extract()).candidates;
+  const base = `/api/cases/${caseId}/profile-candidates`;
+  const pending = async () => (await app.inject({
+    method: 'GET', url: base + '?status=pending', headers: UI_HEADERS
+  })).json().candidates;
+  const accept = () => app.inject({ method: 'POST', url: `${base}/${first.id}/accept`, headers: UI_HEADERS, payload: { overwriteManual: true } });
+  const checkStale = async () => {
+    const [entry] = await pending();
+    assert.equal(entry.quoteVerified, false);
+    assert.match(entry.reason, /重新提取/);
+    const response = await accept();
+    assert.equal(response.statusCode, 409);
+    assert.equal(response.json().code, 'PROFILE_CANDIDATE_SOURCE_CHANGED');
+    assert.equal(getCaseRow(caseId)?.profile.court, '');
+    assert.equal(readProfileFieldManualEdits(caseId).court, undefined);
+  };
+  fs.renameSync(file, file + '.bak');
+  await checkStale();
+  fs.renameSync(file + '.bak', file);
+  updateSinglePageText(doc.id, 1, court + '受理通知书（已校正）。');
+  await checkStale();
+  fs.writeFileSync(file, court + '另一份受理通知书。');
+  assert.equal((await register()).id, doc.id);
+  await checkStale();
+  assert.equal((await extract()).candidates[0].id, first.id);
+  fs.utimesSync(file, 1234567890, 1234567890);
+  const entries = await pending();
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].quoteVerified, true);
+  assert.equal(entries[0].locatorType, 'line_range');
+  assert.equal(entries[0].locatorLabel, '第1至1行');
+  assert.equal('basis' in entries[0], false);
+  assert.equal((await accept()).statusCode, 200);
+  assert.equal(getCaseRow(caseId)?.profile.court, court);
+  fs.renameSync(file, file + '.bak');
+  assert.equal((await accept()).statusCode, 200);
+});
+
+test('无登记候选按分组和原件复核，手工采纳无引文候选仍可用', async () => {
+  const { rootPath, profile: { caseId } } = createNewCase({ caseName: '合成磁盘候选', ourPosition: 'plaintiff' });
+  fs.writeFileSync(path.join(rootPath, '起诉状.txt'), '原告：甲公司。此致合成法院。');
+  const { candidates } = await extractCaseProfileFromMaterials(caseId, async () => ({
+    ourParties: ['甲公司'], court: '合成法院', confidence: 0.3, evidence: [{ field: 'ourParties', quote: '原告：甲公司' }]
+  }));
+  const base = `/api/cases/${caseId}`;
+  const patch = await app.inject({ method: 'PATCH', url: base + '/profile', headers: UI_HEADERS, payload: { ourPosition: 'defendant' } });
+  assert.equal(patch.statusCode, 200);
+  const accept = (field: string) => app.inject({
+    method: 'POST', url: `${base}/profile-candidates/${candidates.find(c => c.field === field)!.id}/accept`,
+    headers: UI_HEADERS, payload: {}
+  });
+  const stale = await accept('ourParties');
+  assert.equal(stale.statusCode, 409);
+  assert.match(stale.json().error, /诉讼地位/);
+  assert.deepEqual(getCaseRow(caseId)?.profile.ourParties, []);
+  const accepted = await accept('court');
+  assert.equal(accepted.statusCode, 200);
+  assert.equal(accepted.json().candidate.docId, '');
+  assert.equal(accepted.json().candidate.quote, '');
+  assert.equal(accepted.json().profile.court, '合成法院');
 });
 
 test('候选回读区分已知行段、无范围旧行段和文档结构，不把段序作为页码', async () => {
