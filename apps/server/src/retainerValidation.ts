@@ -309,16 +309,26 @@ function writtenRiskPercent(percent: number): string {
   return whole + (fraction ? '点' + [...fraction].map((d) => digits[Number(d)]).join('') : '');
 }
 
+const riskNumerals: Record<string, string> = {
+  〇: '零', 两: '二', 兩: '二', 壹: '一', 贰: '二', 貳: '二', 叁: '三', 參: '三',
+  肆: '四', 伍: '五', 陆: '六', 陸: '六', 柒: '七', 捌: '八', 玖: '九', 拾: '十', 佰: '百', 點: '点'
+};
+// “百分之…”和“…%”共用数字边界。句末的点不属于小数，数字间的逗号则不能截断后只比对一段。
+const riskNumber = /[+-]?(?:\d+(?:[.,]\d+)+|\.\d+|[\d零一二三四五六七八九十百点]+)/;
+const riskPercentPattern = new RegExp(`百分之(${riskNumber.source})%?|(${riskNumber.source})%`, 'g');
+
 /** 只比对描述中明确写出的比例，不要求回款措辞相同，也不从描述反推结构化输入。 */
 function pureRiskDescriptionMatches(description: string, percent: number): boolean {
-  const rates = description.normalize('NFKC').matchAll(/([+-]?(?:\d+(?:[.,]\d+)?|\.\d+))\s*%|百分之\s*([零〇一二两三四五六七八九十百点\d.]+)/g);
-  for (const [, numeric, written] of rates) {
-    if (numeric || /^\d/.test(written)) {
-      if (Number(numeric || written) !== percent) return false;
+  const compact = description.normalize('NFKC').replace(/\s+/g, '');
+  const normalized = Array.from(compact, (c) => riskNumerals[c] ?? c).join('');
+  for (const [, after, before] of normalized.matchAll(riskPercentPattern)) {
+    const value = after || before;
+    if (/^[+\-.\d]/.test(value)) {
+      if (Number(value) !== percent) return false;
     } else {
-      let normalized = written.replaceAll('两', '二').replaceAll('〇', '零');
-      if (normalized.includes('点')) normalized = normalized.replace(/零+$/, '').replace(/点$/, '');
-      if (normalized !== writtenRiskPercent(percent)) return false;
+      let written = value.replace(/^一十/, '十');
+      if (written.includes('点')) written = written.replace(/零+$/, '').replace(/点$/, '');
+      if ((written === '百' ? '一百' : written) !== writtenRiskPercent(percent)) return false;
     }
   }
   return true;
