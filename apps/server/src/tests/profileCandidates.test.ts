@@ -195,6 +195,22 @@ test('手填保护：409 前零写入，显式 overwriteManual 才覆盖', () =>
   assert.equal(readProfileFieldManualEdits(caseId).court?.source, 'candidate_accept');
 });
 
+test('单个候选名称中的标点原样保留，已有多名当事人及别名保持独立', () => {
+  for (const field of ['ourParties', 'opponentParties', 'thirdParties'] as const) {
+    const names = ['Sample Harbor Co., Ltd.', '甲、乙联合机构（合成，测试）', '某单位；部门'];
+    const original = [{ name: '合成甲', aliases: ['甲别名'] }, { name: '合成乙', aliases: [] }];
+    const { profile: { caseId } } = createNewCase({ caseName: '逐人候选' + field, [field]: original });
+    const items = upsertProfileCandidates(caseId, [...names, names[0].toUpperCase()].map((value, index) => ({
+      field, value, source: `卷/${index}.txt`, confidence: 0.9
+    })));
+    for (const item of items) assert.equal(acceptProfileCandidate(caseId, item.id, { overwriteManual: true }).ok, true);
+    const actual = getCaseRow(caseId)!.profile[field];
+    assert.deepEqual(actual.map(party => party.name), [...original.map(party => party.name), ...names]);
+    assert.deepEqual(actual[0].aliases, original[0].aliases);
+    assert.deepEqual(readProfileFieldManualEdits(caseId)[field]?.values, actual.map(party => party.name));
+  }
+});
+
 test('当事人候选追加去重，账本同步保存 values 数组', () => {
   const created = createNewCase({
     caseName: '当事人候选测试案',

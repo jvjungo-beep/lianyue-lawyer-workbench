@@ -459,20 +459,6 @@ export function recordManualProfileEdits(
   return readProfileFieldManualEdits(caseId);
 }
 
-function splitPartyNames(value: string): string[] {
-  const names: string[] = [];
-  const seen = new Set<string>();
-  for (const part of value.split(/[、,，]/)) {
-    const name = cleanText(part, MAX_PARTY_VALUE_CHARS);
-    if (!name) continue;
-    const key = normalizeCandidateValue(name);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    names.push(name);
-  }
-  return names;
-}
-
 function buildAcceptProfilePatch(
   profile: CaseProfile,
   candidate: StoredProfileCandidate
@@ -480,14 +466,11 @@ function buildAcceptProfilePatch(
   if (PARTY_FIELDS.has(candidate.field)) {
     const field = candidate.field as 'ourParties' | 'opponentParties' | 'thirdParties';
     const existing: PartyInfo[] = Array.isArray(profile[field]) ? profile[field] : [];
-    const seen = new Set(existing.map((party) => normalizeCandidateValue(party?.name)));
-    const next = [...existing];
-    for (const name of splitPartyNames(candidate.value)) {
-      const key = normalizeCandidateValue(name);
-      if (!key || seen.has(key)) continue;
-      seen.add(key);
-      next.push({ name, aliases: [] });
-    }
+    // 候选一人一条。已有名单和手填账本的 values 才是多值，不能从姓名中的标点推断人数。
+    const name = cleanText(candidate.value, MAX_PARTY_VALUE_CHARS);
+    const key = normalizeCandidateValue(name);
+    const next = !key || existing.some(party => normalizeCandidateValue(party?.name) === key)
+      ? existing : [...existing, { name, aliases: [] }];
     return { [field]: next } as Partial<CaseProfile>;
   }
   return { [candidate.field]: candidate.value } as Partial<CaseProfile>;
