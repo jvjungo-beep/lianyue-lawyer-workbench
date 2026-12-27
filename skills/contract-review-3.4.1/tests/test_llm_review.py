@@ -15,6 +15,7 @@ from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from docx import Document
+from docx.enum.style import WD_STYLE_TYPE
 from docx.oxml import OxmlElement
 import llm_review as lr
 import report_writer as rw
@@ -293,6 +294,34 @@ class LlmReviewTests(unittest.TestCase):
                 evidence = self.compile_ok(draft)['findings'][0]['evidence'][-1]
                 self.assertEqual(quote[evidence['start']:evidence['end']], quote)
                 ref['quote'] = '交货期为35日。'
+                self.assert_invalid(draft, '逐字原文')
+
+    def test_style_visibility_inherits_and_direct_formatting_overrides(self):
+        doc = Document(self.source)
+        base = doc.styles.add_style('HiddenCode', WD_STYLE_TYPE.CHARACTER)
+        base.font.hidden = True
+        child = doc.styles.add_style('ChildCode', WD_STYLE_TYPE.CHARACTER)
+        child.base_style = base
+        para = doc.paragraphs[3].clear()
+        para.add_run('交货期为3')._r.append(OxmlElement('w:ptab'))
+        digit = para.add_run('4', child)
+        hidden = para.add_run('不可见', base)
+        for tag in ('ptab', 'tab', 'br', 'cr', 'noBreakHyphen'):
+            hidden._r.append(OxmlElement('w:' + tag))
+        para.add_run('5日。')
+        for override, expected, wrong in [(None, '5', '45'), (False, '45', '5'), (True, '5', '45')]:
+            with self.subTest(override=override):
+                digit.font.hidden = override
+                doc.save(self.source)
+                quote = '交货期为3\t' + expected + '日。'
+                for view in ('final', 'original'):
+                    self.assertEqual(lr.load_docx(self.source, view)[1][3]['text'], quote)
+                self.assertIn(json.dumps(quote, ensure_ascii=False), lr.build_prompt(self.source, '乙方')['messages'][1]['content'])
+                draft = self.base_draft()
+                ref = {'block_id': self.bid[PARAS[3]], 'quote': quote}
+                draft['findings'][0]['related_quotes'] = [ref]
+                self.assertEqual(self.compile_ok(draft)['findings'][0]['evidence'][-1]['quote'], quote)
+                ref['quote'] = '交货期为3\t' + wrong + '日。'
                 self.assert_invalid(draft, '逐字原文')
 
     def test_published_ids_and_references_must_survive_masking(self):

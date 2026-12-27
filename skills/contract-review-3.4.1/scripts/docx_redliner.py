@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 
 from docx import Document
 from docx.oxml.ns import qn
-from document_model import check_paragraph_break, deleted_table_item, run_hidden, text_hash, word_local as _w_local
+from document_model import RunVisibility, check_paragraph_break, deleted_table_item, run_hidden, text_hash, word_local as _w_local
 
 _AUTHOR = "合同审查AI"
 _RT_COMMENTS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments"
@@ -391,7 +391,7 @@ def _plain_text_run(run):
 
 def _editable(block):
     """Only direct, plain text runs. Complex content is never split or duplicated."""
-    return not block['in_table'] and all(
+    return not block['in_table'] and not block.get('has_hidden_runs') and all(
         child.tag == qn('w:pPr') or _plain_text_run(child) for child in block['element'])
 
 
@@ -407,7 +407,7 @@ def _split_paragraph_at(paragraph, offset):
     if isinstance(offset, int) and offset == 0:
         return p  # The validated anchor is before the entire paragraph. No split is needed.
     children = [c for c in p if c.tag != qn('w:pPr')]
-    if not all(_plain_text_run(c) for c in children):
+    if RunVisibility(paragraph.part.document).hidden_runs(p) or not all(_plain_text_run(c) for c in children):
         raise ValueError('追加锚点所在的签名段落含复杂格式，不能安全拆分，未发布文件')
     full = ''.join(_run_text(c) for c in children)
     if not isinstance(offset, int) or not 0 <= offset <= len(full):
@@ -576,12 +576,15 @@ def redline(source_docx, result, out_path, with_comments=True, plan=None):
                 _mark_comment(inserted,cid)
                 comments.append((cid,_comment_body(risks[entry['risk_id']],'已按完整句段修改')))
                 cid+=1
+    visibility = RunVisibility(doc) if groups else None
     for key,indices in groups.items():
         anchor=append_records[indices[0]]['anchor']
         successor=successors.get(key)
         for index in indices:
             entry=append_records[index]['entry']
             p=doc.add_paragraph(); run=p.add_run(entry['revised'])
+            if visibility.hidden_runs(p._p):
+                run.font.hidden = False  # A hidden default must not conceal a new clause.
             ins=p._p.makeelement(qn('w:ins'),{})
             for name,val in [('id',_next_id()),('author',_AUTHOR),('date',_iso_now())]:
                 ins.set(qn('w:'+name),val)

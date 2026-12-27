@@ -11,6 +11,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 from docx import Document
+from docx.enum.style import WD_STYLE_TYPE
 from docx.oxml.ns import qn
 from docx.oxml import OxmlElement
 from docx.shared import Cm
@@ -133,6 +134,44 @@ class Redline(unittest.TestCase):
             for insertion in xml.iter(qn('w:ins')):
                 self.assertFalse(list(insertion.iter(qn('w:rPrChange'))))
                 self.assertTrue(list(insertion.iter(qn('w:b'))))
+
+    def test_style_hidden_runs_do_not_shift_edit_or_signature_offsets(self):
+        doc = Document()
+        base = doc.styles.add_style('HiddenBase', WD_STYLE_TYPE.PARAGRAPH)
+        base.font.hidden = True
+        child = doc.styles.add_style('ChildBody', WD_STYLE_TYPE.PARAGRAPH)
+        child.base_style = base
+        p = doc.add_paragraph(style=child)
+        p.add_run('本合同为服务合同。').font.hidden = False
+        middle = p.add_run('不显示')
+        p.add_run('甲方（盖章）').font.hidden = False
+        block = docx_blocks(doc)[0]
+        self.assertEqual(block['text'], '本合同为服务合同。甲方（盖章）')
+        self.assertFalse(dr._editable(block))
+        with self.assertRaisesRegex(ValueError, '不能安全拆分'):
+            dr._split_paragraph_at(p, len('本合同为服务合同。'))
+        middle.font.hidden = False
+        self.assertTrue(dr._editable(docx_blocks(doc)[0]))
+
+    def test_hidden_default_does_not_conceal_the_new_clause(self):
+        doc = Document()
+        props = doc.styles.element.find(qn('w:docDefaults') + '/' + qn('w:rPrDefault') + '/' + qn('w:rPr'))
+        props.append(OxmlElement('w:vanish'))
+        body = '本合同为服务合同。双方应按期履行。'
+        doc.add_paragraph(body).runs[0].font.hidden = False
+        doc.add_paragraph('隐藏的编号')
+        doc.add_paragraph('甲方（签字）').runs[0].font.hidden = False
+        src = self.root / 'default-hidden.docx'
+        doc.save(src)
+        self.assertEqual(parse_any_file(str(src)), body + '\n甲方（签字）')
+        result = self.result(src, 'notice_delivery')
+        notice = next(r['revised'] for r in result['risks'] if r['id'] == 'notice_delivery')
+        for info in dr.emit_versions(src, result, self.root).values():
+            self.assertEqual(parse_any_file(info['path']), body + '\n' + notice + '\n甲方（签字）')
+            with zipfile.ZipFile(info['path']) as archive:
+                xml = ElementTree.fromstring(archive.read('word/document.xml'))
+            new = next(r for r in xml.iter(qn('w:r')) if any(t.text == notice for t in r.iter(qn('w:t'))))
+            self.assertEqual(new.find(qn('w:rPr') + '/' + qn('w:vanish')).get(qn('w:val')), '0')
 
     def test_original_paragraph_mark_history_stays_only_with_signature(self):
         for split in (False, True):

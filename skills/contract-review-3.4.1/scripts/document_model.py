@@ -68,14 +68,69 @@ def check_paragraph_break(paragraph):
         raise ValueError('原件含已删除的段落标记，无法安全合并相邻段落。请先处理该修订或仅提供意见，不写回 Word')
 
 
-def run_hidden(run):
-    """Only direct run properties count here, not old values inside rPrChange."""
+def _on(prop):
     from docx.oxml.ns import qn
-    return any(prop.get(qn('w:val'), '1').lower() not in ('0', 'false', 'off')
-               for prop in run.findall(qn('w:rPr') + '/' + qn('w:vanish')))
+    return prop is not None and prop.get(qn('w:val'), '1').lower() not in ('0', 'false', 'off')
 
 
-def visible_text(element, view='final'):
+def run_hidden(run, inherited=False):
+    """A direct on/off setting is absolute. Ignore previous values in rPrChange."""
+    from docx.oxml.ns import qn
+    prop = run.find(qn('w:rPr') + '/' + qn('w:vanish'))
+    return inherited if prop is None else _on(prop)
+
+
+class RunVisibility:
+    """Resolve w:vanish once per style in this document, including basedOn chains."""
+    def __init__(self, doc):
+        from docx.oxml.ns import qn
+        root = doc.styles.element
+        self.default = _on(root.find('/'.join(qn('w:' + name) for name in
+                                               ('docDefaults', 'rPrDefault', 'rPr', 'vanish'))))
+        self.styles = {}
+        self.defaults = {}
+        self.cache = {}
+        for el in root.findall(qn('w:style')):
+            kind, key = el.get(qn('w:type')), el.get(qn('w:styleId'))
+            if kind not in ('character', 'paragraph') or not key:
+                continue
+            self.styles[kind, key] = el
+            if el.get(qn('w:default'), '').lower() in ('true', 'on', '1'):
+                self.defaults[kind] = key
+
+    def _toggle(self, kind, key):
+        from docx.oxml.ns import qn
+        if (kind, key) not in self.styles:
+            key = self.defaults.get(kind)
+        cache_key = (kind, key)
+        if cache_key not in self.cache:
+            seen = set()
+            hidden = False
+            # In a style w:vanish is a toggle. A repeated on reverses the
+            # inherited state; off leaves it alone. Never follow a style cycle.
+            while key not in seen and (kind, key) in self.styles:
+                seen.add(key)
+                style = self.styles[kind, key]
+                hidden ^= run_hidden(style)
+                base = style.find(qn('w:basedOn'))
+                key = base.get(qn('w:val')) if base is not None else None
+            self.cache[cache_key] = hidden
+        return self.cache[cache_key]
+
+    def hidden_runs(self, paragraph):
+        from docx.oxml.ns import qn
+        pstyle = paragraph.find(qn('w:pPr') + '/' + qn('w:pStyle'))
+        inherited = self.default ^ self._toggle('paragraph', pstyle.get(qn('w:val')) if pstyle is not None else None)
+        hidden = set()
+        for run in paragraph.iter(qn('w:r')):
+            style = run.find(qn('w:rPr') + '/' + qn('w:rStyle'))
+            char = self._toggle('character', style.get(qn('w:val')) if style is not None else None)
+            if run_hidden(run, inherited ^ char):
+                hidden.add(run)
+        return hidden
+
+
+def visible_text(element, view='final', *, hidden_runs=None):
     if view not in ('final', 'original'):
         raise ValueError('view 必须为 final 或 original')
     excluded = {'del', 'moveFrom'} if view == 'final' else {'ins', 'moveTo'}
@@ -84,7 +139,7 @@ def visible_text(element, view='final'):
         # A paragraph tab stop (pPr/tabs/tab) is not a body tab (r/tab).
         if local in excluded or local in {'pPr', 'rPr', 'txbxContent', 'instrText'}:
             return ''
-        if local == 'r' and run_hidden(node):
+        if local == 'r' and (node in hidden_runs if hidden_runs is not None else run_hidden(node)):
             return ''
         if view == 'final' and local in ('tr', 'tc') and deleted_table_item(node):
             return ''
@@ -105,6 +160,7 @@ def visible_text(element, view='final'):
 def docx_blocks(doc, view='final'):
     from docx.oxml.ns import qn
     blocks = []
+    visibility = RunVisibility(doc)
     def walk(node, path, in_table=False):
         local = node.tag.rsplit('}', 1)[-1]
         skip = {'del', 'moveFrom'} if view == 'final' else {'ins', 'moveTo'}
@@ -113,9 +169,10 @@ def docx_blocks(doc, view='final'):
         if view == 'final' and local in ('tr', 'tc') and deleted_table_item(node):
             return
         if node.tag == qn('w:p'):
-            text = visible_text(node, view)
+            hidden = visibility.hidden_runs(node)
+            text = visible_text(node, view, hidden_runs=hidden)
             blocks.append({'block_id': path, 'text': text, 'element': node,
-                           'in_table': in_table, 'text_hash': text_hash(text)})
+                           'in_table': in_table, 'has_hidden_runs': bool(hidden), 'text_hash': text_hash(text)})
             return
         for index, child in enumerate(node):
             walk(child, f'{path}/{index}', in_table or local == 'tbl')
