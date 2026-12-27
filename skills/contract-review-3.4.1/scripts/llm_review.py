@@ -1016,13 +1016,16 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
             errors.append(f"applicability.proposed_scale: 生效审查尺度已按请求/结构地板/产出特征自动升为 {effective_scale}（高于你的建议 {proposed_scale}）；模型不能降低系统尺度。请按 {effective_scale} 尺度补全方法论结构后重新输出完整 JSON。")
 
     if role == '通用':
-        stance_question = any('审查立场' in ((q.get('issue') or '') + ' ' + (q.get('ask') or '')) for q in questions)
+        stance_question = any('审查立场' in q['issue'] for q in questions)
         if not stance_question:
-            errors.append('role=通用：questions 必须包含一条「审查立场」确认问题（你代表甲方、乙方，还是只需中立双视角？）。')
+            errors.append('role=通用：questions 必须包含一条 issue 含「审查立场」的确认问题（你代表甲方、乙方，还是只需中立双视角？）。')
         directional = [f['id'] for f in findings if f['action'] in EDIT_ACTIONS]
         if directional:
             errors.append('role=通用：未确认当事人立场前不得给出 replace/append/delete 等有立场性修订（涉及：' + '、'.join(directional) + '）。请改为 advice_only/no_change、清空 edits，先问审查立场并给中立双视角发现；用户选定甲方/乙方后再重新提交。')
-        with_wo = [f['id'] for f in findings if any('我方' in str(f.get(k, '')) for k in ('analysis', 'agreed_consequence', 'statutory_analysis', 'recommendation'))]
+        # Only model-authored analysis and proposals, never verbatim contract evidence.
+        fields = ('title', 'analysis', 'agreed_consequence', 'statutory_analysis', 'recommendation')
+        with_wo = [f['id'] for f in findings if any('我方' in f[key] for key in fields)
+                   or any('我方' in option for option in f['options'].values())]
         if with_wo:
             errors.append('role=通用：立场未确认不得使用“我方”等站边表述（涉及：' + '、'.join(with_wo) + '）；请改成对甲方、对乙方的双视角影响。')
 

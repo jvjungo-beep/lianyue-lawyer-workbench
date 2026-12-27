@@ -529,6 +529,28 @@ class LlmReviewTests(unittest.TestCase):
         self.assertIsNotNone(result)
         self.assertEqual(result['outcome'], 'no_revisions')
 
+    def test_generic_stance_checks_issue_title_and_options_not_quotes(self):
+        doc = Document(self.source)
+        quote = '我方承诺按约定送达。'
+        doc.paragraphs[12].text = quote
+        doc.save(self.source)
+        d = self.base_draft()
+        d['contract_understanding']['our_role'] = '通用'
+        d['edits'] = []
+        d['findings'] = [dict(d['findings'][3], quote=quote, analysis='甲乙双方都需要明确送达安排。')]
+        d['questions'] = [dict(d['questions'][0], issue='审查立场确认', related_finding_ids=[],
+                               ask='你代表甲方、乙方，还是只需中立双视角？')]
+        self.assertEqual(self.compile_ok(d, role='通用')['findings'][0]['quote'], quote)
+        for field in ('title', 'primary', 'fallback', 'bottom_line'):
+            with self.subTest(field=field):
+                bad = copy.deepcopy(d)
+                finding = bad['findings'][0]
+                target = finding if field == 'title' else finding['options']
+                target[field] = '我方只代表甲方，应要求乙方先付款。'
+                self.assert_invalid(bad, '我方', role='通用')
+        d['questions'][0].update(issue='付款金额', ask='撇开审查立场，合计支付多少元？')
+        self.assert_invalid(d, 'issue 含「审查立场」', role='通用')
+
     def assert_invalid(self, draft, expected, role='乙方', mode='full-fix'):
         result, errors = lr.compile_draft(self.source, draft, role, mode, '测试模型桩')
         self.assertIsNone(result)
