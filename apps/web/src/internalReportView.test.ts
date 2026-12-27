@@ -5,6 +5,23 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { InternalReportView } from './components/InternalReportView';
 import { ContractReviewEdit } from './components/ContractReviewEdit';
 
+test('报告全文逐步标明履约出处，独立列示完整的脱敏尺度建议依据和合同特征', () => {
+  const review = { originalFileName: '合成合同.docx' } as import('@litigation/shared').ContractReviewRecord;
+  const basis = '履约安排。'.repeat(30) + '尾部条件仍需核对 100****0000。';
+  const data = {
+    applicability: { basis, characteristics: ['短周期', '交付分两批'] },
+    scale_triggers: [{ kind: 'model', scale: 'standard', reason: '简要触发说明' }],
+    contract_understanding: { performance_chain: [
+      { step: '交付', block_ids: ['body/3'] },
+      { step: '验收', block_ids: ['body/3', 'body/4'] },
+      { step: '对账', block_ids: [] }
+    ] }
+  };
+  const html = renderToStaticMarkup(React.createElement(InternalReportView, { review, data, onClose: () => {} }));
+  for (const text of ['交付</b>（body/3）', '验收</b>（body/3、body/4）', '对账</b>（无对应块）',
+    basis, '短周期', '交付分两批', '简要触发说明']) assert.ok(html.includes(text), text);
+});
+
 test('审查全文和补审共用编辑目标，保留替换前后及纯删除原句', () => {
   const review = { originalFileName: '合成合同.docx' } as import('@litigation/shared').ContractReviewRecord;
   const edits = [

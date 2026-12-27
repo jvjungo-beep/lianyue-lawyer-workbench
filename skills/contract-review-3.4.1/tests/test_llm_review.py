@@ -480,6 +480,28 @@ class LlmReviewTests(unittest.TestCase):
         self.assertIn('删除目标', rw.render_markdown(data))
         self.assertIn('替换/删除 2 处、新增 1 处', rw.render_markdown(data))
 
+    def test_markdown_exports_complete_masked_scale_basis_and_characteristics(self):
+        draft = self.base_draft()
+        basis = '履约安排。' * 30 + '尾部条件仍需核对10000000000。'
+        draft['applicability'].update(basis=basis, characteristics=['短周期', '交付分两批10000000000'])
+        out = self.root / 'export' / 'report.json'
+        summary = lr.review_contract(self.source, draft, '乙方', out_path=out, emit_docx=True)
+        self.assertTrue(summary['success'], summary)
+        markdown = out.with_name('审查底稿.md').read_text(encoding='utf8')
+        self.assertIn(basis.replace('10000000000', '100****0000'), markdown)
+        self.assertIn('短周期', markdown)
+        self.assertIn('交付分两批100****0000', markdown)
+        self.assertNotIn('10000000000', markdown)
+        self.assertIn('尺度依据（', markdown)
+        emitted = json.loads(out.read_text(encoding='utf8'))['data']['emitted']
+        for kind in ('redline', 'clean'):
+            with ZipFile(emitted[kind]['path']) as z:
+                for item in ('word/document.xml', 'word/comments.xml'):
+                    if item in z.namelist():
+                        xml = z.read(item).decode('utf-8')
+                        self.assertNotIn('尾部条件仍需核对', xml)
+                        self.assertNotIn('交付分两批', xml)
+
     def test_markdown_exports_complete_masked_evidence_and_targets(self):
         doc = Document(self.source)
         draft = self.base_draft()

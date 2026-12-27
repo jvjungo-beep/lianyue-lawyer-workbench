@@ -69,6 +69,8 @@ export const InternalReportView: React.FC<InternalReportViewProps> = ({ review, 
   const cu = rec(data.contract_understanding);
   const reviewer = rec(data.reviewer);
   const gateProfile = rec(data.gate_profile);
+  const applicability = rec(data.applicability);
+  const characteristics = txtList(applicability.characteristics);
   const classification = arr(cu.classification).map(rec);
   const fourFunctions = arr(cu.four_functions).map(rec);
   const chain = arr(cu.performance_chain).map(rec);
@@ -135,7 +137,7 @@ export const InternalReportView: React.FC<InternalReportViewProps> = ({ review, 
             <SubTitle>履约链</SubTitle>
             {chain.map((step, i) => (
               <div key={i} className="ml-1">
-                {i + 1}. <b>{txt(step.step)}</b>（{txt(step.actor)} · {txt(step.timing)}）：{txt(step.action)}；标准/交付：{txt(step.standard_or_deliverable)}；证据：{txt(step.evidence)}；失败处理：{txt(step.failure_handling)}
+                {i + 1}. <b>{txt(step.step)}</b>（{txtList(step.block_ids).join('、') || '无对应块'}） {txt(step.actor)} · {txt(step.timing)}：{txt(step.action)}；标准/交付：{txt(step.standard_or_deliverable)}；证据：{txt(step.evidence)}；失败处理：{txt(step.failure_handling)}
               </div>
             ))}
             {[
@@ -211,6 +213,15 @@ export const InternalReportView: React.FC<InternalReportViewProps> = ({ review, 
 
           <Section title="六、审查尺度与门禁画像（审计）">
             <div>生效尺度：{txt(data.effective_scale) || '—'}；请求：{txt(gateProfile.requested_scale) || '—'}；模型建议：{txt(gateProfile.proposed_scale) || '—'}</div>
+            {txt(applicability.basis) && <div className="whitespace-pre-wrap break-words"><b className="mr-2">模型建议依据</b>{txt(applicability.basis)}</div>}
+            {characteristics.length > 0 && (
+              <div>
+                <b>合同特征</b>
+                <ul className="ml-4 list-disc whitespace-pre-wrap break-words">
+                  {characteristics.map((item, i) => <li key={i}>{item}</li>)}
+                </ul>
+              </div>
+            )}
             {triggers.length > 0 && <div>触发依据：{triggers.map((t, i) => <span key={i}>{i > 0 ? '；' : ''}{txt(t.kind)}→{txt(t.scale)}：{txt(t.reason)}</span>)}</div>}
             <div>启用的门禁 {activeGates.length} 项；always 硬门禁 {arr(gateProfile.always_gate_ids).length} 项（任何尺度不可关闭）。</div>
             {activeGates.length > 0 && <div className="text-slate-500">{activeGates.map((g) => txt(g.id)).join('、')}</div>}

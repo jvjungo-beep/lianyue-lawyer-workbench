@@ -57,6 +57,11 @@ def report_lines(result):
               '- 模型自主完成的阶段：交易定位与合同地图（读懂交易） → 三比对、实质审查与场景推演 → 法律分析与风险分级 → 修订起草/A-B-C 方案或追问 → 三种换位自我复核与总体意见。']
     for trigger in r.get('scale_triggers') or []:
         lines.append(f"  - 尺度依据（{trigger.get('kind')} → {trigger.get('scale')}）：{trigger.get('reason')}")
+    applicability = r.get('applicability') or {}
+    if applicability.get('basis'):
+        lines.append('- **模型建议依据** ' + _one_line(applicability['basis']))
+    if applicability.get('characteristics'):
+        lines.append('- **合同特征** ' + '、'.join(_one_line(item) for item in applicability['characteristics']))
     gate_profile = r.get('gate_profile') or {}
     if gate_profile:
         active_ids = [g.get('id') for g in gate_profile.get('active_gates') or [] if g.get('id')]
