@@ -460,6 +460,59 @@ test('342 半风险合同旧描述不能截取金额片段，完整金额和中�
   }
 });
 
+test('342 全风险合同预检和出件核对完整比例、描述一致性，正文与留痕只有一个百分号', async () => {
+  const base = { ...letter, contentVersion: '342', feeType: 'pure-risk', feeDesc: '', riskRate: '5' };
+  for (const [partyType, kind] of [['individual', 'civil_contract'], ['organization', 'civil_contract_org']]) {
+    const ctx = fixture();
+    const contract = { ...base, partyType, documentKinds: [kind] };
+    for (const [patch, field] of [
+      ...['1,5', '0', '-5', '100.01', '1.001', '1e1', '5%%', '5%其他', 5].map((riskRate) => [{ riskRate }, 'riskRate'] as const),
+      ...['17%', '回款额的17%', '按执行回款17％', '回款额的百分之十七', '回款额的5%和17%'].map((feeDesc) => [{ feeDesc }, 'feeDesc'] as const),
+      [{ documentKinds: undefined, feeDesc: '回款额的17%' }, 'feeDesc'],
+      [{ upfrontFee: '2000' }, 'upfrontFee'], [{ feeAmount: '2000' }, 'feeAmount']
+    ] as const) {
+      const input = { ...contract, ...patch };
+      const preflight = await ctx.validate(input);
+      assert.equal(preflight.json().issues[0]?.field, field, preflight.body);
+      const result = await ctx.generate(input);
+      assert.equal(result.statusCode, 400, result.body);
+      assert.equal(result.json().fieldPaths[0]?.field, field);
+      assert.equal(result.json().message, preflight.json().issues[0].message);
+    }
+    ctx.untouched();
+    for (const [riskRate, feeDesc, expected] of [
+      ['5', '', '5%'], ['5%', '回款额的5%', '5%'], ['5％', '按执行回款5％', '5%'],
+      [' 5.00% ', '按实际回款总额的 5.00 %', '5%'], ['12.50％', '回款额的百分之十二点五', '12.5%'],
+      ['5%', '按回款5%（百分之五）', '5%'],
+      ['0.01', '回款0.01%', '0.01%'], ['100.00', '100%', '100%']
+    ]) {
+      const input = { ...contract, riskRate, feeDesc };
+      assert.equal((await ctx.validate(input)).json().ok, true);
+      const result = await ctx.generate(input);
+      assert.equal(result.statusCode, 200, result.body);
+      const { files, recordId } = result.json();
+      const doc = await mammoth.extractRawText({ path: path.join(ctx.rootPath, files[0].relPath) });
+      assert.ok(doc.value.includes('实际回款总额的' + expected));
+      assert.doesNotMatch(doc.value, /[%％]{2}/);
+      const snapshot = ctx.records().find((record) => record.id === recordId)?.inputsSnapshot;
+      assert.equal(snapshot?.feeType, 'pure_risk');
+      assert.equal(snapshot?.feeDesc, expected);
+    }
+    for (const feeDesc of ['回款额的17%', '按实际回款额的百分之十七']) {
+      const input = { ...contract, riskRate: undefined, feeDesc };
+      assert.equal((await ctx.validate(input)).json().ok, true);
+      const result = await ctx.generate(input);
+      assert.equal(result.statusCode, 200, result.body);
+      const doc = await mammoth.extractRawText({ path: path.join(ctx.rootPath, result.json().files[0].relPath) });
+      assert.match(doc.value, /实际回款总额的17%/);
+      assert.equal(ctx.records().find((record) => record.id === result.json().recordId)?.inputsSnapshot.feeDesc, feeDesc);
+    }
+    const freeLetter = { ...base, partyType, riskRate: undefined };
+    assert.equal((await ctx.validate(freeLetter)).json().ok, true);
+    assert.equal((await ctx.generate(freeLetter)).statusCode, 200);
+  }
+});
+
 test('刑事阶段预检和生成均拒绝未知、重复和倒序，342 合同与授权期限同序', async () => {
   const ctx = fixture();
   const request = {

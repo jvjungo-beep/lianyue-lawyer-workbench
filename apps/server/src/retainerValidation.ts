@@ -299,6 +299,57 @@ export function resolveRetainerRiskFee(request: Partial<RetainerGenerateRequest>
   return { issues, feeDesc: fee.feeDesc };
 }
 
+/** 兼容 342 的“百分之十二点五”等写法，只将已校验的比例转为中文供核对。 */
+function writtenRiskPercent(percent: number): string {
+  const digits = '零一二三四五六七八九';
+  const n = Math.trunc(percent);
+  const whole = n === 100 ? '一百' : n < 10 ? digits[n]
+    : (n < 20 ? '' : digits[Math.floor(n / 10)]) + '十' + (n % 10 ? digits[n % 10] : '');
+  const fraction = String(percent).split('.')[1];
+  return whole + (fraction ? '点' + [...fraction].map((d) => digits[Number(d)]).join('') : '');
+}
+
+/** 只比对描述中明确写出的比例，不要求回款措辞相同，也不从描述反推结构化输入。 */
+function pureRiskDescriptionMatches(description: string, percent: number): boolean {
+  const rates = description.normalize('NFKC').matchAll(/([+-]?(?:\d+(?:[.,]\d+)?|\.\d+))\s*%|百分之\s*([零〇一二两三四五六七八九十百点\d.]+)/g);
+  for (const [, numeric, written] of rates) {
+    if (numeric || /^\d/.test(written)) {
+      if (Number(numeric || written) !== percent) return false;
+    } else {
+      let normalized = written.replaceAll('两', '二').replaceAll('〇', '零');
+      if (normalized.includes('点')) normalized = normalized.replace(/零+$/, '').replace(/点$/, '');
+      if (normalized !== writtenRiskPercent(percent)) return false;
+    }
+  }
+  return true;
+}
+
+/** 342 全风险合同只校验有结构化比例的请求；仅传旧描述时仍交给原生成器。 */
+export function resolveRetainerPureRiskFee(request: Partial<RetainerGenerateRequest>) {
+  const issues: RetainerFieldIssue[] = [];
+  const rate = request.riskRate;
+  if (rate == null || (typeof rate === 'string' && !rate.trim())) return { issues };
+  if (text(request.feeAmount) || text(request.upfrontFee)) {
+    issues.push(issue(text(request.feeAmount) ? 'feeAmount' : 'upfrontFee', '律师费', '全风险收费不填写前期金额，只填风险比例（例如 回款额的15%）'));
+  }
+  if (typeof rate !== 'string') {
+    issues.push(issue('riskRate', '风险比例', '风险比例必须是十进制文本，可带百分号'));
+    return { issues };
+  }
+  let percent: number | null;
+  try {
+    percent = resolveFilingFee({ feeMode: 'risk', feeAmount: '', upfrontFee: '', riskRate: rate }).riskPercent;
+  } catch (error) {
+    issues.push(issue('riskRate', '风险比例', error instanceof Error ? error.message : String(error)));
+    return { issues };
+  }
+  if (percent === null) return { issues };
+  if (!pureRiskDescriptionMatches(text(request.feeDesc), percent)) {
+    issues.push(issue('feeDesc', '费用描述', '费用描述与结构化全风险比例矛盾，请核对回款比例'));
+  }
+  return { issues, feeDesc: `${percent}%` };
+}
+
 /** 生成前收集多个缺项和格式问题，真正生成时保留各版本的适用规则。 */
 export function collectRetainerFieldIssues(input: Partial<RetainerGenerateRequest>): RetainerFieldValidationResult {
   const request = input || {};
@@ -361,7 +412,11 @@ export function collectRetainerFieldIssues(input: Partial<RetainerGenerateReques
   // 费用口径校验：复用共享 resolveFilingFee，保证与生成端同一套金额/比例规则。
   // 342 民事全风险由该版本独立处理，不能套用旧版两种模式的互斥校验。
   const pureRisk342 = request.contentVersion === '342' && caseType === 'civil' && request.feeType === 'pure-risk';
-  if (caseType && hasFee && !pureRisk342) {
+  const includesCivilContract = request.documentKinds === undefined || (Array.isArray(request.documentKinds) &&
+    request.documentKinds.some((kind) => kind === 'civil_contract' || kind === 'civil_contract_org'));
+  if (pureRisk342 && includesCivilContract) {
+    issues.push(...resolveRetainerPureRiskFee(request).issues);
+  } else if (caseType && hasFee && !pureRisk342) {
     const feeType = request.feeType || 'fixed';
     if (feeType !== 'fixed' && feeType !== 'semi-risk') {
       add(issue('feeType', '收费类型', '收费类型只能是 fixed 或 semi-risk'));
