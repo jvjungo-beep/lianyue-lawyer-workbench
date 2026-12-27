@@ -40,6 +40,7 @@ import {
   hasTeamTodoDirectoryDegradation,
   reuseTeamTodoCreateRequest,
   reuseTeamTodoEventRequest,
+  subscribeTeamTodoSettingsChanged,
   TEAM_TODO_CONTENT_MAX_LENGTH,
   teamTodoMemberName,
   TEAM_TODO_SETTINGS_CHANGED_EVENT,
@@ -167,6 +168,22 @@ export const TeamTodoPanel: React.FC<TeamTodoPanelProps> = ({
     return () => {
       window.clearInterval(timer);
       overviewGuard.current.invalidateReads();
+    };
+  }, [open, load]);
+
+  // 设置页保存成员文件夹排除/纳入后广播事件，面板打开期间立即刷新，无需等待 15 秒轮询。
+  useEffect(() => {
+    if (!open) return;
+    let disposed = false;
+    let inflight: Promise<void> | null = null;
+    const unsubscribe = subscribeTeamTodoSettingsChanged(() => {
+      if (disposed || inflight) return;
+      inflight = load({ preserveConflicts: true }).finally(() => { inflight = null; });
+    });
+    return () => {
+      disposed = true;
+      inflight = null;
+      unsubscribe();
     };
   }, [open, load]);
 

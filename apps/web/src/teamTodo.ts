@@ -3,8 +3,10 @@ import type {
   AddTeamTodoEventInput,
   CreateTeamTodoInput,
   TeamPerson,
+  TeamTodoConfig,
   TeamTodoEvent,
   TeamTodoItem,
+  TeamTodoMemberFolderCandidate,
   TeamTodoOverview
 } from '@litigation/shared';
 
@@ -17,6 +19,7 @@ export type {
   TeamTodoEvent,
   TeamTodoEventType,
   TeamTodoItem,
+  TeamTodoMemberFolderCandidate,
   TeamTodoOverview,
   TeamTodoStatus
 } from '@litigation/shared';
@@ -419,24 +422,60 @@ export interface TeamWorkLogRootSelection {
   workLogRoot: string;
   memberFolders: string[];
   currentOperatorPersonKey: string;
+  excludedMemberFolders?: string[];
 }
 
-/** 更换根目录会解除独立目录映射；确认框逐项列出对象，取消返回原对象引用。 */
+/** 设置页勾选「作为团队成员」：纳入时从排除名单移除，取消勾选时加入排除名单（NFC 去重）。 */
+export function setTeamTodoMemberFolderIncluded(
+  excludedFolders: string[],
+  folderName: string,
+  included: boolean
+): string[] {
+  const name = folderName.trim().normalize('NFC');
+  if (!name) return [...(excludedFolders || [])];
+  const next = (excludedFolders || []).map((item) => item.normalize('NFC'));
+  if (included) return next.filter((item) => item !== name);
+  return next.includes(name) ? next : [...next, name];
+}
+
+/** 仅用于设置页非阻塞提示：两个配置目录去掉末尾分隔符后相同。 */
+export function sameTeamTodoRootPath(left: string | undefined, right: string | undefined): boolean {
+  const normalize = (value: string | undefined) => (value || '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  const leftPath = normalize(left);
+  const rightPath = normalize(right);
+  return Boolean(leftPath && rightPath && leftPath === rightPath);
+}
+
+export function teamTodoCandidateFolders(config: TeamTodoConfig | null | undefined): TeamTodoMemberFolderCandidate[] {
+  if (!config?.memberFolderCandidates) return [];
+  const excluded = new Set((config.excludedMemberFolders || []).map((name) => name.normalize('NFC')));
+  return config.memberFolderCandidates.map((candidate) => ({
+    ...candidate,
+    excluded: excluded.has(candidate.name.normalize('NFC')) || candidate.excluded
+  }));
+}
+
+/** 更换根目录会解除独立目录映射并清空排除名单；确认框逐项列出对象，取消返回原对象引用。 */
 export function resolveTeamWorkLogRootSelection(
   current: TeamWorkLogRootSelection,
   nextRoot: string,
   confirm: (message: string) => boolean
 ): TeamWorkLogRootSelection {
   if (nextRoot === current.workLogRoot) return current;
-  if (current.memberFolders.length > 0) {
+  const excluded = current.excludedMemberFolders || [];
+  if (current.memberFolders.length > 0 || excluded.length > 0) {
     const message = [
-      '更换工作日志根目录将解除以下独立成员目录映射：',
-      ...current.memberFolders.map((folder) => `· ${folder}`),
+      ...(current.memberFolders.length > 0
+        ? ['更换工作日志根目录将解除以下独立成员目录映射：', ...current.memberFolders.map((folder) => `· ${folder}`)]
+        : []),
+      ...(excluded.length > 0
+        ? ['更换工作日志根目录将清空以下已排除的成员文件夹：', ...excluded.map((folder) => `· ${folder}`)]
+        : []),
       '只解除本机映射，不删除任何文件。确认继续更换根目录吗？'
     ].join('\n');
     if (!confirm(message)) return current;
   }
-  return { workLogRoot: nextRoot, memberFolders: [], currentOperatorPersonKey: '' };
+  return { workLogRoot: nextRoot, memberFolders: [], currentOperatorPersonKey: '', excludedMemberFolders: [] };
 }
 
 /** 创建和事件写入都会推进代际，使此前启动的轮询/刷新无法再覆盖 mutation 快照。 */

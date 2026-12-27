@@ -120,3 +120,41 @@ test('v0.188 P2-B 新增任务弹窗内联展示创建错误并保留草稿可�
   assert.match(panel, /formAssignee !== null[\s\S]*?\{createError && <p role="alert"[\s\S]*?<\/form>/);
   assert.match(panel, /createError \? '重试提交' : '创建任务'/);
 });
+
+
+test('v0.189 设置页成员文件夹复选框可排除/恢复并随保存提交，空态与同目录提示非阻塞', () => {
+  const settings = fs.readFileSync(new URL('./components/TeamTodoSettings.tsx', import.meta.url), 'utf8');
+  assert.match(settings, /config\?\.memberFolderCandidates \|\| \[\]/);
+  assert.match(settings, /type="checkbox"/);
+  assert.match(settings, /aria-label=\{`\$\{candidate\.name\} 作为团队成员`\}/);
+  assert.match(settings, /const included = event\.target\.checked;/);
+  assert.match(settings, /setTeamTodoMemberFolderIncluded\(current, candidate\.name, included\)/);
+  assert.match(settings, /excludedMemberFolders: excludedFolders/);
+  assert.match(settings, /只影响本机成员识别；不会移动或删除任何文件/);
+  assert.match(settings, /\{excluded \? '已排除' : '已纳入'\}/);
+  assert.match(settings, /当前操作人/);
+  assert.match(settings, /重新勾选「作为团队成员」并保存即可恢复/);
+  assert.match(settings, /sameTeamTodoRootPath\(workLogRoot, todoRoot\)/);
+  assert.match(settings, /建议分开设置/);
+  assert.match(settings, /即使相同也不阻止保存/);
+  assert.match(settings, /window\.dispatchEvent\(new Event\(TEAM_TODO_SETTINGS_CHANGED_EVENT\)\)/);
+  assert.match(settings, /resolveTeamWorkLogRootSelection\(current, selected/);
+  assert.match(settings, /excludedMemberFolders: excludedFolders \}/);
+  assert.match(settings, /currentOperatorExcluded \? null : currentOperatorPersonKey \|\| null/);
+  assert.match(settings, /if \(!included && candidate\.personKey && candidate\.personKey === currentOperatorPersonKey\) setCurrentPersonKey\(''\)/);
+  // 既有折叠高级项与保存按钮保持。
+  assert.match(settings, /保存目录与操作人/);
+  assert.match(settings, /高级设置：日志备份与恢复/);
+  assert.match(settings, /高级设置：微信署名绑定（可选）/);
+});
+
+test('v0.189 操作人/成员设置变更广播后团队任务面板订阅并刷新', () => {
+  const panel = fs.readFileSync(new URL('./components/TeamTodoPanel.tsx', import.meta.url), 'utf8');
+  assert.match(panel, /subscribeTeamTodoSettingsChanged\(/);
+  assert.match(panel, /inflight = load\(\{ preserveConflicts: true \}\)/);
+  assert.match(panel, /inflight = null/);
+  assert.match(panel, /unsubscribe\(\)/);
+  assert.match(panel, /if \(disposed \|\| inflight\) return;/);
+  // 保存后设置页会回传服务端已过滤的成员列表，chips 与下拉只使用 config.members。
+  assert.match(panel, /const members = useMemo\(\(\) => config\?\.members \|\| overview\.members \|\| \[\]/);
+});

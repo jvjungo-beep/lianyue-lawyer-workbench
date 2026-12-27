@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { WECHAT_UNBOUND_PERSON_KEY, WECHAT_UNBOUND_PERSON_NAME } from '@litigation/shared';
-import type { TeamPerson, TeamTodoEvent, TeamTodoEventType, TeamTodoItem, TeamTodoOverview } from '@litigation/shared';
+import type { TeamPerson, TeamTodoConfig, TeamTodoEvent, TeamTodoEventType, TeamTodoItem, TeamTodoOverview } from '@litigation/shared';
 import {
   applyTeamTodoMutation,
   collectTeamTodoHistory,
@@ -15,7 +15,10 @@ import {
   reuseTeamTodoEventOperation,
   reuseTeamTodoEventRequest,
   reuseTeamTodoOperation,
+  sameTeamTodoRootPath,
+  setTeamTodoMemberFolderIncluded,
   TEAM_TODO_CONTENT_MAX_LENGTH,
+  teamTodoCandidateFolders,
   teamTodoMemberName
 } from './teamTodo';
 
@@ -249,4 +252,43 @@ test('UX7 派活来源替代低价值“工作台”，接手徽标与冲突核�
     events: [{ eventId: 'e1', type: 'accepted', operator: 'p1', operationId: 'op1', createdAt: '2026-12-01T09:00:00.000Z' }]
   })), '已接手');
   assert.equal(getTeamTodoTakeoverBadgeLabel(todo('conflict-badge'), new Set(['conflict-badge'])), '待核对');
+});
+
+
+test('v0.189 成员文件夹勾选/恢复、候选合并与同目录提示辅助函数', () => {
+  assert.deepEqual(setTeamTodoMemberFolderIncluded([], '模板', false), ['模板']);
+  assert.deepEqual(setTeamTodoMemberFolderIncluded(['模板', '03案件库'], '模板', true), ['03案件库']);
+  // NFC 归一化后去重，重复取消勾选不会产生重复项。
+  assert.deepEqual(setTeamTodoMemberFolderIncluded(['Café'], 'Cafe\u0301', false), ['Café']);
+  assert.deepEqual(setTeamTodoMemberFolderIncluded(['Cafe\u0301'], 'Café', false), ['Café']);
+  assert.deepEqual(setTeamTodoMemberFolderIncluded(['模板'], '模板', true), []);
+
+  const config: TeamTodoConfig = {
+    todoRoot: '/virtual/root/',
+    workLogRoot: '/virtual/root',
+    excludedMemberFolders: ['待办事项'],
+    currentOperatorPersonKey: null,
+    wechatBindings: {},
+    members: [{ personKey: 'p1', name: '张律师', workLogFolder: '/virtual/root/张律师', available: true }],
+    memberFolderCandidates: [
+      { name: '张律师', excluded: false, available: true, personKey: 'p1', memberName: '张律师' },
+      { name: '待办事项', excluded: false, available: true }
+    ]
+  };
+  const candidates = teamTodoCandidateFolders(config);
+  assert.deepEqual(candidates.map((candidate) => [candidate.name, candidate.excluded]), [
+    ['张律师', false],
+    ['待办事项', true]
+  ]);
+  assert.equal(sameTeamTodoRootPath('/virtual/root', '/virtual/root/'), true);
+  assert.equal(sameTeamTodoRootPath('C:\\logs\\', 'C:/logs'), true);
+  assert.equal(sameTeamTodoRootPath('/virtual/logs', '/virtual/todos'), false);
+  assert.equal(sameTeamTodoRootPath('', ''), false);
+
+  // 排除后的成员不在分栏与成员候选中出现；历史待办仍保留其归属键。
+  const excludedMembers: TeamPerson[] = members.filter((member) => member.personKey !== 'p2');
+  const columns = groupTeamTodosByAssignee([todo('kept', { assignee: 'p1' }), todo('orphan', { assignee: 'p2' })], excludedMembers);
+  assert.deepEqual(columns.map((column) => column.personKey), ['p1', 'p2']);
+  assert.deepEqual(columns.find((column) => column.personKey === 'p1')?.items.map((item) => item.todoId), ['kept']);
+  assert.equal(teamTodoMemberName(excludedMembers, 'p2'), 'p2');
 });

@@ -4,6 +4,8 @@ import { FolderPickerDialog } from './FolderPickerDialog';
 import { LogBackupSettings } from './LogBackupSettings';
 import {
   resolveTeamWorkLogRootSelection,
+  sameTeamTodoRootPath,
+  setTeamTodoMemberFolderIncluded,
   TEAM_TODO_SETTINGS_CHANGED_EVENT,
   teamTodoMemberName,
   type TeamTodoConfig
@@ -25,6 +27,7 @@ export const TeamTodoSettings: React.FC<TeamTodoSettingsProps> = ({ onNotify, on
   const [workLogRoot, setWorkLogDirectory] = useState('');
   const [todoRoot, setTodoDirectory] = useState('');
   const [currentOperatorPersonKey, setCurrentPersonKey] = useState('');
+  const [excludedFolders, setExcludedFolders] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -43,6 +46,7 @@ export const TeamTodoSettings: React.FC<TeamTodoSettingsProps> = ({ onNotify, on
   const applyConfig = useCallback((next: TeamTodoConfig) => {
     setConfig(next);
     setFolders(next.memberFolders || []);
+    setExcludedFolders([...(next.excludedMemberFolders || [])]);
     setWorkLogDirectory(next.workLogRoot || '');
     setTodoDirectory(next.todoRoot || '');
     const availableCurrent = next.members.find((member) => member.personKey === next.currentOperatorPersonKey && member.available);
@@ -77,10 +81,14 @@ export const TeamTodoSettings: React.FC<TeamTodoSettingsProps> = ({ onNotify, on
     setSaving(true);
     setError('');
     try {
+      // 当前操作人所在文件夹被排除时自动清空，服务端不会再接受无效操作人。
+      const currentOperatorExcluded = Boolean(currentOperatorPersonKey) && excludedFolders.some((name) =>
+        candidates.some((candidate) => candidate.name === name && candidate.personKey === currentOperatorPersonKey));
       const next = await teamTodoApi.updateConfig({
         workLogRoot: workLogRoot.trim(), memberFolders: folders,
+        excludedMemberFolders: excludedFolders,
         todoRoot: todoRoot.trim(),
-        currentOperatorPersonKey: currentOperatorPersonKey || null
+        currentOperatorPersonKey: currentOperatorExcluded ? null : currentOperatorPersonKey || null
       });
       applyConfig(next);
       const availableCount = next.members.filter((member) => member.available).length;
@@ -137,6 +145,7 @@ export const TeamTodoSettings: React.FC<TeamTodoSettingsProps> = ({ onNotify, on
   }
 
   const members = config?.members || [];
+  const candidates = config?.memberFolderCandidates || [];
   const bindings = Object.entries(config?.wechatBindings || {}).map(([fromUserId, personKey]) => ({ fromUserId, personKey }));
 
   return (
@@ -153,6 +162,7 @@ export const TeamTodoSettings: React.FC<TeamTodoSettingsProps> = ({ onNotify, on
               <div className="rounded-md border border-slate-200 p-3"><span className="text-xs font-medium text-slate-700">工作日志目录</span><p className="mt-1.5 min-h-8 break-all rounded bg-slate-50 px-2 py-1.5 font-mono text-[11px] text-slate-600">{workLogRoot || '尚未选择'}</p><button type="button" onClick={() => setPicker('workLog')} className="btn-secondary mt-2 px-3 py-1.5 text-xs cursor-pointer">选择工作日志目录</button></div>
               <div className="rounded-md border border-slate-200 p-3"><span className="text-xs font-medium text-slate-700">团队任务目录</span><p className="mt-1.5 min-h-8 break-all rounded bg-slate-50 px-2 py-1.5 font-mono text-[11px] text-slate-600">{todoRoot || '尚未选择'}</p><button type="button" onClick={() => setPicker('todo')} className="btn-secondary mt-2 px-3 py-1.5 text-xs cursor-pointer">选择任务目录</button></div>
             </div>
+            {sameTeamTodoRootPath(workLogRoot, todoRoot) && <p className="rounded-md border border-sky-200 bg-sky-50 p-3 text-[11px] leading-5 text-sky-800">「工作日志目录」与「团队任务目录」目前是同一个目录。建议分开设置（工作日志目录放成员文件夹，团队任务目录放 items/events）；即使相同也不阻止保存。</p>}
             <div className="rounded-md border border-slate-200 p-3 text-xs">
               <button type="button" onClick={() => setPicker('member')} className="btn-secondary px-3 py-1.5">添加独立成员目录</button>
               <p className="mt-1 text-slate-500">同事单独共享了个人文件夹时，选择同步到本机的该文件夹。统一目录下的成员无需重复添加。</p>
@@ -169,9 +179,40 @@ export const TeamTodoSettings: React.FC<TeamTodoSettingsProps> = ({ onNotify, on
       <section className="rounded-lg border border-slate-200 bg-white p-4">
         <h4 className="flex items-center gap-2 text-sm font-semibold text-slate-900"><Users className="h-4 w-4 text-[#a61e3c]" />发现成员与当前操作人</h4>
         <p className="mt-1 text-[11px] text-slate-500">成员由服务端从所选工作日志目录发现。记录自己的任务时，负责人固定为这里选择的当前操作人。</p>
+        <div className="mt-3 rounded-md border border-slate-200 bg-slate-50 p-3">
+          <span className="text-xs font-medium text-slate-700">成员文件夹</span>
+          <p className="mt-1 text-[11px] leading-5 text-slate-500">勾选「作为团队成员」才会纳入成员识别；只影响本机成员识别；不会移动或删除任何文件。取消勾选并保存即可排除，重新勾选并保存即可恢复。</p>
+          <div className="mt-2 space-y-1.5">
+            {candidates.map((candidate) => {
+              const excluded = excludedFolders.includes(candidate.name);
+              const isCurrent = Boolean(candidate.personKey && candidate.personKey === currentOperatorPersonKey);
+              return (
+                <label key={candidate.name} className={`flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-2 text-xs cursor-pointer ${excluded ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-slate-200 bg-white text-slate-700'}`}>
+                  <input
+                    type="checkbox"
+                    checked={!excluded}
+                    aria-label={`${candidate.name} 作为团队成员`}
+                    onChange={(event) => {
+                      const included = event.target.checked;
+                      if (!included && candidate.personKey && candidate.personKey === currentOperatorPersonKey) setCurrentPersonKey('');
+                      setExcludedFolders((current) => setTeamTodoMemberFolderIncluded(current, candidate.name, included));
+                    }}
+                    className="h-3.5 w-3.5 accent-[#a61e3c]"
+                  />
+                  <span className="font-medium">{candidate.name}</span>
+                  {candidate.memberName && candidate.memberName !== candidate.name && <span className="text-[11px] text-slate-500">（{candidate.memberName}）</span>}
+                  <span className={`rounded-full border px-1.5 py-0.5 text-[10px] ${excluded ? 'border-amber-300 bg-white text-amber-800' : 'border-emerald-200 bg-emerald-50 text-emerald-700'}`}>{excluded ? '已排除' : '已纳入'}</span>
+                  {isCurrent && <span className="rounded-full border border-[#d9aeb9] bg-[#fdf4f6] px-1.5 py-0.5 text-[10px] text-[#9f1e3a]">当前操作人</span>}
+                  {!candidate.available && <span className="text-[10px] text-slate-400">目录暂不可用</span>}
+                </label>
+              );
+            })}
+            {!loading && candidates.length === 0 && <p className="text-xs text-slate-400">尚未发现候选成员文件夹；请先选择并保存工作日志目录。</p>}
+          </div>
+        </div>
         <div className="mt-3 flex flex-wrap gap-2">
-          {members.map((member) => <span key={member.personKey} className={`rounded-full border px-2.5 py-1 text-[11px] ${member.personKey === currentOperatorPersonKey ? 'border-[#d9aeb9] bg-[#fdf4f6] text-[#9f1e3a]' : 'border-slate-200 bg-slate-50 text-slate-600'}`}>{teamTodoMemberName(members, member.personKey)}<span className="ml-1 font-mono text-[9px] opacity-60">{member.personKey}</span>{member.personKey === currentOperatorPersonKey ? ' · 当前' : ''}{!member.available ? ' · 目录不可用' : ''}</span>)}
-          {!loading && members.length === 0 && <p className="text-xs text-slate-400">暂未发现成员，请先核对并保存工作日志目录。</p>}
+          {members.map((member) => <span key={member.personKey} data-member-chip={member.name} className={`rounded-full border px-2.5 py-1 text-[11px] ${member.personKey === currentOperatorPersonKey ? 'border-[#d9aeb9] bg-[#fdf4f6] text-[#9f1e3a]' : 'border-slate-200 bg-slate-50 text-slate-600'}`}>{teamTodoMemberName(members, member.personKey)}<span className="ml-1 font-mono text-[9px] opacity-60">{member.personKey}</span>{member.personKey === currentOperatorPersonKey ? ' · 当前' : ''}{!member.available ? ' · 目录不可用' : ''}</span>)}
+          {!loading && members.length === 0 && <p className={`text-xs ${config?.workLogRoot && excludedFolders.length > 0 ? 'text-amber-800' : 'text-slate-400'}`}>{config?.workLogRoot && excludedFolders.length > 0 ? '当前工作日志目录下的候选文件夹均已排除，暂无可用成员；请在上方重新勾选「作为团队成员」并保存即可恢复。' : '暂未发现成员，请先核对并保存工作日志目录。'}</p>}
         </div>
         <label className="mt-3 block max-w-md text-xs font-medium text-slate-700">当前操作人
           <select aria-label="当前团队任务操作人" value={currentOperatorPersonKey} disabled={loading || !members.length} onChange={(event) => setCurrentPersonKey(event.target.value)} className="select-control mt-1.5 w-full px-3 py-2 text-xs font-normal"><option value="">请选择成员</option>{members.map((member) => <option key={member.personKey} value={member.personKey} disabled={!member.available}>{teamTodoMemberName(members, member.personKey)}</option>)}</select>
@@ -224,7 +265,7 @@ export const TeamTodoSettings: React.FC<TeamTodoSettingsProps> = ({ onNotify, on
           const selected = paths[0] || '';
           if (picker === 'member' && selected && !folders.includes(selected)) setFolders([...folders, selected]);
           if (picker === 'workLog') {
-            const current = { workLogRoot, memberFolders: folders, currentOperatorPersonKey };
+            const current = { workLogRoot, memberFolders: folders, currentOperatorPersonKey, excludedMemberFolders: excludedFolders };
             const resolved = resolveTeamWorkLogRootSelection(current, selected, (message) => window.confirm(message));
             if (resolved === current) {
               setPicker(null);
@@ -232,6 +273,7 @@ export const TeamTodoSettings: React.FC<TeamTodoSettingsProps> = ({ onNotify, on
             }
             setCurrentPersonKey(resolved.currentOperatorPersonKey);
             setFolders(resolved.memberFolders);
+            setExcludedFolders(resolved.excludedMemberFolders || []);
             setBindingPersonKey('');
             setWorkLogDirectory(resolved.workLogRoot);
           }
