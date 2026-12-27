@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { RetainerFieldIssue, RetainerGenerateRequest, RetainerGenerateResult, RetainerPartyFact, RetainerTemplateGenerationRecord, RetainerTemplateSnapshot } from '@litigation/shared';
 import { getCaseRow } from './db.js';
-import { collectRetainerFactIssues, collectRetainerSelectionIssues, hasRetainerFeeInput, resolveRetainerFixedFees, resolveRetainerPartyNames } from './retainerValidation.js';
+import { collectRetainerFactIssues, collectRetainerSelectionIssues, hasRetainerFeeInput, resolveRetainerFixedFees, resolveRetainerPartyNames, resolveRetainerRiskFee } from './retainerValidation.js';
 import { normalizeRetainerParties, registerGeneratedDocs, resolveCaseNo, resolveRetainerTarget, resolveRetainerLawyers, type RetainerGenerationRequest, RetainerInputError, sanitizedPythonEnv, type GenerateJsonResult } from './retainerService.js';
 import { writeTemplateGenerationRecord } from './templateRegistry.js';
 
@@ -239,10 +239,16 @@ export async function generateRetainer342Documents(request: RetainerGenerationRe
   const feeType = normalizeFeeType(withoutFee ? 'fixed' : request.feeType, caseType);
   const fixed = !withoutFee && feeType === 'fixed' ? resolveRetainerFixedFees(input) : undefined;
   if (fixed?.issues.length) throw new RetainerInputError(fixed.issues[0].message, { fieldPaths: fixed.issues });
-  const feeDesc = withoutFee ? '' : feeDescForRequest(request, feeType);
   const selection = selectRetainer342Templates({ ...request, partyType });
   if (selection.issues.length) throw new RetainerInputError(selection.issues[0].message, { fieldPaths: selection.issues });
   const { group, selectedCore, proceduralIds, proceduralEntries } = selection;
+  const includesContract = selectedCore.some(({ kind }) => kind === 'civil_contract' || kind === 'civil_contract_org');
+  // 只传描述的旧调用继续由 342 解析。有结构化字段时不能缺一项再从描述猜回。
+  const structuredRisk = feeType === 'semi_risk' && includesContract &&
+    [request.feeAmount, request.upfrontFee, request.riskRate].some((value) => value != null && (typeof value !== 'string' || value.trim()));
+  const risk = structuredRisk ? resolveRetainerRiskFee(input) : undefined;
+  if (risk?.issues.length) throw new RetainerInputError(risk.issues[0].message, { fieldPaths: risk.issues });
+  const feeDesc = withoutFee ? '' : risk?.feeDesc ?? feeDescForRequest(request, feeType);
   const targetDirInput = text(request.targetDir);
   if (targetDirInput && !path.isAbsolute(targetDirInput)) throw new RetainerInputError('保存位置必须是绝对目录路径，不能按服务进程目录解析相对路径');
   const target = resolveRetainerTarget(request.caseId, row.rootPath, targetDirInput);

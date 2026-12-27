@@ -252,6 +252,49 @@ export function resolveRetainerFixedFees(request: Partial<RetainerGenerateReques
   return { issues, feeDesc: (amount ?? described)?.feeDesc, secondInstanceFee: second?.feeDesc };
 }
 
+// 结构化半风险收费以分和百分比核对，传给生成器的描述只来自已核实的数值。
+export function resolveRetainerRiskFee(request: Partial<RetainerGenerateRequest>) {
+  const issues: RetainerFieldIssue[] = [];
+  const feeAmount = text(request.feeAmount);
+  const upfrontFee = text(request.upfrontFee);
+  const riskRate = text(request.riskRate);
+  const feeDesc = text(request.feeDesc);
+  if (feeAmount || (request.feeAmount != null && typeof request.feeAmount !== 'string')) {
+    issues.push(issue('feeAmount', '律师费', '半风险收费与固定收费金额互斥，请改填前期金额和风险比例'));
+  }
+  if (!upfrontFee || !riskRate) {
+    issues.push(issue(!upfrontFee ? 'upfrontFee' : 'riskRate', '前期金额/风险比例', '半风险收费必须填写结构化前期金额与风险比例，不能从费用描述猜回'));
+  }
+  if (request.feeDesc != null && typeof request.feeDesc !== 'string') {
+    issues.push(issue('feeDesc', '费用描述', '费用描述必须是文本'));
+  }
+  if (issues.length) return { issues };
+
+  let fee: ReturnType<typeof resolveFilingFee>;
+  try {
+    fee = resolveFilingFee({ feeMode: 'risk', feeAmount: '', upfrontFee, riskRate });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const rate = message.startsWith('风险比例');
+    issues.push(issue(rate ? 'riskRate' : 'upfrontFee', rate ? '风险比例' : '前期金额', message));
+    return { issues };
+  }
+  if (feeDesc && feeDesc !== fee.feeDesc) {
+    const match = feeDesc.replaceAll('％', '%').match(/^前期\s*(.+?)\s*(?:[，,、；;+＋]\s*(?:按\s*)?|加\s*)(?:执行)?回款\s*(\d+(?:\.\d{1,2})?)\s*%$/);
+    let described: typeof fee | undefined;
+    if (match) {
+      try {
+        described = resolveFilingFee({ feeMode: 'risk', feeAmount: '', upfrontFee: match[1], riskRate: match[2] });
+      } catch { /* 不完整的描述与无法识别的描述使用同一字段提示。 */ }
+    }
+    if (!described) issues.push(issue('feeDesc', '费用描述', '费用描述与结构化半风险收费不一致，请核对前期金额与执行回款比例'));
+    else if (described.upfrontFeeCents !== fee.upfrontFeeCents || described.riskPercent !== fee.riskPercent) {
+      issues.push(issue('feeDesc', '费用描述', '费用描述与结构化前期金额或风险比例矛盾'));
+    }
+  }
+  return { issues, feeDesc: fee.feeDesc };
+}
+
 /** 生成前收集多个缺项和格式问题，真正生成时保留各版本的适用规则。 */
 export function collectRetainerFieldIssues(input: Partial<RetainerGenerateRequest>): RetainerFieldValidationResult {
   const request = input || {};
@@ -320,34 +363,7 @@ export function collectRetainerFieldIssues(input: Partial<RetainerGenerateReques
     } else if (caseType !== 'civil' && feeType === 'semi-risk') {
       add(issue('feeType', '收费类型', '常年法律顾问合同仅支持固定收费'));
     } else if (feeType === 'semi-risk') {
-      const feeAmount = text(request.feeAmount);
-      const upfrontFee = text(request.upfrontFee);
-      const riskRate = text(request.riskRate);
-      const feeDesc = text(request.feeDesc);
-      if (feeAmount) add(issue('feeAmount', '律师费', '半风险收费与固定收费金额互斥，请改填前期金额和风险比例'));
-      if (!upfrontFee || !riskRate) add(issue('upfrontFee', '前期金额/风险比例', '半风险收费必须填写结构化前期金额与风险比例，不能从费用描述猜回'));
-      if (upfrontFee && riskRate && !feeAmount) {
-        try {
-          const fee = resolveFilingFee({ feeMode: 'risk', feeAmount: '', upfrontFee, riskRate });
-          if (feeDesc && feeDesc !== fee.feeDesc) {
-            const normalized = feeDesc.replaceAll('％', '%');
-            const match = normalized.match(/^前期\s*(.+?)\s*(?:[，,、；;+＋]\s*(?:按\s*)?|加\s*)(?:执行)?回款\s*(\d+(?:\.\d{1,2})?)\s*%$/);
-            if (!match) add(issue('feeDesc', '费用描述', '费用描述与结构化半风险收费不一致，请核对前期金额与执行回款比例'));
-            else {
-              try {
-                const described = resolveFilingFee({ feeMode: 'risk', feeAmount: '', upfrontFee: match[1], riskRate: match[2] });
-                if (described.upfrontFeeCents !== fee.upfrontFeeCents || described.riskPercent !== fee.riskPercent) {
-                  add(issue('feeDesc', '费用描述', '费用描述与结构化前期金额或风险比例矛盾'));
-                }
-              } catch {
-                add(issue('feeDesc', '费用描述', '费用描述与结构化半风险收费不一致，请核对前期金额与执行回款比例'));
-              }
-            }
-          }
-        } catch (error) {
-          add(issue('riskRate', '风险比例', error instanceof Error ? error.message : String(error)));
-        }
-      }
+      issues.push(...resolveRetainerRiskFee(request).issues);
     } else {
       issues.push(...resolveRetainerFixedFees(request).issues);
     }
