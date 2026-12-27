@@ -56,6 +56,7 @@ type Field = { row: number; label: string; role: string; reuseKey: string };
 const identityLabels = [
   '性别', '民族', '出生日期', '出生年月日', '身份证号', '身份证号码', '公民身份号码', '证件号码',
   '统一社会信用代码', '住所', '住所地', '住址', '现住址', '地址', '联系地址', '送达地址', '办公地址',
+  '经常居住地', '居住地', '现居住地', '现住地', '户籍地', '户口所在地', '家庭住址', '居住地址', '通信地址',
   '注册地址', '通讯地址', '户籍地址', '经营地址', '联系方式', '联系电话', '电话', '法定代表人', '负责人',
 ];
 
@@ -73,15 +74,24 @@ export function nameFieldConflict(fields: Field[], index: number, value: string)
   }
   // 从每个冒号向前找最长的完整标签。仅匹配时忽略标签内部的空白，保留原文中的词界。
   const longest = Math.max(...Array.from(labels.keys(), label => label.length));
-  for (const prefix of value.split(/[：:]/).slice(0, -1)) {
-    const text = prefix.trimEnd().replace(/[】\]]$/, '');
+  function matchLabel(text: string, opening?: RegExp) {
     let key = '', matched = '';
     for (let i = text.length - 1; i >= 0 && key.length < longest; i--) {
       if (/\s/.test(text[i])) continue;
       key = text[i] + key;
-      if (i && !/[\s，,。；;、（）()【】\[\]]/.test(text[i - 1])) continue;
-      if (labels.has(key)) matched = labels.get(key)!;
+      if (!labels.has(key)) continue;
+      if (opening) {
+        if (!opening.test(text.slice(0, i).trimEnd())) continue;
+      } else if (i && !/[\s，,。；;、（）()【】\[\]／/｜|]/.test(text[i - 1])) continue;
+      matched = labels.get(key)!;
     }
+    return matched;
+  }
+  for (const prefix of value.split(/[：:]/).slice(0, -1)) {
+    const text = prefix.trimEnd();
+    // 先保留“金额（元）”等完整栏名，再处理“（住所地）：”一类成对包裹的标签。
+    const opening = /[）)]$/.test(text) ? /[（(]$/ : /[】\]]$/.test(text) ? /[【\[]$/ : undefined;
+    const matched = matchLabel(text) || (opening && matchLabel(text.slice(0, -1), opening));
     if (matched) return matched;
   }
   return '';

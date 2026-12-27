@@ -149,6 +149,33 @@ test('M7-24 直接标有相对方角色的原文不作本方姓名候选，保�
   assert.deepEqual(evidence(raw, [{ text, name: '材料' }], ['姓名', '姓名'], fields).map(h => h.index), [1]);
 });
 
+test('M7-23 圆括号标注、斜线和经常居住地不得作为姓名提取、记忆或恢复旧来源', () => {
+  const lines = ['申请人：【姓名】，金额：【金额（元）】'];
+  const fields = fieldsFor(lines);
+  for (const [value, expected] of [
+    ['甲（曾用名：乙）（住所地）：丙街', '住所地'],
+    ['甲（住址）:丙街', '住址'],
+    ['甲(住 所 地 ) :丙街', '住所地'],
+    ['甲（曾用名：乙）／住所地：丙街', '住所地'],
+    ['甲/送 达 地址：丙街', '送达地址'],
+    ['甲（曾用名：乙）经常居住地：丙街', '经常居住地'],
+    ['甲（经常 居 住 地）：丙街', '经常居住地'],
+    ['甲（金额（元））：100', '金额（元）'],
+    ['合成（光学、机械）有限公司', ''],
+    ['合成（地址咨询）有限公司', ''],
+    ['合成（说明：华南）公司', ''],
+  ]) {
+    const text = '申请人：' + value;
+    const old = { key: '申请人/姓名', value, text, quote: text, docId: '材料', location: '页' };
+    assert.equal(nameFieldConflict(fields, 0, value), expected, value);
+    assert.equal(confirmedFieldKey(fields, 0, {}, value), expected ? '' : old.key);
+    const raw = JSON.stringify([{ index: 0, source: 0, quote: text, value }]);
+    assert.equal(evidence(raw, [{ name: '材料', text }], ['姓名'], fields).length, expected ? 0 : 1);
+    for (const origin of [undefined, { lines, index: 0 }])
+      assert.equal(confirmedSourceMatches({ ...old, origin }, text, fields, 0), !expected, value);
+  }
+});
+
 test('M7-24 序号、性别注记与连写姓名标签保留完整角色，提取与旧来源不得串方', () => {
   const raw = JSON.stringify([{ index: 0, source: 0, quote: '乙', value: '乙' }]);
   for (const role of ['申请人', '上诉人']) {
