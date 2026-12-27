@@ -55,6 +55,27 @@ test('M6-54 主体和申请动作分开，未实施的请求不生成到期日',
   }
 });
 
+test('M6-54 请求跨行延续到并列事项，独立裁定另起，不将申请句写成法院名', () => {
+  const house = '查封被申请人乙名下房产，期限至2028年4月19日';
+  const bank = '冻结被申请人乙银行存款，期限至2028年3月10日';
+  for (const lead of ['请求：\n', '请求法院\n', '申请人民法院\n', '请求\n人民法院：\n', '请求人民法院\r\n依法', '申\n请人民法院\n', '申请人民\n法院\n', '请求\n人民法院依法']) {
+    const request = '申请人甲' + lead + house;
+    assert.deepEqual(expiries(request), [], lead);
+    assert.deepEqual(expiries(request + '，\n同时' + bank), [], lead);
+    for (const sep of ['，', '\n', '。\n']) {
+      const found = expiries(request + sep + '本院已' + bank);
+      assert.equal(found.length, 1, lead);
+      assert.equal(found[0].eventDate, '2028-03-10');
+      assert.equal(found[0].propertySummary, '银行存款');
+      assert.equal(found[0].quote, '本院已' + bank);
+      assert.equal(found[0].preservationCourt, undefined);
+    }
+  }
+  const [issued] = expiries('合成南区人民法院\n申请人甲请求：\n' + house + '。\n本院裁定：\n' + bank);
+  assert.equal(issued.preservationCourt, '合成南区人民法院');
+  assert.equal(issued.quote, bank);
+});
+
 test('撤销只回指对应庭期，改期只采用明确给出的新日期和时间', () => {
   const scheduled = '本院定于2027年3月1日9时公开开庭审理本案。';
   const cancelled = scheduled + '因故取消本次开庭。';

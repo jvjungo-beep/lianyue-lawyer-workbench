@@ -70,6 +70,9 @@ test('M6-54 补交材料、请求查封和法院措施分开，申请人身份�
     { text: '请补交财产保全申请材料，' + home + '，' + bank.replace('2027', '2029'), expected: houseOnly },
     { text: '申请人甲请求查封乙方房产，期限至2028年4月19日，本院依法冻结被申请人银行存款，期限至2028年3月10日',
       expected: both.slice(1) },
+    { text: '申请人甲请求人民法院\n查封被申请人乙名下房产，期限至2028年4月19日，本院已冻结被申请人乙银行存款，期限至2028年3月10日',
+      expected: both.slice(1) },
+    { text: '申请人甲请求：\n查封乙方房产，期限至2028年4月19日，\n同时冻结乙方银行存款，期限至2028年3月10日', expected: [] },
     { text: '申请人申请冻结被申请人存款，并查封乙方房产，期限至2028年4月19日', expected: [] },
     { text: '申请人民法院查封乙方房产，期限至2028年4月19日', expected: [] },
     { text: '本院根据申请人的申请依法查封乙方房产，期限至2028年4月19日', expected: houseOnly },
@@ -87,6 +90,7 @@ test('M6-54 补交材料、请求查封和法院措施分开，申请人身份�
     assert.deepEqual(staged.map(e => [e.eventDate, e.propertySummary]), expected, text);
     for (const entry of staged) {
       assert.ok(text.includes(entry.quote));
+      assert.equal(entry.preservationCourt, undefined);
       assert.doesNotMatch(entry.quote, /补交|请求/);
       assert.doesNotMatch(entry.quote, entry.propertySummary === '不动产' ? /银行/ : /房产/);
     }
