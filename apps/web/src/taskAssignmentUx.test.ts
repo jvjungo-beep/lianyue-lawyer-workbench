@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { TeamTodoPanel } from './components/TeamTodoPanel';
-import { getTeamTodoEventActionText } from './teamTodo';
+import { getTeamTodoEventActionText, subscribeTeamTodoSettingsChanged, TEAM_TODO_SETTINGS_CHANGED_EVENT } from './teamTodo';
 
 test('UX3 团队任务面板顶部可快速切换当前操作人，选中即保存并刷新，无需进入大设置弹窗', () => {
   const panel = fs.readFileSync(new URL('./components/TeamTodoPanel.tsx', import.meta.url), 'utf8');
@@ -73,4 +73,50 @@ test('v0.187 P2-4 TeamLogControls 术语统一为团队任务/当前操作人', 
   assert.match(controls, /设置 → 团队任务选择目录和当前操作人/);
   assert.match(controls, /当前署名与当前操作人不一致/);
   assert.match(controls, /未署名记录将以当前操作人发布/);
+});
+
+test('v0.188 P2-A TeamSchedulePage 订阅操作人设置变更：注册、事件刷新、防重入与卸载清理', () => {
+  const schedule = fs.readFileSync(new URL('./components/TeamSchedulePage.tsx', import.meta.url), 'utf8');
+  assert.match(schedule, /const unsubscribe = subscribeTeamTodoSettingsChanged\(/);
+  assert.match(schedule, /if \(disposed \|\| inflight\) return;/);
+  assert.match(schedule, /refreshAllRef\.current\(\{ preserveConflicts: true \}\)/);
+  assert.match(schedule, /refreshAllRef\.current = refreshAll/);
+  assert.match(schedule, /disposed = true;/);
+  assert.match(schedule, /inflight = null;/);
+  assert.match(schedule, /unsubscribe\(\);/);
+
+  const listeners = new Map<string, Set<() => void>>();
+  const fakeWindow = {
+    addEventListener: (type: string, handler: () => void) => {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type)!.add(handler);
+    },
+    removeEventListener: (type: string, handler: () => void) => {
+      listeners.get(type)?.delete(handler);
+    }
+  };
+  const globalRecord = globalThis as unknown as { window?: unknown };
+  const previous = globalRecord.window;
+  globalRecord.window = fakeWindow;
+  try {
+    let delivered = 0;
+    const unsubscribe = subscribeTeamTodoSettingsChanged(() => { delivered += 1; });
+    assert.equal(listeners.get(TEAM_TODO_SETTINGS_CHANGED_EVENT)?.size, 1);
+    for (const listener of listeners.get(TEAM_TODO_SETTINGS_CHANGED_EVENT) || []) listener();
+    assert.equal(delivered, 1);
+    unsubscribe();
+    assert.equal(listeners.get(TEAM_TODO_SETTINGS_CHANGED_EVENT)?.size ?? 0, 0);
+  } finally {
+    if (previous === undefined) delete globalRecord.window;
+    else globalRecord.window = previous;
+  }
+});
+
+test('v0.188 P2-B 新增任务弹窗内联展示创建错误并保留草稿可重试原请求', () => {
+  const schedule = fs.readFileSync(new URL('./components/TeamSchedulePage.tsx', import.meta.url), 'utf8');
+  assert.match(schedule, /新增任务[\s\S]*?\{operationError && <p role="alert"[\s\S]*?<button type="submit"/);
+  assert.match(schedule, /createRequestRef\.current \? '重试原请求'/);
+  const panel = fs.readFileSync(new URL('./components/TeamTodoPanel.tsx', import.meta.url), 'utf8');
+  assert.match(panel, /formAssignee !== null[\s\S]*?\{createError && <p role="alert"[\s\S]*?<\/form>/);
+  assert.match(panel, /createError \? '重试提交' : '创建任务'/);
 });

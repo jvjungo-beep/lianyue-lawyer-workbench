@@ -95,10 +95,9 @@ try {
   check('card exposes 改派 button', (await card.getByRole('button', { name: '改派', exact: true }).count()) === 1, cardText);
   await page.screenshot({ path: path.join(SHOTS, 'v0186-01-schedule-pending.png') });
 
-  // 2) Return home, open team task panel, quickly switch current operator to 李律师
-  await page.getByRole('button', { name: /返回工作台/ }).first().click();
-  await page.waitForTimeout(800);
-  await page.getByRole('button', { name: /团队任务/ }).first().click();
+  // 2) Stay on schedule page, open team task panel via 团队任务设置, switch operator -> event auto-refresh (P2-A)
+  check('non-assignee schedule card starts with 代为办结', cardText.includes('代为办结'), cardText);
+  await page.getByRole('button', { name: /团队任务设置/ }).click();
   await page.waitForTimeout(1000);
   const quick = page.getByLabel('快速切换当前操作人');
   check('quick operator switcher present', (await quick.count()) === 1);
@@ -108,12 +107,19 @@ try {
   check('quick switch saved and refreshed', panelText.includes('当前操作人已切换为') && panelText.includes('李律师'), panelText.slice(0, 300));
   await page.screenshot({ path: path.join(SHOTS, 'v0186-02-quick-switch-li.png') });
   await page.getByRole('button', { name: '关闭团队任务' }).click();
-  await page.waitForTimeout(500);
+  await page.waitForTimeout(800);
+  await page.waitForFunction((content) => {
+    const articles = Array.from(document.querySelectorAll('article'));
+    const found = articles.find((article) => article.textContent?.includes(content));
+    return Boolean(found && found.textContent?.includes('确认接手') && found.textContent?.includes('办结')
+      && !found.textContent?.includes('代为办结'));
+  }, taskContent, { timeout: 5000 }).catch(() => undefined);
+  card = page.locator('article').filter({ hasText: taskContent }).first();
+  cardText = await card.innerText();
+  check('P2-A settings event auto-refreshed schedule operator without manual refresh',
+    cardText.includes('确认接手') && cardText.includes('办结') && !cardText.includes('代为办结'), cardText);
 
   // 3) Schedule as 李律师: direct accept on card -> 已接手 badge, no accept button
-  await page.getByRole('button', { name: /查看详情/ }).first().click();
-  await page.waitForTimeout(1000);
-  card = page.locator('article').filter({ hasText: taskContent }).first();
   check('assignee card shows 待接手 + 确认接手 button',
     (await card.innerText()).includes('待接手') && (await card.getByRole('button', { name: '确认接手', exact: true }).count()) === 1,
     await card.innerText());

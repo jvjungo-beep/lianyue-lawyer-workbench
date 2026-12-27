@@ -66,6 +66,12 @@ export function beginTeamScheduleBackgroundRead<T extends TeamScheduleErrorChann
 
 export const TEAM_TODO_SETTINGS_CHANGED_EVENT = 'litigation:team-todo-settings-changed';
 
+export function subscribeTeamTodoSettingsChanged(handler: () => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  window.addEventListener(TEAM_TODO_SETTINGS_CHANGED_EVENT, handler);
+  return () => window.removeEventListener(TEAM_TODO_SETTINGS_CHANGED_EVENT, handler);
+}
+
 export function teamTodoMemberName(members: TeamPerson[], personKey?: string | null): string {
   if (!personKey) return '未指定';
   if (personKey === WECHAT_UNBOUND_PERSON_KEY) return WECHAT_UNBOUND_PERSON_NAME;

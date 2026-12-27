@@ -40,6 +40,7 @@ import {
   hasTeamTodoDirectoryDegradation,
   hasTeamTodoOverviewConflict,
   reuseTeamTodoCreateRequest,
+  subscribeTeamTodoSettingsChanged,
   reuseTeamTodoEventRequest,
   teamTodoColumnKey,
   teamTodoMemberName,
@@ -180,9 +181,29 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
     };
   }, [loadTeamOverview]);
 
-  const refreshAll = async () => {
-    await Promise.all([onRefreshDashboard(), loadTeamOverview()]);
-  };
+  const refreshAll = useCallback(async (options?: { preserveConflicts?: boolean }) => {
+    await Promise.all([onRefreshDashboard(), loadTeamOverview(options)]);
+  }, [onRefreshDashboard, loadTeamOverview]);
+  const refreshAllRef = useRef(refreshAll);
+  useEffect(() => {
+    refreshAllRef.current = refreshAll;
+  }, [refreshAll]);
+
+  // P2-A：操作人在团队任务面板/设置中切换后，排期页自动刷新当前操作人与任务状态；
+  // 监听只在挂载/卸载时注册与移除，内部用 inflight 防止同一事件并发重复请求。
+  useEffect(() => {
+    let disposed = false;
+    let inflight: Promise<void> | null = null;
+    const unsubscribe = subscribeTeamTodoSettingsChanged(() => {
+      if (disposed || inflight) return;
+      inflight = refreshAllRef.current({ preserveConflicts: true }).finally(() => { inflight = null; });
+    });
+    return () => {
+      disposed = true;
+      inflight = null;
+      unsubscribe();
+    };
+  }, []);
 
   const allDeadlines = useMemo(() => {
     const overdue = dashboardData?.overdueItems || [];
@@ -1160,6 +1181,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                 ))}
               </select>
             </label>
+            {operationError && <p role="alert" className="rounded-md bg-rose-50 p-3 text-xs leading-5 text-rose-700">{operationError}</p>}
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setCreateOpen(false)} className="btn-secondary px-3.5 py-1.5 text-xs cursor-pointer">取消</button>
               <button type="submit" disabled={creating || !newContent.trim() || !canWriteTeam} className="brand-primary px-4 py-1.5 text-xs font-medium text-white cursor-pointer disabled:opacity-50">
