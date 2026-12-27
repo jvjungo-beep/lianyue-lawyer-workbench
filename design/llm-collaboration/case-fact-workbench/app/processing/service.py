@@ -655,6 +655,15 @@ class ProcessingService(object):
             "content_digest": content_digest,
         }
 
+    @staticmethod
+    def _prepared_pages_digest(entry, source_digest):
+        # OCR 重排可能不改变拼接全文。只让准备页失效，重新取页后按实际请求复用模型。
+        return _sha256_json({
+            "source_digest": source_digest,
+            "ocr_status": entry.get("ocr_status"),
+            "ocr_version": entry.get("ocr_version"),
+        })
+
     def _model_identity_inputs(self, case_id, material_id, entry, pages):
         config = self._config_versions()
         config_key = self._config_key()
@@ -1648,7 +1657,7 @@ class ProcessingService(object):
                 "config_version": config_key,
                 "fragment": normalized,
                 "pages": pages,
-                "source_digest": source_digest,
+                "source_digest": self._prepared_pages_digest(entry, source_digest),
             }
             return {
                 "ok": True,
@@ -1724,7 +1733,7 @@ class ProcessingService(object):
             "config_version": config_key,
             "fragment": normalized,
             "pages": pages,
-            "source_digest": source_digest,
+            "source_digest": self._prepared_pages_digest(entry, source_digest),
         }
         return {
             "ok": True,
@@ -2907,7 +2916,8 @@ class ProcessingService(object):
         _, _, source_digest, _ = self._model_identity_inputs(
             case_id, entry["material_id"], entry, pages
         )
-        return pages if source_digest == cache["source_digest"] else None
+        digest = self._prepared_pages_digest(entry, source_digest)
+        return pages if digest == cache["source_digest"] else None
 
     def _create_units_tx(self, connection, job_id, case_id, snapshot_row, now):
         entries = _json_loads(snapshot_row["manifest_json"], []) or []

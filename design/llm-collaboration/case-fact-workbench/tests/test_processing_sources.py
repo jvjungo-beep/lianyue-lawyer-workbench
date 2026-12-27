@@ -309,6 +309,42 @@ class ProcessingSources(unittest.TestCase):
         self.assertEqual([r["case"]["parties"] for r in self.gateway.calls],
                          [["示例甲", "示例乙"], ["戊", "己"]])
 
+    def test_ocr_reflow_rereads_only_changed_material_and_keeps_original_seal(self):
+        quote = "2025年4月3日 甲收款"
+        self.provider.add("A", ["页眉\n" + quote, "附注"])
+        self.provider.add("B", ["2026年4月3日 乙签收"])
+        self.sync()
+        first, original = self.tables_and_markdown()
+        self.service.review_revision(first["revision_id"], "合成复核", True)
+        digest = self.provider._materials["A"]["content_digest"]
+        self.provider.add("A", ["页眉", quote + "\n附注"])
+        self.assertEqual(self.provider._materials["A"]["content_digest"], digest)
+        self.provider._materials["A"]["ocr_version"] = "2"
+        with patch.object(self.provider, "get_page", wraps=self.provider.get_page) as read:
+            result = self.sync()
+        self.assertEqual([call.args for call in read.call_args_list], [("A", 1), ("A", 2)])
+        self.assertEqual([u["state"] for u in result["units"] if u["material_id"] == "B"],
+                         ["reused", "reused"])
+        self.assertEqual(len(self.gateway.calls), 3)
+        latest, markdown = self.tables_and_markdown()
+        source = next(s for event in latest["events"] for s in event["sources"] if s["quote"] == quote)
+        self.assertEqual(source["page_no"], 2)
+        self.assertIn("A.txt 第2页", markdown)
+        self.assertEqual(self.service.get_export(CASE, first["revision_id"])["markdown"], original)
+
+    def test_ocr_status_only_rereads_pages_but_reuses_identical_request(self):
+        self.sync()
+        self.provider._materials["A"]["ocr_status"] = "available"
+        changed = self.sync()
+        self.assertEqual([u["state"] for u in changed["units"] if u["material_id"] == "A"],
+                         ["completed", "reused"])
+        self.assertEqual(len(self.gateway.calls), 1)
+        self.provider.add("B", ["2026年7月5日 补充"])
+        again = self.sync()
+        self.assertEqual([u["state"] for u in again["units"] if u["material_id"] == "A"],
+                         ["reused", "reused"])
+        self.assertEqual(len(self.gateway.calls), 2)
+
     def test_extra_material_reuses_only_identical_request_and_keeps_people_separate(self):
         self.sync()
         self.provider.add("B", ["2026年7月5日 补充"])
