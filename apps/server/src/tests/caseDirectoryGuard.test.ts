@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
 import Fastify from 'fastify';
+import { Document, Packer, Paragraph } from 'docx';
 import { makeDirLink, removeTempDir } from './helpers/winCompat.js';
 
 const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'case-directory-')));
@@ -27,6 +28,99 @@ after(async () => {
   await closeAllCaseWatchers();
   closeDb();
   await removeTempDir(root);
+});
+
+test('01 普通取件按登记案卷核对归属，换主及打开时换案均不交付，恢复后仍可读同案编辑', async t => {
+  const { registerSystemRoutes } = await import('../routes/system.js');
+  const { registerCaseFile } = await import('../wordEditor.js');
+  const http = Fastify();
+  registerSystemRoutes(http);
+  t.after(() => http.close());
+  const a = fixture(), b = fixture();
+  const rel = '普通件.docx';
+  const word = (text: string) => Packer.toBuffer(new Document({ sections: [{ children: [new Paragraph(text)] }] }));
+  const file = path.join(a.rootPath, rel);
+  fs.writeFileSync(file, await word('原稿'));
+  const { document } = await registerCaseFile(a.profile.caseId, rel, { previewOnly: true });
+  const edit = await word('甲案当前稿');
+  fs.writeFileSync(file, edit);
+  fs.writeFileSync(path.join(b.rootPath, rel), await word('乙案同名件'));
+  const check = async (url: string, foreign: boolean) => {
+    const response = await http.inject('/api/documents/' + document.id + '/' + url);
+    assert.equal(response.statusCode, foreign ? 409 : 200);
+    if (foreign) {
+      assert.equal(response.json().code, 'CASE_DIRECTORY_CONFLICT');
+      assert.equal(response.headers['content-disposition'], undefined);
+    } else assert.deepEqual(response.rawPayload, edit);
+  };
+  const swap = () => {
+    fs.renameSync(a.rootPath, a.rootPath + '-原');
+    fs.renameSync(b.rootPath, a.rootPath);
+  };
+  const restore = () => {
+    fs.renameSync(a.rootPath, b.rootPath);
+    fs.renameSync(a.rootPath + '-原', a.rootPath);
+  };
+  const writes = () => getDb().prepare('SELECT total_changes() AS n').get();
+  const before = writes();
+  const routes = ['raw', 'raw?download=1', 'docx-preview', 'docx-preview?currentSha=' + document.sha256];
+  swap();
+  for (const url of routes) await check(url, true);
+  restore();
+  const open = fs.openSync;
+  for (const url of ['raw?download=1', 'docx-preview']) {
+    let hit = false;
+    const hook = t.mock.method(fs, 'openSync', (...args: Parameters<typeof open>) => {
+      if (!hit && args[0] === file) { hit = true; swap(); }
+      return open(...args);
+    });
+    try {
+      await check(url, true);
+      assert.equal(hit, true);
+    } finally {
+      hook.mock.restore();
+      if (hit) restore();
+    }
+  }
+  for (const url of routes) await check(url, false);
+  assert.deepEqual(writes(), before);
+});
+
+test('01 无绑定旧库未归档材料可只读取回，异案旧档或嵌套实体分别阻断，读取不补登记', async t => {
+  const { registerSystemRoutes } = await import('../routes/system.js');
+  const { registerCaseFile } = await import('../wordEditor.js');
+  const http = Fastify();
+  registerSystemRoutes(http);
+  t.after(() => http.close());
+  const other = fixture(), rootPath = temp(), caseId = 'case_ab129919';
+  saveCaseRow({ ...other.profile, caseId }, rootPath, true);
+  const folder = '06_待确认收件箱', file = '普通.txt', dir = path.join(rootPath, folder);
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, file), '旧库未归档');
+  const { document } = await registerCaseFile(caseId, folder + '/' + file, { previewOnly: true });
+  assert.equal(document.isArchived, false);
+  const get = () => http.inject('/api/documents/' + document.id + '/raw?download=1');
+  const writes = () => getDb().prepare('SELECT total_changes() AS n').get();
+  const before = writes();
+  assert.equal((await get()).body, '旧库未归档');
+  for (const locate of [caseIdentityMarkerPath, portableMetadataPath, legacyProfilePath]) {
+    fs.mkdirSync(path.dirname(locate(rootPath)), { recursive: true });
+    fs.copyFileSync(locate(other.rootPath), locate(rootPath));
+    assert.equal((await get()).statusCode, 409);
+    fs.renameSync(locate(rootPath), path.join(temp(), '留存'));
+  }
+  for (const locate of [caseIdentityMarkerPath, portableMetadataPath, legacyProfilePath]) {
+    fs.renameSync(locate(other.rootPath), path.join(temp(), '留存'));
+  }
+  fs.writeFileSync(path.join(other.rootPath, file), '无标识的乙案');
+  fs.renameSync(dir, dir + '-原');
+  fs.renameSync(other.rootPath, dir);
+  assert.equal((await get()).statusCode, 409);
+  fs.renameSync(dir, other.rootPath);
+  fs.renameSync(dir + '-原', dir);
+  assert.equal((await get()).body, '旧库未归档');
+  assert.equal(fs.existsSync(caseIdentityMarkerPath(rootPath)), false);
+  assert.deepEqual(writes(), before);
 });
 
 test('M4-37、M5-27 只读选案，交换两案后即使没有预检快照也阻断；重绑要重选', async () => {

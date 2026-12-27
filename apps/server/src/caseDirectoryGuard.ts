@@ -1,14 +1,14 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { CaseProfile } from '@litigation/shared';
+import type { CaseDocument, CaseProfile } from '@litigation/shared';
 import { getPortableId } from './caseIdentity.js';
 import { caseIdentityMarkerPath, readCaseIdentityMarker } from './caseIdentityMarker.js';
 import {
   directoryIdentity, isPortableCaseId, legacyProfilePath, mergePortableProfile, notACaseMarkerPath,
   portableMetadataPath, readCaseMetadataFile
 } from './casePortableMetadata.js';
-import { getCaseRow, getDb } from './db.js';
+import { getCaseRow, getDb, getDocument } from './db.js';
 import { isPathInside } from './excludedSyncRoots.js';
 import {
   canonicalPathForGuard, isIgnoredSyncNoiseFile, isNutstoreConflictFileName, normalizeSyncPathNFC
@@ -124,6 +124,51 @@ interface Registration {
   root_path: string;
   directory_id: string | null;
   mapping_version: number;
+}
+
+/** 普通取件只拦明确的异案归属。老库可无绑定，读取不补登记，也不要求稿件仍是登记时的版本。 */
+export function guardDocumentRead(doc: CaseDocument, rootPath: string) {
+  const root = path.resolve(rootPath);
+  const source = path.dirname(path.resolve(root, doc.relPath));
+  function changed(): never {
+    throw Object.assign(new Error('文件目录归属冲突或已变更，请核对案件目录并重新打开文件'), {
+      statusCode: 409, code: 'CASE_DIRECTORY_CONFLICT'
+    });
+  }
+  function snapshot(dir: string) {
+    if (!isPathInside(root, dir)) changed();
+    const rows = getDb().prepare(`SELECT id, root_path, directory_id, portable_id FROM cases
+      LEFT JOIN case_directory_registration ON cases.id = case_directory_registration.case_id
+      LEFT JOIN case_identity_bindings ON cases.id = case_identity_bindings.local_case_id`).all();
+    const own = rows.find(row => row.id === doc.caseId);
+    if (!own || own.root_path !== rootPath) changed();
+    const others = rows.filter(row => row.id !== doc.caseId);
+    const paths = new Set(others.map(row => pathKey(String(row.root_path))));
+    const entities = new Set(others.map(row => row.directory_id));
+    const ids = new Set(others.map(row => row.portable_id ?? row.id));
+    return ancestors(dir, root).map(parent => {
+      const identity = directoryIdentity(parent);
+      if (entities.has(identity) || paths.has(pathKey(parent))) changed();
+      const marker = readCaseIdentityMarker(parent);
+      const legacy = legacyProfilePath(parent);
+      const owners = [
+        marker.state === 'ok' ? marker.marker.portableCaseId : undefined,
+        readCaseMetadataFile(portableMetadataPath(parent))?.caseId,
+        entry(path.dirname(legacy))?.isDirectory() ? readCaseMetadataFile(legacy)?.caseId : undefined
+      ];
+      for (const id of owners) {
+        if (isPortableCaseId(id) && (own.portable_id ? id !== own.portable_id : ids.has(id))) changed();
+      }
+      return identity;
+    }).join('/');
+  }
+  const expected = snapshot(source);
+  return (openedRelPath: string) => {
+    const latest = getDocument(doc.id);
+    if (latest?.caseId !== doc.caseId || latest.relPath !== doc.relPath || snapshot(source) !== expected) changed();
+    const opened = path.dirname(path.resolve(root, openedRelPath));
+    if (opened !== source) snapshot(opened);
+  };
 }
 
 function checkOwners(others: Registration[], parents: Set<string>, rootReal: string) {

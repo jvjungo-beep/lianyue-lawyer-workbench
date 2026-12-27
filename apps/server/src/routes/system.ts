@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { MIME_BY_EXT } from './shared.js';
 import { readRetainerDownload } from '../retainerDownload.js';
+import { guardDocumentRead } from '../caseDirectoryGuard.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -74,6 +75,18 @@ import {
 } from '../agentApprovals.js';
 import { createTaskRun, findTaskRunByOperationId, finishTaskRun, listTasks } from '../workflowService.js';
 import { describeActualModel, resolveChatModel } from '../modelProvider.js';
+
+// 保留普通件的流式读取。打开后核对同一目录和登记，再交付已打开的句柄，失败不发送文件头。
+function openDocumentStream(root: string, relPath: string, verify: ReturnType<typeof guardDocumentRead>) {
+  const stream = openSafeCaseReadStream(root, relPath);
+  try {
+    verify(relPath);
+    return stream;
+  } catch (error) {
+    stream.destroy();
+    throw error;
+  }
+}
 
 /** Layer 0：系统健康、台账、设置、模板、通用文件/预览/编辑、审批中心、技能与 AI 对话路由。 */
 export function registerSystemRoutes(app: FastifyInstance): void {
@@ -324,11 +337,12 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     const absPath = resolveSafeCasePath(caseRow.rootPath, doc.relPath);
     if (!fs.existsSync(absPath)) return reply.code(404).send({ error: '磁盘原件不存在' });
 
-    const retainer = readRetainerDownload(doc, caseRow.rootPath);
+    const body = readRetainerDownload(doc, caseRow.rootPath) ??
+      openDocumentStream(caseRow.rootPath, doc.relPath, guardDocumentRead(doc, caseRow.rootPath));
     const mime = MIME_BY_EXT[doc.ext.toLowerCase()] || doc.mimeType || 'application/octet-stream';
     reply.header('Content-Type', mime);
     reply.header('Content-Disposition', `${req.query.download === '1' ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(doc.fileName)}`);
-    return reply.send(retainer ?? openSafeCaseReadStream(caseRow.rootPath, doc.relPath));
+    return reply.send(body);
   });
 
   app.get<{ Params: { docId: string }; Querystring: { currentSha?: string; download?: string } }>('/api/documents/:docId/docx-preview', async (req, reply) => {
@@ -339,14 +353,15 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     const absPath = resolveSafeCasePath(caseRow.rootPath, doc.relPath);
     const retainer = readRetainerDownload(doc, caseRow.rootPath, req.query);
     if (retainer) return reply.type(MIME_BY_EXT['.docx']).send(retainer);
+    const verify = guardDocumentRead(doc, caseRow.rootPath);
     const cacheDir = resolveSafeCasePath(caseRow.rootPath, '.litigation_index');
     const previewPath = await ensureDocxPreviewFile(absPath, doc.ext, cacheDir);
     if (!previewPath || !fs.existsSync(previewPath)) {
       return reply.code(404).send({ error: '无法生成 Word 预览文件' });
     }
     const previewRel = path.relative(path.resolve(caseRow.rootPath), path.resolve(previewPath)).split(path.sep).join('/');
-    reply.header('Content-Type', MIME_BY_EXT['.docx']);
-    return reply.send(openSafeCaseReadStream(caseRow.rootPath, previewRel));
+    const stream = openDocumentStream(caseRow.rootPath, previewRel, verify);
+    return reply.type(MIME_BY_EXT['.docx']).send(stream);
   });
 
   app.get<{ Params: { docId: string } }>('/api/documents/:docId/word-content', async (req) => {
