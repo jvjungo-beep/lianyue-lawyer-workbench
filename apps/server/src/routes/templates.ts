@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { retainerProfileSnapshot, type RetainerChecks, type RetainerGenerateRequest } from '@litigation/shared';
 import { checkRetainerTarget } from '../retainerService.js';
+import { prepareRetainerDownloads } from '../retainerDownload.js';
 import { verifyCaseDirectory } from '../caseDirectoryGuard.js';
 import { replyRetainerError } from './shared.js';
 import { getCaseRow } from '../db.js';
@@ -22,14 +23,22 @@ export function registerTemplateRoutes(app: FastifyInstance) {
     const row = getCaseRow(req.params.caseId);
     if (!row) return reply.code(404).send({ error: '案件不存在' });
     const warnings: string[] = [];
-    let localOnly = false;
+    let expectedDirectory: string | undefined;
     try {
-      verifyCaseDirectory(req.params.caseId);
+      expectedDirectory = verifyCaseDirectory(req.params.caseId).directoryToken;
     } catch (error) {
-      localOnly = true;
       warnings.push('仅展示本机留痕。' + (error as Error).message);
     }
-    const records = listTemplateGenerationRecords(req.params.caseId, row.rootPath, warnings, { localOnly });
+    let records = listTemplateGenerationRecords(req.params.caseId, row.rootPath, warnings, { localOnly: !expectedDirectory });
+    if (expectedDirectory) {
+      try {
+        verifyCaseDirectory(req.params.caseId, { expectedDirectory });
+        prepareRetainerDownloads(records, warnings);
+      } catch (error) {
+        warnings.push('仅展示本机留痕。' + (error as Error).message);
+        records = listTemplateGenerationRecords(req.params.caseId, row.rootPath, warnings, { localOnly: true });
+      }
+    }
     return { caseId: req.params.caseId, records, ...(warnings.length ? { degraded: true, warnings } : {}) };
   });
 
