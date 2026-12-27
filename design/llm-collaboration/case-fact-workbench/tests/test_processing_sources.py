@@ -670,7 +670,8 @@ class ProcessingSources(unittest.TestCase):
 
     def test_range_and_year_after_first_failed_upgrade_retry_recompute_only_a(self):
         job = self.legacy_page_result(wrong_year=True)
-        with patch.object(self.service, "_cached_citation_error", return_value=False):
+        # 模拟旧版首轮重试未逐件验检查点，只有组表才拦下错误。
+        with patch.object(self.service, "_invalid_checkpoint_units_tx", return_value=[]):
             self.service.retry_job(job["job_id"])
             result = self.run_job(job)
         self.assertEqual(result["units"][-1]["error_code"], "CITATION_ERROR")
@@ -746,6 +747,124 @@ class ProcessingSources(unittest.TestCase):
         self.assertEqual(self.run_job(job)["job"]["state"], "completed")
         self.assertEqual([r["materials"][0]["material_id"] for r in self.gateway.calls], ["A"])
         self.assertEqual(self.service.get_export(CASE, partial["revision_id"])["markdown"], markdown)
+
+    def interrupted_build(self, *sql):
+        self.provider.add("B", ["2026年5月1日 独立"])
+        job = self.service.start_for_case(CASE)
+        for _ in range(4):
+            self.assertTrue(self.service.run_one_unit())
+        self.assertEqual(len(self.gateway.calls), 2)
+        self.gateway.calls.clear()
+        with self.service.storage.transaction() as db:
+            for query in sql:
+                db.execute(query)
+        return job
+
+    def check_isolated_build(self, job, expected_calls):
+        result = self.run_job(job)
+        self.assertEqual(result["units"][1]["error_code"], "CITATION_ERROR")
+        partial, markdown = self.tables_and_markdown()
+        self.assertIn("B.txt", markdown)
+        self.assertNotIn("A.txt", markdown)
+        self.service.review_revision(partial["revision_id"], "复核独立材料", True)
+        self.provider.add("A", ["换件后的新内容"], "v2")
+        with patch.object(self.provider, "get_page", side_effect=AssertionError("不得用现件补旧快照")):
+            self.service.retry_job(job["job_id"])
+            self.assertEqual(self.run_job(job)["job"]["state"], "completed")
+        self.assertEqual([r["materials"][0]["material_id"] for r in self.gateway.calls], expected_calls)
+        fresh, rebuilt = self.tables_and_markdown()
+        self.assertNotEqual(fresh["revision_id"], partial["revision_id"])
+        self.assertIn("A.txt", rebuilt)
+        self.assertIn("B.txt", rebuilt)
+        self.assertNotIn("换件后", rebuilt)
+        self.assertNotIn("九千元", rebuilt)
+        with self.assertRaises(ProcessingConflict):
+            self.service.get_export(CASE)
+        self.service.review_revision(fresh["revision_id"], "重新核原件", True)
+        self.assertEqual(self.service.get_export(CASE)["markdown"], rebuilt)
+        self.assertEqual(self.service.get_export(CASE, partial["revision_id"])["markdown"], markdown)
+
+    def test_corrupt_prepare_before_first_model_cannot_block_another_material(self):
+        self.provider.add("B", ["2026年5月1日 独立"])
+        job = self.service.start_for_case(CASE)
+        self.assertTrue(self.service.run_one_unit())
+        with self.service.storage.transaction() as db:
+            db.execute("UPDATE units SET checkpoint_json='[1]' WHERE material_id='A' AND kind='prepare'")
+        self.assertEqual(self.run_job(job)["job"]["state"], "partial_failed")
+        self.assertEqual([r["materials"][0]["material_id"] for r in self.gateway.calls], ["B"])
+        self.assertNotIn("A.txt", self.tables_and_markdown()[1])
+        with self.assertRaisesRegex(ProcessingConflict, "同步变更"):
+            self.service.retry_job(job["job_id"])
+        self.assertEqual(self.sync()["job"]["state"], "completed")
+        self.assertEqual([r["materials"][0]["material_id"] for r in self.gateway.calls], ["B", "A"])
+
+    def test_missing_prepare_retries_from_frozen_request_only(self):
+        job = self.interrupted_build("UPDATE units SET checkpoint_json='{}' WHERE material_id='A' AND kind='prepare'")
+        self.check_isolated_build(job, [])
+
+    def test_missing_unit_digest_revalidates_request_without_new_call(self):
+        job = self.interrupted_build(
+            "UPDATE units SET checkpoint_json=json_remove(checkpoint_json,'$.response_digest') "
+            "WHERE material_id='A' AND kind='model'")
+        self.check_isolated_build(job, [])
+
+    def test_response_object_change_requires_a_new_model_call(self):
+        job = self.interrupted_build(
+            "UPDATE model_tasks SET response_json=json_set(response_json,'$.events[0].detail','九千元') "
+            "WHERE material_id='A'")
+        self.check_isolated_build(job, ["A"])
+
+    def test_lost_request_and_page_require_explicit_new_snapshot(self):
+        job = self.interrupted_build(
+            "UPDATE units SET checkpoint_json='{}' WHERE material_id='A' AND kind='prepare'",
+            "UPDATE model_tasks SET request_json=NULL WHERE material_id='A'")
+        self.run_job(job)
+        partial, markdown = self.tables_and_markdown()
+        self.assertNotIn("A.txt", markdown)
+        self.assertIn("B.txt", markdown)
+        with self.assertRaisesRegex(ProcessingConflict, "同步变更"):
+            self.service.retry_job(job["job_id"])
+        self.assertEqual(self.gateway.calls, [])
+        self.assertNotEqual(self.sync()["job"]["snapshot_id"], job["snapshot_id"])
+        self.assertNotEqual(self.tables_and_markdown()[0]["revision_id"], partial["revision_id"])
+        self.assertEqual([r["materials"][0]["material_id"] for r in self.gateway.calls], ["A"])
+
+    def test_old_build_failure_without_candidate_can_sync(self):
+        job = self.interrupted_build("UPDATE units SET checkpoint_json='{}' WHERE material_id='A' AND kind='prepare'")
+        with patch.object(self.service, "_invalid_checkpoint_units_tx", return_value=[]):
+            self.assertEqual(self.run_job(job)["units"][-1]["error_code"], "CITATION_ERROR")
+        result = self.sync()["job"]
+        self.assertNotEqual(result["snapshot_id"], job["snapshot_id"])
+        self.assertEqual(result["state"], "completed")
+        self.assertEqual(self.gateway.calls, [])
+        self.assertIn("A.txt", self.tables_and_markdown()[1])
+
+    def test_string_response_digest_and_legacy_raw_copy(self):
+        generate = self.gateway.generate
+
+        def as_text(request):
+            return " \n" + json.dumps(generate(request), ensure_ascii=False, indent=3) + "\r\n"
+
+        with patch.object(self.gateway, "generate", as_text):
+            self.assertEqual(self.sync()["job"]["state"], "completed")
+        original, markdown = self.tables_and_markdown()
+        with self.service.storage.transaction() as db:
+            text = db.execute("SELECT response_json FROM model_tasks").fetchone()[0]
+            self.assertTrue(text.startswith(" \n") and text.endswith("\r\n"))
+            # 老库虽只存标准化对象，但原模型响应文件与摘要均在。
+            db.execute("UPDATE model_tasks SET response_json=?",
+                       (json.dumps(json.loads(text), ensure_ascii=False, sort_keys=True, separators=(",", ":")),))
+        self.service.review_revision(original["revision_id"], "复核原串", True)
+        self.provider.add("B", ["2026年3月7日 后续材料"])
+        self.assertEqual(self.sync()["units"][1]["state"], "reused")
+        fresh, _ = self.tables_and_markdown()
+        with self.service.storage.transaction() as db:
+            row = db.execute("SELECT response_json FROM model_tasks WHERE state='reused'").fetchone()
+            self.assertEqual(row[0], text)
+            db.execute("UPDATE model_tasks SET response_json=json_set(response_json,'$.events[0].detail','九千元') "
+                       "WHERE state='reused'")
+        self.assert_unsealable(fresh)
+        self.assertEqual(self.service.get_export(CASE, original["revision_id"])["markdown"], markdown)
 
     def test_retry_rechecks_successful_legacy_units_even_when_the_build_passed(self):
         self.provider.add("B", ["2026年5月1日 独立"])
