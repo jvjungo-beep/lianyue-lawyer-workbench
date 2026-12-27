@@ -25,8 +25,10 @@ const bundle = await build({
       const noop = () => {};
       window.saved = [];
       window.notices = [];
+      window.updates = 0;
       window.show = doc => root.render(<PreviewPane doc={doc} targetPage={1} highlightToken={0}
         externalModifiedNotice={false} onPageChange={noop} onReparseDone={d => window.saved.push(d.id)}
+        onBackgroundSave={refresh => { window.versions = window.versions.map(refresh); window.updates++; }}
         onNotify={message => window.notices.push(message)} />);
     ` : null
   }],
@@ -34,7 +36,8 @@ const bundle = await build({
 });
 const script = [bundle].flat().flatMap(output => output.output).find(item => item.type === 'chunk' && item.isEntry).code;
 const docs = ['doc_10000001', 'doc_retainer_10000002'].map((id, i) => ({
-  id, sha256: String(i).repeat(64), fileName: '合成' + i + '.docx', ext: '.docx'
+  id, caseId: 'case_a', relPath: '合成' + i + '.docx', updatedAt: 'v1',
+  sha256: String(i).repeat(64), fileName: '合成' + i + '.docx', ext: '.docx'
 }));
 const files = await Promise.all(docs.map(doc => Packer.toBuffer(
   new Document({ sections: [{ children: [new Paragraph(doc.fileName)] }] })
@@ -57,7 +60,7 @@ const server = createServer(async (req, res) => {
     res.flushHeaders();
     await gate.released;
     return res.end(JSON.stringify(gate.status === 200
-      ? { document: docs[i], pages: [], formatNotice: '合成回执' }
+      ? { document: gate.document, pages: [], formatNotice: '合成回执' }
       : { message: '合成冲突' }));
   }
   res.end(JSON.stringify({ pages: [], text: docs[i].fileName, sourceSha: docs[i].sha256, formatNotice: '' }));
@@ -109,10 +112,10 @@ try {
     await page.waitForFunction(text => document.querySelector('textarea')?.value === text, doc.fileName);
     await field.fill(draft);
   }
-  async function holdSave(doc, status) {
+  async function holdSave(doc, status, document = doc) {
     const url = 'http://127.0.0.1:' + server.address().port + '/api/documents/' + doc.id + '/word-content';
     let release;
-    responses.set(doc.id, { status, released: new Promise(resolve => { release = resolve; }) });
+    responses.set(doc.id, { status, document, released: new Promise(resolve => { release = resolve; }) });
     const sent = page.waitForRequest(url);
     const text = await field.inputValue();
     const response = page.waitForResponse(r => r.url() === url && r.request().method() === 'PUT');
@@ -128,8 +131,12 @@ try {
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     };
   }
+  const updated = { ...letter, updatedAt: 'v2', sha256: 'b'.repeat(64) };
+  const unrelated = [plain, { ...letter, caseId: 'case_b' }, { ...letter, relPath: '移动后.docx' },
+    { ...letter, sha256: 'a'.repeat(64) }, { ...letter, updatedAt: '独立登记' }];
+  await page.evaluate(docs => { window.versions = docs; }, [letter, ...unrelated]);
   await edit(letter, '甲首稿');
-  const finishA = await holdSave(letter, 200);
+  const finishA = await holdSave(letter, 200, updated);
   await edit(plain, '乙待存');
   assert(await save.isEnabled());
   const finishB = await holdSave(plain, 200);
@@ -138,25 +145,30 @@ try {
   assert(await save.isDisabled());
   assert.equal(await field.inputValue(), '乙保存中继续编辑');
   assert.deepEqual(await page.evaluate(() => window.saved), []);
+  assert.deepEqual(await page.evaluate(() => window.versions), [updated, ...unrelated]);
   await finishB();
   assert(await save.isEnabled());
   assert.equal(await field.inputValue(), '乙保存中继续编辑');
   assert.deepEqual(await page.evaluate(() => window.saved), [plain.id]);
-  await edit(letter, '甲上一轮');
+  docs[1] = updated;
+  const preview = page.waitForRequest(r => r.url().includes('/' + letter.id + '/docx-preview'));
+  await edit(await page.evaluate(() => window.versions[0]), '甲上一轮');
+  assert.equal(new URL((await preview).url()).search, '?currentSha=' + updated.sha256);
   for (const status of [200, 409]) {
     await field.fill('甲上一轮' + status);
-    const finish = await holdSave(letter, status);
+    const finish = await holdSave(updated, status);
     await edit(plain, '乙新稿');
     assert(await save.isEnabled());
-    await edit(letter, '甲重入新稿');
+    await edit(updated, '甲重入新稿');
     assert(await save.isDisabled());
     await finish();
     assert(await save.isEnabled());
     assert.equal(await field.inputValue(), '甲重入新稿');
     assert.deepEqual(await page.evaluate(() => window.saved), [plain.id]);
     assert.equal(await page.evaluate(() => window.notices.length), 1);
+    assert.equal(await page.evaluate(() => window.updates), 2);
   }
-  const failCurrent = await holdSave(letter, 409);
+  const failCurrent = await holdSave(updated, 409);
   await failCurrent();
   assert(await save.isEnabled());
   assert.equal(await field.inputValue(), '甲重入新稿');

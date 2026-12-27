@@ -1836,6 +1836,7 @@ export const App: React.FC = () => {
                     setDocuments((prev) => prev.map((d) => (d.id === updatedDoc.id ? updatedDoc : d)));
                     setModifiedDocId(null);
                   }}
+                  onBackgroundSave={(refresh) => setDocuments((prev) => prev.map(refresh))}
                   onNotify={notify}
                 />
               </>

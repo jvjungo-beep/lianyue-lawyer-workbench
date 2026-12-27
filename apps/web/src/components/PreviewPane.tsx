@@ -36,6 +36,7 @@ interface PreviewPaneProps {
   externalModifiedNotice: boolean;
   onPageChange: (page: number) => void;
   onReparseDone: (doc: CaseDocument) => void;
+  onBackgroundSave?: (refresh: (current: CaseDocument) => CaseDocument) => void;
   onNotify: (msg: string) => void;
   onDirtyChange?: (dirty: boolean) => void;
   widthPx?: number;
@@ -49,6 +50,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   externalModifiedNotice,
   onPageChange,
   onReparseDone,
+  onBackgroundSave,
   onNotify,
   onDirtyChange,
   widthPx,
@@ -86,8 +88,9 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
 
   const isEditorDirty = (viewMode === 'word' && wordDraft !== loadedWordDraft) || (viewMode === 'office' && officeDirty);
 
-  // 同件退回预览仍可刷新。切件、卸载或重开编辑后，旧回执只能解除原件自身的保存锁。
-  useLayoutEffect(() => () => { currentWordSave.current = null; }, [doc?.id]);
+  // 同件退回预览仍可刷新。切件、换版、卸载或重开编辑后，旧回执不能再操作当前编辑器。
+  useLayoutEffect(() => () => { currentWordSave.current = null; },
+    [doc?.caseId, doc?.id, doc?.relPath, doc?.sha256, doc?.updatedAt]);
   useLayoutEffect(() => {
     if (viewMode === 'word') currentWordSave.current = null;
   }, [viewMode]);
@@ -354,7 +357,16 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       const result = isText
         ? await api.saveTextContent(targetDocId, savedDraft, sourceSha)
         : await api.saveWordContent(targetDocId, savedDraft, sourceSha);
-      if (currentWordSave.current !== request) return;
+      if (currentWordSave.current !== request) {
+        // 迟到成功只刷新仍在原版本的那条登记，重选时用新摘要。保留当前件的提示和草稿。
+        const saved = result.document;
+        if (saved.caseId === doc.caseId && saved.id === doc.id && saved.relPath === doc.relPath) {
+          onBackgroundSave?.(current =>
+            current.caseId === doc.caseId && current.id === doc.id && current.relPath === doc.relPath &&
+            current.sha256 === doc.sha256 && current.updatedAt === doc.updatedAt ? saved : current);
+        }
+        return;
+      }
       setPages(result.pages);
       setSourceSha(result.document.sha256);
       setLoadedWordDraft(savedDraft);
