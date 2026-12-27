@@ -376,3 +376,38 @@ test('N5 清理能力不可用在发布或移走原件前报错，普通两参�
   prepare.mock.restore();
   assert.equal(atomicPublishImmutableFile(target, bytes, () => {}).nlink, 1n);
 });
+
+test('N5 隔离名单链接接手件在实际清理入口保留，显式保留链接也不误认', t => {
+  const original = syncFileCleanup.unlinkSync;
+  for (const alias of [false, true]) {
+    const dir = fs.mkdtempSync(path.join(tmpDir, '隔离接手-'));
+    const file = path.join(dir, '本批');
+    const incoming = path.join(dir, '独立稿');
+    const data = Buffer.from('本批字节');
+    fs.writeFileSync(file, data);
+    if (alias) fs.linkSync(file, file + '.备份');
+    const version = syncFileIdentity(fs.statSync(file, { bigint: true }));
+    fs.writeFileSync(incoming, '另存稿');
+    const next = fs.statSync(incoming, { bigint: true });
+    const hook = t.mock.method(syncFileCleanup, 'unlinkSync', (...args: Parameters<typeof original>) => {
+      assert.equal(args[1], !alias);
+      fs.renameSync(args[0], file + '.原件');
+      fs.renameSync(incoming, args[0]);
+      assert.equal(fs.statSync(args[0]).nlink, 1);
+      original(...args);
+    });
+    try {
+      assert.throws(() => withVerifiedSyncDirectory(dir, () => {}, stable => {
+        const entry = path.join(stable, '本批');
+        discardVerifiedSyncFile(entry, version, data, alias ? entry + '.备份' : undefined);
+      }), { code: 'IMMUTABLE_PUBLISH_UNCERTAIN', statusCode: 409 });
+      assert.equal(hook.mock.callCount(), 1);
+      assert.equal(fs.statSync(file, { bigint: true }).ino, next.ino);
+      assert.equal(fs.readFileSync(file, 'utf8'), '另存稿');
+      assert.deepEqual(fs.readFileSync(file + '.原件'), data);
+      if (alias) assert.equal(syncFileIdentity(fs.statSync(file + '.备份', { bigint: true })), version);
+    } finally {
+      hook.mock.restore();
+    }
+  }
+});
