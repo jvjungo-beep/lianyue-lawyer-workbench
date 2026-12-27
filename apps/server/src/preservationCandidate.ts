@@ -20,6 +20,9 @@ const PROSE_RE = new RegExp(String.raw`(?:查封|冻结|扣押|保全)[^\n。；
 // 列表中的“财产保全担保函”是提交对象。即使提交动作在上行，也不是对财产采取保全。
 const PROCEDURAL_DEADLINE_RE = /补交|补正|补充提交|补缴|补件|(?:提交|递交).{0,12}(?:材料|申请书)|保全(?:申请材料|申请书|材料|担保(?:函|书|材料)|保险保函)|(?:申请|材料).{0,8}(?:递交|提交)期限/;
 const PRESERVATION_RELEASED_RE = /解除|解封|撤销|已到期|期满失效/;
+// 仅接回叙述递交申请这一动作的词组，不能顺带接上下一行独立裁定的法院。
+const FILING = /(?:提\s*出|递\s*交|提\s*交|撤\s*回|受\s*理|收\s*到|驳\s*回)(?:\s*了)?(?:\s*(?:上\s*述|书\s*面|口\s*头|(?:财\s*产\s*)?保\s*全))*\s*(?:申\s*请|请\s*求)(?:\s*(?:之\s*)?后)?/g;
+const FILED_AT_END = new RegExp(FILING.source + '(?=[，,]*$)');
 const PRINTED_DATE = new RegExp(DATE);
 const PRINTED_END = new RegExp(String.raw`至\s*${DATE}`);
 const IMPLEMENTED_ON = new RegExp(String.raw`^(?:已经|已|现)?于${DATE}`);
@@ -111,8 +114,10 @@ function continuesCourtAction(tail: string, next: string, afterComma: boolean) {
 
 function openRequest(value: string) {
   // 只看末次请求是否已有所请求的措施。日期、受词、冒号都不能代替该动作。
-  // “撤回保全申请”末尾的申请是名词，不支配后面法院的动作。
-  const parts = measureAction(value).split(/(?<!保全)申请|请求|要求|提请|拟请/);
+  // 提交、受理等动作的宾语是申请本身。只有在分句末尾才按已叙明的事项处理，
+  // “提出申请：…”和随后另起的“请求某院裁定…”仍要保留其请求范围。
+  const clause = measureAction(value).replace(FILED_AT_END, '');
+  const parts = clause.split(/(?<!保全)申请(?!书|材料)|请求|要求|提请|拟请/);
   return parts.length > 1 && !/查封|冻结|扣押|保全/.test(parts.at(-1)!);
 }
 
@@ -197,7 +202,9 @@ export function extractPreservationExpiries(pages: DocumentPage[]): Preservation
     // 先接回断在请求动词和受词内部的换行，避免将“申请人民法院”截读成“申请人”。
     const unwrap = (value: string) => value.replace(/\s*\n\s*/g, ' ');
     const unwrapped = text
-      .replace(/(?:申\s*请|请\s*求|要\s*求|提\s*请|拟\s*请)(?:\s*(?:(?:人\s*民\s*)?法\s*院|本\s*院))?/g, unwrap)
+      // 只接词内折行。“提出申请”与下一行“本院”之间的边界留给分句判断。
+      .replace(FILING, unwrap)
+      .replace(/(?:申\s*请|请\s*求|要\s*求|提\s*请|拟\s*请)(?:[ \t]*(?:(?:人\s*民\s*)?法\s*院|本\s*院))?/g, unwrap)
       .replace(TABLE_ROW_RE, unwrap).replace(EXPLICIT_RANGE_RE, unwrap).replace(PROSE_RE, unwrap);
     for (const sentence of unwrapped.split(/[。；;]/)) {
       extractSegments(splitPreservationClauses(joinPreservationLines(sentence)));
@@ -241,14 +248,15 @@ function splitPreservationClauses(text: string): string[] {
   for (let index = 1; index < tokens.length; index += 2) {
     const separator = tokens[index];
     const next = tokens[index + 1] || '';
-    const awaiting = !PROCEDURAL_DEADLINE_RE.test(current) && requestsMeasure(current);
+    const open = openRequest(current);
+    const awaiting = requestsMeasure(current) && (open || !PROCEDURAL_DEADLINE_RE.test(current));
     const measure = beginsMeasure(next);
     const actor = courtSubject(next);
     // 请求中的法院是受词。独立实施或另起的裁定才切断请求，不能因申请书上写了日期而切断。
     const ruling = !!actor && /^(?:已|现|依法)?(?:裁定|决定)(?:如下)?[：:]?$/.test(actor.predicate);
     const independent = ruling || (measure && (!!actor || /^(?:另行|同时|并|另)?(?:裁定|决定|已)/.test(next.trim())));
     // “提出申请，某院已冻结”中有明确实施事实，即使前文没列出申请的具体措施。
-    const issued = independent && (actor?.predicate.startsWith('已') || !openRequest(current));
+    const issued = independent && (actor?.predicate.startsWith('已') || !open);
     let separate: boolean;
     if (separator.includes('\n')) {
       separate = !awaiting || issued;
