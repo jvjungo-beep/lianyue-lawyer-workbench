@@ -73,6 +73,7 @@ export const blankLetter = () => ({
   paid: '',
   facts: '',
   lawyer: '',
+  lawyerId: '',
   firm: '',
   date: '',
   term: '',
@@ -83,6 +84,14 @@ export const blankLetter = () => ({
   confirmed: false,
 });
 export type Letter = ReturnType<typeof blankLetter>;
+// 旧草稿只存姓名，不能据此将署名绑定到今天名册中的同名人。
+export function letterLawyerMatches(
+  draft: Pick<Letter, 'lawyer' | 'lawyerId'>,
+  roster: readonly { id: string; name: string }[],
+) {
+  return !!draft.lawyerId && !!draft.lawyer &&
+    roster.some(({ id, name }) => id === draft.lawyerId && name === draft.lawyer);
+}
 export function isBlankLetter(value: Letter): boolean {
   const blank = blankLetter();
   return JSON.stringify({ ...blank, ...value }) === JSON.stringify(blank);

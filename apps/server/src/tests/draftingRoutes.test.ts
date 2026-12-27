@@ -5,6 +5,24 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
+test('律师函版本独立保留名册 ID 和署名，旧稿不推断 ID，也不改写历史正文', async (t) => {
+  process.env.CASE_STORAGE_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'letters-roster-'));
+  const { registerDraftingRoutes } = await import('../routes/drafting.js');
+  const app = Fastify();
+  t.after(() => app.close());
+  registerDraftingRoutes(app);
+  const key = { scope: '', id: randomUUID() };
+  const post = (op: string, payload: object) =>
+    app.inject({ method: 'POST', url: '/api/drafting/' + op, payload: { ...key, ...payload } });
+  const old = { body: '手写旧稿', lawyer: '示例甲' };
+  const next = { ...old, lawyerId: 'lawyer_example' };
+  assert.equal((await post('save', { version: 0, data: old })).statusCode, 200);
+  assert.equal((await post('save', { version: 1, data: next })).statusCode, 200);
+  assert.deepEqual((await post('read', { version: 1 })).json().data, old);
+  assert.deepEqual((await post('read', { version: 2 })).json().data, next);
+  assert.equal((await post('save', { version: 2, data: { ...old, lawyerId: 123 } })).statusCode, 400);
+});
+
 test('temporary draft API preserves prior versions, blocks formal export and unapproved AI', async () => {
   process.env.CASE_STORAGE_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'letters-api-'));
   const { registerDraftingRoutes } = await import('../routes/drafting.js');

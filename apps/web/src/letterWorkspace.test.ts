@@ -3,10 +3,26 @@ import assert from 'node:assert/strict';
 import { RevisionOperationGuard, runRevisionOperation } from './revision';
 import * as revisionModel from './revision';
 import {
-  blankLetter, isDraftingDirty, letterConflictDetails, saveLetterCopy, saveLetterSession,
+  blankLetter, isDraftingDirty, letterConflictDetails, letterLawyerMatches, saveLetterCopy, saveLetterSession,
   type Letter, type LetterSaveSession,
 } from './drafting';
 import * as draftingModel from './drafting';
+
+test('律师函只接受同一名册 ID 的原署名，改名后不能误选沿用旧名的他人', () => {
+  const original = { id: 'a', name: '示例甲', phone: '111' };
+  const renamed = { ...original, name: '更名甲' };
+  const other = { id: 'b', name: original.name };
+  const draft = { ...blankLetter(), lawyer: original.name, lawyerId: original.id };
+  assert.equal(letterLawyerMatches(draft, []), false);
+  assert.equal(letterLawyerMatches(draft, [renamed]), false);
+  assert.equal(letterLawyerMatches(draft, [other]), false);
+  assert.equal(letterLawyerMatches(draft, [renamed, other]), false);
+  assert.equal(letterLawyerMatches({ ...draft, lawyerId: '' }, [original]), false);
+  const phoneChanged = { ...original, phone: '222' };
+  assert.equal(letterLawyerMatches(draft, [other, phoneChanged]), true);
+  assert.equal(letterLawyerMatches({ ...draft, lawyer: renamed.name }, [renamed, other]), true);
+  assert.equal(letterLawyerMatches({ ...draft, lawyerId: other.id }, [renamed, other]), true);
+});
 
 test('Letter inFlightRef 同步拒绝重入，旧 finally 不得解锁新请求', () => {
   const Lock = (revisionModel as unknown as { LatestOperationLock?: new () => {

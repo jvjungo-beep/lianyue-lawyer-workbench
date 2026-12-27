@@ -33,6 +33,7 @@ const draft = z
     term: text,
     facts: text,
     lawyer: text,
+    lawyerId: z.string().max(180),
     firm: text,
     date: text,
     tone: text,

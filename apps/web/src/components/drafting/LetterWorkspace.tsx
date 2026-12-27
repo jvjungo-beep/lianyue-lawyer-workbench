@@ -26,6 +26,7 @@ import {
   LETTER_BODY_LIMIT,
   letterConflictDetails,
   letterFactIssue,
+  letterLawyerMatches,
   LETTER_FACT_LIMIT,
   protectedAfterEdit,
   mergeLines,
@@ -48,6 +49,13 @@ import './letter.css';
 
 type Props = { current: CaseProfile | null; close: () => void };
 const errorText = (e: unknown) => (e instanceof Error ? e.message : '操作失败');
+async function readLawyers() {
+  try {
+    return await api.listLawyers();
+  } catch (e) {
+    throw Error('读取律师名册失败，请重试。' + errorText(e));
+  }
+}
 export function LetterWorkspace({ current, close }: Props) {
   const [scope, setScope] = useState(current?.caseId || '');
   return createPortal(<Editor key={scope} {...{ scope, current, close, setScope }} />, document.body);
@@ -60,7 +68,7 @@ function Editor({
 }: Props & { scope: string; setScope: (v: string) => void }) {
   const [d, set] = useState(blankLetter),
     [meta, setMeta] = useState<Awaited<ReturnType<typeof service.list>>>(),
-    [lawyers, setLawyers] = useState<LawyerProfile[]>([]),
+    [lawyers, setLawyers] = useState<LawyerProfile[]>(),
     [busy, loading] = useState(''),
     [err, error] = useState(''),
     [saved, status] = useState('新草稿'),
@@ -95,14 +103,14 @@ function Editor({
   const factIssue = letterFactIssue(d.facts);
   const suggestionIssue = suggest && letterSuggestionIssue(suggest);
   const saveDisabled = !!busy || !!conflict || !!factIssue;
+  const signerSelected = letterLawyerMatches(d, lawyers ?? []);
   const ready = !!(
     !factIssue &&
     d.sender.trim() &&
     d.recipient.trim() &&
     d.sender.trim() !== d.recipient.trim() &&
     d.facts.trim() &&
-    d.lawyer &&
-    lawyers.some((l) => l.name === d.lawyer) &&
+    signerSelected &&
     d.firm.trim() &&
     d.date.trim() &&
     d.term.trim() &&
@@ -133,11 +141,17 @@ function Editor({
     aiOperation.current = restartRevisionOperation(aiOperation.current);
     loading('');
     refresh().catch((e) => error(errorText(e)));
-    api
-      .listLawyers()
-      .then(setLawyers)
-      .catch((e) => error(errorText(e)));
+    let active = true;
+    readLawyers().then(
+      (list) => { if (active) setLawyers(list); },
+      (e) => {
+        if (!active) return;
+        setLawyers([]);
+        error(errorText(e));
+      },
+    );
     return () => {
+      active = false;
       mounted.current = false;
       inFlightRef.current.invalidate();
       aiOperation.current.dispose();
@@ -247,6 +261,20 @@ function Editor({
   function edit(body: string) {
     change({ body, protectedLines: protectedAfterEdit(d.body, body, d.protectedLines) });
   }
+  function runCompose(label: string, action: () => Promise<void>) {
+    run('核对律师名册', async () => {
+      const guard = aiOperation.current;
+      const revision = guard.contentRevision;
+      const list = await readLawyers();
+      if (!mounted.current || guard !== aiOperation.current) return;
+      if (latest.current !== d || guard.contentRevision !== revision)
+        throw Error('起草信息已变化，已保留修改。请重新起草。');
+      setLawyers(list);
+      if (!letterLawyerMatches(d, list)) return;
+      loading(label);
+      await action();
+    });
+  }
   function requestAI(mode: 'rewrite' | 'compose' | 'extract') {
     const from = range?.[0] ?? 0,
       to = range?.[1] ?? d.body.length;
@@ -272,7 +300,8 @@ function Editor({
       )
     )
       return;
-    run('模型处理中', async () => {
+    const start = mode === 'compose' ? runCompose : run;
+    start('模型处理中', async () => {
       const effort = mode === 'compose'
         ? (composeDeepThinking ? 'high' : 'off')
         : mode === 'rewrite'
@@ -698,17 +727,32 @@ function Editor({
                 {field('firm', '律所全称')}
                 <label>
                   经办律师
-                  <select value={d.lawyer} onChange={(e) => change({ lawyer: e.target.value })}>
+                  <select
+                    value={signerSelected ? d.lawyerId : ''}
+                    onChange={(e) => {
+                      const selected = lawyers?.find((l) => l.id === e.target.value);
+                      change({ lawyerId: selected?.id ?? '', lawyer: selected?.name ?? '' });
+                    }}
+                  >
                     <option value="">选择名册律师</option>
-                    {lawyers.map((l) => (
-                      <option key={l.id} value={l.name}>
+                    {lawyers?.map((l) => (
+                      <option key={l.id} value={l.id}>
                         {l.name}
+                        {lawyers.some((other) => other.id !== l.id && other.name === l.name) && ' · ' + l.id}
                       </option>
                     ))}
                   </select>
                 </label>
-                {!lawyers.length && (
-                  <small>名册暂无律师，可先在中栏手写内部草稿。名册在设置的委托手续档案中维护。</small>
+                {lawyers && d.lawyer && !signerSelected && (
+                  <small role="alert">原署名“{d.lawyer}”与当前名册无法对应。重新起草前请重新选择经办律师并核对信息。</small>
+                )}
+                {lawyers && !lawyers.length && (
+                  <small>
+                    暂无可选律师，可先在中栏手写内部草稿。名册在设置的委托手续档案中维护。
+                    <button onClick={() => run('读取律师名册', async () => setLawyers(await readLawyers()))}>
+                      重新读取名册
+                    </button>
+                  </small>
                 )}
                 {field('date', '落款日期', '年 月 日')}
                 <label>
@@ -733,11 +777,12 @@ function Editor({
                     <button
                       className="lw-primary"
                       disabled={!ready}
-                      onClick={() => {
-                        remember(compose(d));
-                        change({ body: compose(d) });
+                      onClick={() => runCompose('本机起草', async () => {
+                        const body = compose(d);
+                        remember(body);
+                        change({ body });
                         showReview(true);
-                      }}
+                      })}
                     >
                       本机起草
                       <ArrowRight />
