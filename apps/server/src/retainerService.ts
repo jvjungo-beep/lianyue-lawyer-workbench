@@ -503,9 +503,7 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
       partyType = request.partyType;
     }
     defendant = requiredText(request.defendant, '对方当事人');
-    if (defendant === '对方当事人' || defendant === '对方') throw new RetainerInputError('对方当事人必须填写真实名称，不能使用占位文字');
     cause = requiredText(request.cause, '民事案由');
-    if (cause === '案由' || cause === '民事案件') throw new RetainerInputError('民事案由必须填写真实案由，不能使用占位文字');
   } else if (request.caseType === 'criminal') {
     defendant = requiredText(partyNames.defendant, '犯罪嫌疑人/被告人');
     // 罪名与本人关系已在两版共用的事实校验中核对。

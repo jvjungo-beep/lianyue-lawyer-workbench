@@ -155,7 +155,7 @@ export function resolveRetainerPartyNames(request: Partial<RetainerGenerateReque
   const singlePair = request.caseType === 'criminal' && clients.length === 1 && opponents.length === 1;
   return {
     plaintiff: singlePair ? clients[0] : plaintiff, defendant: singlePair ? opponents[0] : defendant,
-    clientCount: clients.length, opponentCount: opponents.length
+    clients, opponents
   };
 }
 
@@ -169,15 +169,27 @@ export function collectRetainerFactIssues(request: Partial<RetainerGenerateReque
       issues.push(issue('secondInstanceFee', '二审阶段律师费', '二审阶段律师费仅适用于民事固定收费，请清空该字段或改选民事委托'));
     }
   }
-  const { plaintiff, defendant, clientCount, opponentCount } = names;
-  if (plaintiff && !clientCount) issues.push(issue('plaintiff', '委托方', '委托方名单不能只有分隔符，请填写真实名称'));
-  if (request.caseType === 'criminal' && clientCount > 1) {
+  const { plaintiff, defendant, clients, opponents } = names;
+  if (plaintiff && !clients.length) issues.push(issue('plaintiff', '委托方', '委托方名单不能只有分隔符，请填写真实名称'));
+  if (clients.some(isPlaceholder)) {
+    issues.push(issue('plaintiff', '委托方', '委托方不能为空或使用占位内容，必须依据真实案件事实填写'));
+  }
+  if (request.caseType === 'criminal' && clients.length > 1) {
     issues.push(issue('plaintiff', '委托方', '刑事签约方只能填写一人，请核对委托人身份'));
   }
   if (request.caseType === 'legal_counsel') return issues;
-  if (defendant && !opponentCount) {
-    const label = request.caseType === 'criminal' ? '犯罪嫌疑人/被告人' : '对方当事人';
+  const label = request.caseType === 'criminal' ? '犯罪嫌疑人/被告人' : '对方当事人';
+  if (defendant && !opponents.length) {
     issues.push(issue('defendant', label, label + '名单不能只有分隔符，请填写真实名称'));
+  } else if (!defendant || opponents.some(isPlaceholder)) {
+    issues.push(issue('defendant', label, label + '不能为空或使用占位内容，必须依据真实案件事实填写'));
+  } else if (request.caseType === 'civil' && opponents.some((name) => name === '对方当事人' || name === '对方')) {
+    issues.push(issue('defendant', label, '对方当事人必须填写真实名称，不能使用占位文字'));
+  }
+  if (request.caseType === 'civil') {
+    const cause = text(request.cause);
+    if (isPlaceholder(cause)) issues.push(issue('cause', '案由', '民事案由不能为空或使用占位内容，必须依据真实案件事实填写'));
+    else if (cause === '案由' || cause === '民事案件') issues.push(issue('cause', '案由', '民事案由必须填写真实案由，不能使用占位文字'));
   }
   const caseNoIssue = retainerCaseNoIssue(request.caseNo);
   if (caseNoIssue) issues.push(caseNoIssue);
@@ -185,7 +197,7 @@ export function collectRetainerFactIssues(request: Partial<RetainerGenerateReque
   const includesCertificate = request.documentKinds === undefined ||
     (Array.isArray(request.documentKinds) && request.documentKinds.includes('legal_rep_certificate'));
   if (request.caseType === 'civil' && request.partyType === 'organization' && !request.parties?.length &&
-      includesCertificate && clientCount > 1) {
+      includesCertificate && clients.length > 1) {
     issues.push(issue('parties', '当事人明细', '多位委托方出具法定代表人身份证明，请按委托方名单预填当事人明细，逐人核对主体类型'));
   }
   if (request.caseType !== 'criminal') return issues;
@@ -250,12 +262,12 @@ export function collectRetainerFieldIssues(input: Partial<RetainerGenerateReques
   issues.push(...collectRetainerFactIssues(request, names));
   const parties = Array.isArray(request.parties) ? request.parties : [];
   validateParties(request.parties, caseType || '', add);
-  const { plaintiff, defendant } = names;
+  const { plaintiff } = names;
   const mergedParties = parties.map((party) => text((party as RetainerPartyLike)?.name)).filter((name) => !isPlaceholder(name)).join('、');
   const partiesUsable = parties.length > 0 && mergedParties.length > 0 &&
     parties.every((party) => !isPlaceholder(text((party as RetainerPartyLike)?.name)));
   if (!partiesUsable) {
-    if (isPlaceholder(plaintiff)) add(issue('plaintiff', '委托方', '委托方不能为空或使用占位内容，必须依据真实案件事实填写'));
+    if (!plaintiff) add(issue('plaintiff', '委托方', '委托方不能为空或使用占位内容，必须依据真实案件事实填写'));
   } else if (plaintiff && plaintiff !== mergedParties) {
     add(issue('plaintiff', '委托方', `委托方名称与逐人结构化当事人不一致：${plaintiff} ≠ ${mergedParties}；请逐人填写后由系统合并，不得丢名或并名`));
   }
@@ -276,15 +288,9 @@ export function collectRetainerFieldIssues(input: Partial<RetainerGenerateReques
     } else if (partyType !== 'individual' && partyType !== 'organization') {
       add(issue('partyType', '主体类型', '民事委托方主体类型必须明确选择 individual 或 organization'));
     }
-    if (isPlaceholder(defendant)) add(issue('defendant', '对方当事人', '对方当事人不能为空或使用占位内容，必须依据真实案件事实填写'));
-    else if (defendant === '对方当事人' || defendant === '对方') add(issue('defendant', '对方当事人', '对方当事人必须填写真实名称，不能使用占位文字'));
-    const cause = text(request.cause);
-    if (isPlaceholder(cause)) add(issue('cause', '案由', '民事案由不能为空或使用占位内容，必须依据真实案件事实填写'));
-    else if (cause === '案由' || cause === '民事案件') add(issue('cause', '案由', '民事案由必须填写真实案由，不能使用占位文字'));
     if (isPlaceholder(text(request.stage))) add(issue('stage', '代理阶段', '代理阶段不能为空或使用占位内容，必须依据真实案件事实填写'));
     if (!hasFee && !(letterOnly && !hasFee)) add(issue('feeAmount', '律师费', '固定律师费金额不能为空'));
   } else if (caseType === 'criminal') {
-    if (isPlaceholder(defendant)) add(issue('defendant', '犯罪嫌疑人/被告人', '犯罪嫌疑人/被告人的姓名不能为空或使用占位内容，必须依据真实案件事实填写'));
     if (isPlaceholder(text(request.stage))) add(issue('stage', '代理阶段', '代理阶段不能为空或使用占位内容，必须依据真实案件事实填写'));
     if (!hasFee) add(issue('feeAmount', '律师费', '固定律师费金额不能为空'));
   } else if (caseType === 'legal_counsel') {

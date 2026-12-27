@@ -167,6 +167,36 @@ test('两版出件与预检均拒绝空名单和刑事多签约方，保留民�
   }
 });
 
+test('预检和两版逐人核对占位姓名，民事对方与案由使用同一规则', async () => {
+  const criminal = { ...letter, caseType: 'criminal', cause: undefined, crime: '盗窃罪', feeAmount: '8000', documentKinds: ['criminal_authorization'] };
+  for (const contentVersion of ['legacy', '342']) {
+    const ctx = fixture();
+    for (const [payload, field] of [
+      [{ ...letter, defendant: '对方当事人、' }, 'defendant'], [{ ...letter, defendant: '；对方' }, 'defendant'],
+      [{ ...letter, defendant: '合成甲; 对方当事人' }, 'defendant'], [{ ...letter, defendant: '对方' }, 'defendant'],
+      [{ ...letter, plaintiff: '待核实、' }, 'plaintiff'], [{ ...letter, plaintiff: '合成甲、待补充' }, 'plaintiff'],
+      [{ ...letter, cause: '案由' }, 'cause'], [{ ...letter, cause: '民事案件' }, 'cause'],
+      [{ ...criminal, defendant: '合成丙\r\n待核实' }, 'defendant'],
+      [{ ...criminal, plaintiff: '；待填' }, 'plaintiff'],
+      [{ ...letter, caseType: 'legal_counsel', plaintiff: '合成甲；待核实' }, 'plaintiff']
+    ] as const) {
+      const input = { ...payload, contentVersion };
+      const check = await ctx.validate(input);
+      assert.equal(check.json().issues[0]?.field, field, check.body);
+      const result = await ctx.generate(input);
+      assert.equal(result.statusCode, 400, result.body);
+      assert.equal(result.json().fieldPaths[0]?.field, field);
+    }
+    ctx.untouched();
+    const input = { ...letter, contentVersion, plaintiff: '合成甲，乙有限公司', defendant: '合成对方、合成丁' };
+    assert.equal((await ctx.validate(input)).json().ok, true);
+    const ok = await ctx.generate(input);
+    assert.equal(ok.statusCode, 200, ok.body);
+    const doc = await mammoth.extractRawText({ path: path.join(ctx.rootPath, ok.json().files[0].relPath) });
+    assert.ok(doc.value.includes(input.plaintiff) && doc.value.includes(input.defendant));
+  }
+});
+
 test('刑事双方各一人时按有效姓名核对本人关系，授权书与留痕去掉空分隔项', async () => {
   const client = '合成陈甲';
   const other = '合成吴乙';
