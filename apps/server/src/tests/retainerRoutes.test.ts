@@ -823,3 +823,42 @@ test('342 附加程序性文书按实选汇总办案机关，混选草稿只提�
     }
   }
 });
+
+test('M5-27 旧案经明确登记、独立子案均能预检出件，父案不可借用子案目录', async () => {
+  const { registerExistingCaseFolder } = await import('../caseManager.js');
+  const { saveCaseRow } = await import('../db.js');
+  const parent = createNewCase({ caseName: '合成委托父案' });
+  const child = createNewCase({ caseName: '合成委托子案', parentDir: parent.rootPath });
+  const old = { caseId: 'case_acd50001', rootPath: fs.mkdtempSync(path.join(tmp, 'old-')) };
+  saveCaseRow({ ...parent.profile, caseId: old.caseId }, old.rootPath, true);
+  const send = (id: string, action: string, data = {}) => app.inject({
+    method: 'POST', url: '/api/cases/' + id + '/retainer/' + action,
+    payload: { ...letter, ...data }
+  });
+  for (const action of ['validate', 'generate']) {
+    assert.equal((await send(old.caseId, action)).statusCode, 409);
+    assert.equal((await send(parent.profile.caseId, action, { targetDir: child.rootPath })).statusCode, 409);
+  }
+  assert.deepEqual(fs.readdirSync(old.rootPath), []);
+  assert.deepEqual(listDocuments(parent.profile.caseId), []);
+  registerExistingCaseFolder({
+    rootPath: old.rootPath, caseName: '合成委托旧案', businessCategory: 'civil', manualOverride: true
+  }, { watch: false });
+  for (const { caseId, rootPath } of [old, { caseId: child.profile.caseId, rootPath: child.rootPath }]) {
+    for (const contentVersion of ['legacy', '342']) {
+      const check = (await send(caseId, 'validate', { contentVersion, includeIntakeProfile: true })).json();
+      assert.equal(check.ok, true);
+      const { expectedDirectory, expectedTarget } = check.target;
+      assert.ok(expectedDirectory && expectedTarget);
+      const generated = await send(caseId, 'generate', {
+        contentVersion, expectedDirectory, expectedTarget, expectedProfile: check.intakeProfile
+      });
+      assert.equal(generated.statusCode, 200, generated.body);
+      const file = generated.json().files[0];
+      const { value } = await mammoth.extractRawText({ path: path.join(rootPath, file.relPath) });
+      assert.match(value, /合成丙/);
+    }
+    assert.equal(listDocuments(caseId).length, 2);
+    assert.equal(listTemplateGenerationRecords(caseId, rootPath).length, 2);
+  }
+});
