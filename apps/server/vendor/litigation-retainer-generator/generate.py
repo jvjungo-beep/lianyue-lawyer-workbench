@@ -600,15 +600,14 @@ def ensure_templates(profile: str = None):
 
 
 def _normalize_stages(stage_text: str, version="legacy"):
-    parts = re.split(r"[、,，;；/]+" if version == "342" else r"[、,，;；]+", stage_text or "")
+    parts = re.split(r"[、,，;；/]" if version == "342" else r"[、,，;；]", stage_text or "")
     stages = []
     for part in parts:
+        for segment in re.split(r"[\r\n／/|]+", part.strip()):
+            label = re.sub(r"(?:阶段)+$", "", re.sub(r"\s+", "", segment))
+            if _is_placeholder(label) or label in {"待定", "暂缺", "占位"}:
+                raise ValidationError("代理阶段不能为空或使用占位内容，请逐项核对真实代理阶段")
         stage = part.strip().removesuffix("阶段").strip()
-        label = re.sub(r"(?:阶段)+$", "", re.sub(r"\s+", "", stage))
-        if _is_placeholder(label) or re.search(
-            r"(?:^|[／/|])(?:待填|待补充|待核实|待定|暂缺|占位)(?:阶段)*(?:$|[／/|])", label
-        ):
-            raise ValidationError("代理阶段不能为空或使用占位内容，请逐项核对真实代理阶段")
         stages.append(stage.replace("申请再审", "再审") if version == "legacy" else stage)
     return stages
 

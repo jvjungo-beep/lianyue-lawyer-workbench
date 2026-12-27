@@ -197,7 +197,7 @@ test('3.4.2 刑事与常顾预检、直接生成均拒绝当事人明细，省�
 test('M5-35 两版逐项核对代理阶段，拒绝被清洗为空的项目，保留自由填写', async () => {
   const ctx = fixture();
   const input = { ...letter, contentVersion: '342', includeIntakeProfile: true };
-  for (const stage of ['阶段', '、、', '阶段、 / 仲裁阶段，和解磋商；', '待填阶段', '一审/待填阶段', '阶段 、 阶段，,；; / \n阶段阶段']) {
+  for (const stage of ['阶段', '一审\n待填阶段', '一审、、二审', '、、', '阶段、 / 仲裁阶段，和解磋商；', '待填阶段', '一审/待填阶段', '阶段 、 阶段，,；; / \n阶段阶段']) {
     const check = (await ctx.validate({ ...input, stage })).json();
     assert.equal(check.ok, false);
     assert.deepEqual(check.issues.map((item: { field: string }) => item.field), ['stage']);
@@ -207,7 +207,7 @@ test('M5-35 两版逐项核对代理阶段，拒绝被清洗为空的项目，�
     assert.match(generated.json().message, /代理阶段不能为空/);
   }
   ctx.untouched();
-  for (const stage of ['阶段', '待填阶段', '一审、待核实阶段', '待补充阶段，二审']) {
+  for (const stage of ['阶段', '/', '一审\n待填阶段', '一审、、二审', '待填阶段', '一审、待核实阶段', '待补充阶段，二审']) {
     const legacy = { ...letter, contentVersion: 'legacy', stage };
     assert.equal((await ctx.validate(legacy)).json().issues[0]?.field, 'stage');
     assert.equal((await ctx.generate(legacy)).statusCode, 400);
@@ -219,6 +219,10 @@ test('M5-35 两版逐项核对代理阶段，拒绝被清洗为空的项目，�
     const generated = await ctx.generate({ ...input, stage });
     assert.equal(generated.statusCode, 200, generated.body);
     assert.equal(generated.json().files.length, 1);
+    const { recordId, files } = generated.json();
+    assert.equal(ctx.records().find((record) => record.id === recordId)?.inputsSnapshot.stage, stage);
+    const doc = await mammoth.extractRawText({ path: path.join(ctx.rootPath, files[0].relPath) });
+    assert.ok(doc.value.includes(stage.split('，')[0]), doc.value);
   }
 });
 
