@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { CaseDocument, RetainerGeneratedFile, RetainerTemplateGenerationRecord } from '@litigation/shared';
 import { verifyCaseDirectory } from './caseDirectoryGuard.js';
 import { inspectSafeCasePath, readSafeCaseFile } from './caseFiles.js';
-import { getDb, getDocument } from './db.js';
+import { getDb, getDocument, withDocumentTransaction } from './db.js';
 import { readLegacyTemplateGenerationRecords, templateGenerationRecordsDir } from './templateRegistry.js';
 
 type Output = RetainerGeneratedFile & { sha256?: string };
@@ -110,7 +110,8 @@ function localSource(doc: CaseDocument, link: string) {
   const rows = getDb().prepare(`SELECT id, output_files_json, template_snapshot_json, batch_dir_rel_path
     FROM template_generation_records WHERE case_id=?`).all(doc.caseId);
   for (const row of rows) {
-    const templateMatches = doc.docType && doc.parseMethod === 'manual' &&
+    // 重登记及编辑会刷新 parseMethod，不能因此丢掉原有的同案批次线索。
+    const templateMatches = doc.docType &&
       pathKey(String(row.batch_dir_rel_path)) === pathKey(doc.folderPath) &&
       historicalArray(row.template_snapshot_json).some(item => {
         if (!item || typeof item !== 'object') return false;
@@ -137,6 +138,47 @@ function localSource(doc: CaseDocument, link: string) {
     if (templateMatches && (!elsewhere || unresolved)) protect = true;
   }
   return { source, exact: !!source.batches.size, protect: protect || sameVersion, sameVersion };
+}
+
+function collectLegacy(source: ReturnType<typeof generationVersions>, caseId: string, rootPath: string) {
+  for (const record of readLegacyTemplateGenerationRecords(caseId, rootPath, [], { separate: true })) {
+    for (const item of record.outputFiles) source.collect(record.id, item);
+  }
+}
+
+/** 同号换稿前保留可核实的旧链接。只用换稿前的登记与独立的历史版本互证，不从新稿认领。 */
+export function withRetainerDownloadEvidence<T>(doc: CaseDocument | null, rootPath: string, write: () => T): T {
+  if (!doc || doc.ext.toLowerCase() !== '.docx' || !/^doc_[a-f0-9]{8}$/.test(doc.id) ||
+      !fs.existsSync(templateGenerationRecordsDir(rootPath)) || lookup(doc)) return write();
+  const local = localSource(doc, '/api/documents/' + doc.id + '/raw?download=1');
+  // 已有精确本机链接即不会退回普通取件。只保护仍依赖旧 JSON 辨认的登记。
+  if (local.exact) return write();
+  const targetDir = path.dirname(path.resolve(rootPath, doc.relPath));
+  let checked;
+  try {
+    checked = verifyCaseDirectory(doc.caseId, { targetDir });
+  } catch (error) {
+    if (!local.protect) return write();
+    throw error;
+  }
+  if (checked.rootPath !== rootPath || !checked.targetInsideCase) {
+    if (local.protect) changed();
+    return write();
+  }
+  collectLegacy(local.source, doc.caseId, rootPath);
+  const versions = new Set(local.source.digests());
+  if (versions.size > 1) changed();
+  if (!versions.has(doc.sha256.toLowerCase())) return write();
+  verifyCaseDirectory(doc.caseId, {
+    targetDir, expectedDirectory: checked.directoryToken, expectedTarget: checked.targetToken
+  });
+  return withDocumentTransaction(() => {
+    const previous = getDocument(doc.id);
+    if (!previous || previous.caseId !== doc.caseId || previous.relPath !== doc.relPath ||
+        previous.sha256 !== doc.sha256) changed();
+    remember(doc);
+    return write();
+  });
 }
 
 export function readRetainerDownload(
@@ -166,19 +208,14 @@ export function readRetainerDownload(
   }
   // 重新登记及正文保存可以复用 doc_retainer_ 号。两类编号都要查旧 JSON，包括本机已知链接的残缺行。
   const { source } = local;
-  if (hasLegacy) {
-    for (const record of readLegacyTemplateGenerationRecords(doc.caseId, rootPath, [], { separate: true })) {
-      for (const item of record.outputFiles) source.collect(record.id, item);
-    }
-  }
+  if (hasLegacy) collectLegacy(source, doc.caseId, rootPath);
   if (!known && !source.batches.size) return;
   const sha = doc.sha256.toLowerCase();
   const current = preview?.currentSha !== undefined;
   if (current) {
-    // 仅供当前稿内联预览。不能用重复参数、下载参数或失效版本取件，不能据此补记原件。
+    // 包括只有批次线索的登记，也只允许核实当前稿内联预览。不得借此下载或补记原件。
     if (preview.download !== undefined || typeof preview.currentSha !== 'string' ||
-        !/^[a-f0-9]{64}$/.test(preview.currentSha) || preview.currentSha !== sha ||
-        !(marked || saved || source.batches.size)) changed();
+        !/^[a-f0-9]{64}$/.test(preview.currentSha) || preview.currentSha !== sha) changed();
   } else {
     const versions = source.digests();
     if (saved) versions.push(saved.sha256);

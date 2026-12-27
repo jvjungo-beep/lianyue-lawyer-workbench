@@ -4,6 +4,7 @@ import mammoth from 'mammoth';
 import { Document, Packer, Paragraph, TextRun } from 'docx';
 import type { CaseDocument, DocumentPage } from '@litigation/shared';
 import { getCaseRow, getDocumentAtPath, getDocumentPages, upsertDocument } from './db.js';
+import { withRetainerDownloadEvidence } from './retainerDownload.js';
 import { commitDocumentBuffer, parseDocumentForUse, resolveWordDocument, storeParsedDocumentResult } from './documentAccess.js';
 import {
   DocumentConflictError,
@@ -55,7 +56,7 @@ export async function registerCaseFile(caseId: string, relPath: string, options:
     createdAt: registered?.createdAt ?? now,
     updatedAt: now
   };
-  upsertDocument(doc);
+  withRetainerDownloadEvidence(registered, row.rootPath, () => upsertDocument(doc));
   const cacheDir = path.join(row.rootPath, '.litigation_index');
   inspectSafeCasePath(row.rootPath, '.litigation_index', 'directory', 'createParents');
   try {
