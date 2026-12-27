@@ -742,3 +742,40 @@ test('预检复用案内机关与各版本模板目录，显式空机关不回�
   assert.ok(doc.value.includes(letter.court));
   assert.deepEqual(ctx.records()[0].inputsSnapshot.proceduralTemplateIds, ['A8']);
 });
+
+test('342 附加程序性文书按实选汇总办案机关，混选草稿只提示一次，档案和显式机关均可用', async () => {
+  const ctx = fixture();
+  const base = { ...letter, contentVersion: '342', court: '', documentKinds: ['client_checklist'], feeAmount: '1000' };
+  const attachment = { proceduralTemplateIds: ['A1'] };
+  const organization = {
+    plaintiff: '合成组织', partyType: 'organization', documentKinds: ['legal_rep_certificate'],
+    parties: [{ name: '合成组织', partyType: 'organization', creditCode: 'TEST-ORG', legalRep: '合成代表', legalRepPosition: '合成主管' }],
+    proceduralTemplateIds: ['B1', 'D1']
+  };
+  for (const [patch, court, courtUses] of [
+    [{}, null, 0], [attachment, null, 1], [organization, null, 2],
+    [{ ...attachment, documentKinds: ['client_checklist', 'law_firm_letter'] }, null, 2],
+    [{ ...attachment, court: undefined }, letter.court, 1],
+    [{ ...attachment, court: '合成另案法院' }, '合成另案法院', 1]
+  ] as const) {
+    const input = { ...base, ...patch };
+    assert.equal((await ctx.validate(input)).json().ok, true);
+    const result = await ctx.generate(input);
+    assert.equal(result.statusCode, 200, result.body);
+    const { files, pendingItems, recordId } = result.json();
+    assert.equal(ctx.records().find((record) => record.id === recordId)?.inputsSnapshot.court, court);
+    const courtFiles = files.filter(({ kind }: { kind: string }) => kind === 'law_firm_letter' || kind === 'procedural');
+    assert.equal(courtFiles.length, courtUses);
+    for (const file of courtFiles) {
+      const doc = await mammoth.extractRawText({ path: path.join(ctx.rootPath, file.relPath) });
+      assert.ok(doc.value.includes(court ?? '______人民法院'));
+    }
+    if (!court && courtUses) {
+      assert.equal(pendingItems.length, 1);
+      assert.match(pendingItems[0], /办案机关.*附加程序性文书/);
+      assert.equal(pendingItems[0].includes('律师事务所函'), input.documentKinds.includes('law_firm_letter'));
+    } else {
+      assert.deepEqual(pendingItems, []);
+    }
+  }
+});

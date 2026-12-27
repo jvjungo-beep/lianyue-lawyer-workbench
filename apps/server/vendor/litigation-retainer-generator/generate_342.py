@@ -487,8 +487,14 @@ def generate_342(inp, out_dir):
             pending.append(f'律师 {name} 的手机号为空，已留空待补')
     if norm['case_type'] == 'criminal':
         pending.extend(legacy._criminal_pending_items(norm['input'], selected_kinds))
-    if 'law_firm_letter' in selected_kinds and legacy._is_placeholder(norm['input']['court']):
-        pending.append('补充办案机关后再出具律师事务所函正式签署版')
+    if legacy._is_placeholder(norm['input']['court']):
+        court_docs = []
+        if 'law_firm_letter' in selected_kinds:
+            court_docs.append('律师事务所函')
+        if proc_ids:
+            court_docs.append('附加程序性文书')
+        if court_docs:
+            pending.append('补充办案机关后再出具' + '和'.join(court_docs) + '正式签署版')
     # 所函可能在立案前单独出具，仅合同及授权书提示补案号。
     numbered = {'civil_contract', 'civil_contract_org', 'civil_authorization', 'civil_authorization_org',
                 'criminal_contract', 'criminal_authorization'}
