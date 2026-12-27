@@ -62,10 +62,16 @@ test('M6-53、54 收件确认后只登记已选的现行安排和明示期限', 
 test('M6-54 补交材料、请求查封和法院措施分开，申请人身份不吞同句多个对象', async () => {
   const home = '另对被申请人乙方名下房产采取查封措施，期限至2028年4月19日';
   const bank = '同时对申请人甲方银行账户采取冻结措施，从2027年3月9日（含）至2028年3月10日（含）';
+  const dated = '申请人甲于2027年11月19日请求';
+  const asked = dated + '：\n合成市云湖区人民法院裁定冻结乙方银行存款，期限至2028年3月10日';
   const houseOnly = [['2028-04-19', '不动产']];
   const both = [...houseOnly, ['2028-03-10', '银行存款']];
   for (const { text, expected, skip } of [
     { text: '请补交财产保全申请材料，' + home, expected: houseOnly },
+    { text: asked, expected: [] }, { text: asked, expected: [], skip: true },
+    { text: asked + '，本院已查封乙方房产，期限至2028年4月19日', expected: houseOnly },
+    { text: dated + '人民法院\n查封乙方房产，期限至2028年4月19日，本院已冻结乙方银行存款，期限至2028年3月10日',
+      expected: both.slice(1) },
     { text: '请补交财产保全申请材料，' + home + '，' + bank, expected: both },
     { text: '请补交财产保全申请材料，' + home + '，' + bank.replace('2027', '2029'), expected: houseOnly },
     { text: '申请人甲请求查封乙方房产，期限至2028年4月19日，本院依法冻结被申请人银行存款，期限至2028年3月10日',

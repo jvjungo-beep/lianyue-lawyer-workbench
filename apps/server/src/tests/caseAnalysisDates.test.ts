@@ -453,3 +453,34 @@ test('M6-54 法院另行实施的措施不受前项请求约束，法院作为�
   const [issued] = expiries('申请人乙请求\n' + name + '依法' + house + '，本院已' + bank);
   assert.equal(issued.preservationCourt, undefined);
 });
+
+test('M6-54 申请日期和软换行不结束请求，已实施的相邻措施仍各取本项期限', () => {
+  const court = '合成市云湖区人民法院';
+  const bank = '冻结被申请人乙银行存款，期限至2028年3月10日';
+  const house = '查封乙名下房产，期限至2028年4月19日';
+  const when = '于2027年11月19日';
+  for (const [lead, action] of [
+    ['请求', court + '依法' + bank], [when + '请求', court + '依法' + bank],
+    [when + '请求：', court + '裁定' + bank], ['请求' + when, court + '依法' + bank],
+    ['请求：于2027-11-19前', court + '裁定' + bank], ['请求' + court + when, bank],
+    [when + '请求人民法院', bank], [when + '请求', when + bank]
+  ]) {
+    for (const fold of ['', '\n', '\r\n  ']) {
+      const request = '申请人甲' + lead + fold + action;
+      assert.deepEqual(expiries(request), [], request);
+      assert.deepEqual(expiries(request + '，\n同时' + house), [], request);
+      for (const text of [request + '，' + court + '已' + house, court + '已' + house + '，' + request]) {
+        const rows = expiries(text);
+        assert.deepEqual(rows.map(r => [r.eventDate, r.propertySummary, r.preservationCourt, r.quote]),
+          [['2028-04-19', '不动产', court, court + '已' + house]], text);
+      }
+    }
+  }
+  const active = court + '已于2027年11月19日' + bank;
+  for (const filing of ['向本院申请保全', '向本院提出申请', '提出财产保全请求']) {
+    for (const separator of ['，', '\n']) {
+      const text = '申请人甲' + when + filing + separator + active;
+      assert.deepEqual(expiries(text), expiries(active), text);
+    }
+  }
+});
