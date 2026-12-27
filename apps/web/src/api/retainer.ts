@@ -16,7 +16,7 @@ import type {
   RetainerTemplateGenerationRecord,
   RetainerTemplateRegistryReport
 } from '@litigation/shared';
-import { req } from './client';
+import { req, reqBlob } from './client';
 import type { IntakeProfile } from '../intake';
 
 export interface Retainer342TemplateCatalog {
@@ -64,6 +64,7 @@ export const retainerApi = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     }),
+  getRetainerWord: (downloadUrl: string) => reqBlob(downloadUrl, { cache: 'no-store' }),
   listTemplateGenerations: (caseId: string) =>
     req<{ caseId: string; records: RetainerTemplateGenerationRecord[]; degraded?: boolean; warnings?: string[] }>(`/api/cases/${encodeURIComponent(caseId)}/template-generations`),
 

@@ -816,3 +816,106 @@ test('M5-27 手续原件下载核验案件和已登记字节，拒绝换案与�
     await app.close();
   }
 });
+
+test('M5-27、33 旧链接按已展示的同号补件保护，换案和等长换稿均拒绝，恢复可取', async (t) => {
+  const { default: Fastify } = await import('fastify');
+  const { registerSystemRoutes } = await import('../routes/system.js');
+  const { registerTemplateRoutes } = await import('../routes/templates.js');
+  const { templateGenerationRecordsDir } = await import('../templateRegistry.js');
+  const app = Fastify();
+  t.after(() => app.close());
+  registerSystemRoutes(app);
+  registerTemplateRoutes(app);
+  for (const generate of [generateRetainerDocuments, generateRetainer342Documents]) {
+    for (const local of ['[]', '[null]']) {
+      const a = newCase(), b = newCase();
+      const caseId = a.profile.caseId;
+      const [file] = (await generate({ ...civilRequest(caseId), documentKinds: ['law_firm_letter'] })).files;
+      const [doc] = listDocuments(caseId);
+      const [record] = listTemplateGenerationRecords(caseId, a.rootPath);
+      const id = doc.id.replace('doc_retainer_', 'doc_');
+      const url = file.downloadUrl!.replace(doc.id, id);
+      const json = JSON.stringify(record).replaceAll(doc.id, id);
+      const dir = templateGenerationRecordsDir(a.rootPath);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'old.json'), json);
+      const db = getDb();
+      db.prepare('UPDATE documents SET id=? WHERE id=?').run(id, doc.id);
+      db.prepare('UPDATE template_generation_records SET output_files_json=? WHERE id=?').run(local, record.id);
+      const list = () => app.inject({ method: 'GET', url: '/api/cases/' + caseId + '/template-generations' });
+      const get = () => app.inject({ method: 'GET', url });
+      const listed = (await list()).json();
+      assert.equal(listed.records[0].outputFiles[0].downloadUrl, url);
+      const original = path.join(a.rootPath, file.relPath);
+      const bytes = fs.readFileSync(original);
+      const other = path.join(b.rootPath, file.relPath);
+      fs.mkdirSync(path.dirname(other), { recursive: true });
+      fs.writeFileSync(other, '合成乙案同名件');
+      // 列表之后第一次取件前已换主，不能靠上一次成功下载或在乙案找甲留痕。
+      fs.renameSync(a.rootPath, a.rootPath + '-原');
+      fs.renameSync(b.rootPath, a.rootPath);
+      const swapped = await get();
+      assert.equal(swapped.statusCode, 409);
+      assert.match(swapped.json().message, /重新定位/);
+      assert.ok(!swapped.body.includes('合成乙案同名件'));
+      fs.renameSync(a.rootPath, b.rootPath);
+      fs.renameSync(a.rootPath + '-原', a.rootPath);
+      assert.deepEqual((await get()).rawPayload, bytes);
+      fs.writeFileSync(original, Buffer.alloc(bytes.length));
+      assert.equal((await get()).statusCode, 409);
+      fs.writeFileSync(original, bytes);
+      assert.deepEqual((await get()).rawPayload, bytes);
+      assert.equal(fs.readFileSync(other, 'utf8'), '合成乙案同名件');
+      assert.equal(fs.readFileSync(path.join(dir, 'old.json'), 'utf8'), json);
+      assert.equal(db.prepare('SELECT output_files_json FROM template_generation_records WHERE id=?').get(record.id)?.output_files_json, local);
+    }
+  }
+});
+
+test('M5-33 旧链接只读取材不回填，依据暂不可保存须提示，直接取件后也不退化成普通读取', async (t) => {
+  const { default: Fastify } = await import('fastify');
+  const { registerSystemRoutes } = await import('../routes/system.js');
+  const { registerTemplateRoutes } = await import('../routes/templates.js');
+  const { templateGenerationRecordsDir } = await import('../templateRegistry.js');
+  const app = Fastify();
+  t.after(() => app.close());
+  registerSystemRoutes(app);
+  registerTemplateRoutes(app);
+  const { profile: { caseId }, rootPath } = newCase();
+  const [file] = (await generateRetainer342Documents({ ...civilRequest(caseId), documentKinds: ['law_firm_letter'] })).files;
+  const [doc] = listDocuments(caseId);
+  const [record] = listTemplateGenerationRecords(caseId, rootPath);
+  const id = doc.id.replace('doc_retainer_', 'doc_');
+  const url = file.downloadUrl!.replace(doc.id, id);
+  const dir = templateGenerationRecordsDir(rootPath);
+  fs.mkdirSync(dir, { recursive: true });
+  const oldFile = path.join(dir, 'old.json');
+  fs.writeFileSync(oldFile, JSON.stringify(record).replaceAll(doc.id, id));
+  const db = getDb();
+  db.prepare('UPDATE documents SET id=? WHERE id=?').run(id, doc.id);
+  db.prepare("UPDATE template_generation_records SET output_files_json='[]' WHERE id=?").run(record.id);
+  const count = () => db.prepare('SELECT count(*) n FROM retainer_download_evidence WHERE document_id=?').get(id)?.n;
+  const get = () => app.inject({ method: 'GET', url });
+  assert.equal(listTemplateGenerationRecords(caseId, rootPath, [], { backfill: false })[0].outputFiles.length, 1);
+  assert.equal(count(), 0);
+  db.exec('PRAGMA query_only=ON');
+  try {
+    const view = (await app.inject({ method: 'GET', url: '/api/cases/' + caseId + '/template-generations' })).json();
+    assert.equal(view.records[0].outputFiles[0].fileName, file.fileName);
+    assert.equal(view.records[0].outputFiles[0].downloadUrl, undefined);
+    assert.match(view.warnings.join(''), /旧手续下载依据/);
+    assert.equal((await get()).statusCode, 503);
+    assert.equal(count(), 0);
+  } finally {
+    db.exec('PRAGMA query_only=OFF');
+  }
+  const source = path.join(rootPath, file.relPath);
+  const bytes = fs.readFileSync(source);
+  assert.deepEqual((await get()).rawPayload, bytes);
+  assert.equal(count(), 1);
+  fs.renameSync(oldFile, oldFile + '.offline');
+  fs.writeFileSync(source, Buffer.alloc(bytes.length));
+  assert.equal((await get()).statusCode, 409);
+  fs.writeFileSync(source, bytes);
+  assert.deepEqual((await get()).rawPayload, bytes);
+});
