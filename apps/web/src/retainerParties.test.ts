@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { changedLawyerFields } from './components/LawyerRosterPanel';
-import { intakeDocumentError, planIntakeProfileSync, retainerSelectionMatches, selectedRetainerLawyers, type IntakeProfile } from './intake';
+import { intakeDocumentError, intakePartyText, parseIntakePartyNames, planIntakeProfileSync, retainerSelectionMatches, selectedRetainerLawyers, type IntakeProfile } from './intake';
 import {
   RETAINER_PARTY_LIMIT, buildRetainerParties, composeRetainerPartyFields, createPartyDraft,
   criminalClientFieldsFromParties, isBlankPartyDraft, partyDraftNames, partyDraftsFromNames,
@@ -37,6 +37,26 @@ test('出件前按案件字段核对，仅写本次变动的值并保留当事�
     assert.equal(result.conflicts.length, 1);
     assert.deepEqual(result.patch, {});
   }
+});
+
+test('未编辑的展示名单按原行核对，机构标点不拆行，同文不同分组仍提示冲突', () => {
+  const first = { name: '合成甲，乙（设计、施工）公司', aliases: ['原简称'], roleLabel: '承包方' };
+  const second = { name: '合成丙,公司', aliases: [], roleLabel: '申请人' };
+  const opponent = { name: '合成商行；分店', aliases: ['分店别名'], roleLabel: '被申请人' };
+  const base: IntakeProfile = {
+    businessCategory: 'civil', stage: '一审', causeOfAction: '合成纠纷', caseNumber: '', court: '甲法院', attorney: '',
+    ourParties: [first, second], opponentParties: [opponent]
+  };
+  const form = { court: '甲法院', attorney: '', ourPartyName: intakePartyText(base.ourParties), oppPartyName: opponent.name };
+  assert.deepEqual(parseIntakePartyNames(form.ourPartyName, base.ourParties), [first.name, second.name]);
+  const latest = { ...base, ourParties: [{ ...first, aliases: ['新简称'] }, second] };
+  assert.deepEqual(planIntakeProfileSync(base, latest, form), { conflicts: [], patch: {} });
+  assert.deepEqual(planIntakeProfileSync(base, latest, { ...form, court: '乙法院' }), { conflicts: [], patch: { court: '乙法院' } });
+  const regrouped = form.ourPartyName.split('、').map((name) => ({ name, aliases: [] }));
+  assert.deepEqual(planIntakeProfileSync(base, { ...latest, ourParties: regrouped }, form), { conflicts: ['委托方'], patch: {} });
+  assert.deepEqual(planIntakeProfileSync(base, latest, { ...form, ourPartyName: second.name + '；合成丁' }), {
+    conflicts: [], patch: { ourParties: [second, { name: '合成丁', aliases: [] }] }
+  });
 });
 
 test('向导写档前按名单拆分校验必填人数，刑事只允许一名签约方', () => {

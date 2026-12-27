@@ -36,7 +36,7 @@ import {
   buildFinalFormSummary, confirmedSaveTarget, currentGenerationResult, defaultRetainerTargetDir,
   generatedDirectory, generatedFilePath, generationInputFingerprint, intakeCaseError, intakeDocumentError,
   intakeFeeError, legalAidEvidenceFromOpenForm, manualPartyMatchError, manualPartyReference, observedPartyDefaults,
-  oneTimeConditionFromDraft, parseIntakePartyNames, planIntakeProfileSync, type IntakeProfile,
+  oneTimeConditionFromDraft, intakePartyText, parseIntakePartyNames, planIntakeProfileSync, type IntakeProfile,
   resolveSelectedLawyerIds, restorePartyMatches, retainerSelectionMatches, selectedRetainerLawyers,
   type IntakeObservationBinding, type IntakeObservedParties, type IntakePartyMatch, type IntakePartyRole, type IntakePartyType
 } from '../intake';
@@ -133,8 +133,8 @@ function intakeProfileFields(profile: CaseProfile): Partial<FormState> {
     attorney: profile.attorney || '', caseName: profile.caseName, businessCategory: profile.businessCategory || 'civil',
     caseNumber: profile.caseNumber, court: profile.court, causeOfAction: profile.causeOfAction, stage: profile.stage,
     ourPosition: profile.ourPosition,
-    ourPartyName: profile.ourParties.map((party) => party.name).join('、'),
-    oppPartyName: profile.opponentParties.map((party) => party.name).join('、')
+    ourPartyName: intakePartyText(profile.ourParties),
+    oppPartyName: intakePartyText(profile.opponentParties)
   };
 }
 
@@ -308,7 +308,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
   // 已建案的空案号也代表最新资料，不能在重试时回退到建案表单。
   const caseNoValue = created ? created.profile.caseNumber : form.caseNumber;
   // 请求字段与单测共用同一个组装函数，避免界面显示与真正提交的内容不一致。
-  const declaredClientNames = parseIntakePartyNames(form.ourPartyName);
+  const declaredClientNames = parseIntakePartyNames(form.ourPartyName, created?.profile.ourParties);
   const partyCompose = composeRetainerPartyFields({
     caseType: generationCaseType ?? 'legal_counsel',
     drafts: partyDrafts,
@@ -324,8 +324,9 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
   const civilPartyFacts = generationCaseType === 'civil' ? partyFacts : [];
   const criminalFallback = { clientIdNo: partyCompose.clientIdNo, clientRelationship: partyCompose.clientRelationship };
   const effectivePartyType: IntakePartyType = partyCompose.partyType ?? form.partyType;
+  // 生成器未收到逐人明细时，仍按委托方文本校验多组织证明。
   const needsCertificateDetails = generationCaseType === 'civil' && !letterOnly &&
-    effectivePartyType === 'organization' && declaredClientNames.length > 1;
+    effectivePartyType === 'organization' && parseIntakePartyNames(form.ourPartyName).length > 1;
   const templateGroupLabel = generationCaseType === 'legal_counsel' ? '常年法律顾问' : generationCaseType === 'criminal' ? '刑事' : effectivePartyType === 'organization' ? '公司委托' : effectivePartyType === 'individual' ? '个人委托' : '待选主体类型';
   const feeModeLabel = generationCaseType === 'civil' ? (form.feeType === 'semi-risk' ? '半风险收费' : form.feeType === 'pure-risk' ? '全风险收费' : '固定收费') : '固定收费';
 
@@ -500,7 +501,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
     setPartyDrafts((previous) => previous.filter((item) => item.id !== draft.id));
   };
   const prefillPartyDrafts = () => {
-    const names = parseIntakePartyNames(form.ourPartyName);
+    const names = declaredClientNames;
     if (!names.length) { onNotify('请先在上方填写委托方名单，再按名单生成当事人明细'); return; }
     if (filledPartyDrafts(partyDrafts).length) { onNotify('已有当事人明细，请先删除现有明细再按委托方名单预填，避免覆盖已填事实'); return; }
     setPartyDrafts(partyDraftsFromNames(names, () => crypto.randomUUID()));

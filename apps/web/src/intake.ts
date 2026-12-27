@@ -42,7 +42,15 @@ export interface IntakeOpenFormFacts extends Partial<IntakeObservationBinding> {
   observedParties?: IntakeObservedParties;
 }
 
-export function parseIntakePartyNames(value: string): string[] {
+export function intakePartyText(parties: CaseProfile['ourParties']): string {
+  return parties.map((party) => party.name).join('、');
+}
+
+export function parseIntakePartyNames(value: string, original?: CaseProfile['ourParties']): string[] {
+  // 展示文字不携带行边界。没有编辑时，机构名称中的顿号和分号仍属于原来的那一行。
+  if (original && value.trim() === intakePartyText(original).trim()) {
+    return original.map((party) => party.name.trim());
+  }
   return value.split(/[、;；\n]/).map((name) => name.trim()).filter(Boolean);
 }
 
@@ -76,7 +84,7 @@ export function planIntakeProfileSync(base: IntakeProfile, latest: IntakeProfile
   const names = (parties: CaseProfile['ourParties']) => JSON.stringify(parties.map((party) => party.name.trim()));
   for (const field of ['ourParties', 'opponentParties'] as const) {
     const clients = field === 'ourParties';
-    const desired = parseIntakePartyNames(clients ? form.ourPartyName : form.oppPartyName);
+    const desired = parseIntakePartyNames(clients ? form.ourPartyName : form.oppPartyName, base[field]);
     if (!needsWrite(clients ? '委托方' : '对方当事人', names(base[field]), names(latest[field]), JSON.stringify(desired))) continue;
     // 增减名单时，保留仍在名单内的同名当事人在最新资料中的别名与身份。
     const remaining = [...latest[field]];
