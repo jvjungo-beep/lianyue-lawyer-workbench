@@ -462,6 +462,17 @@ export function reuseTeamTodoEventRequest(
   return { request, requests: { ...requests, [key]: request } };
 }
 
+export function getTeamTodoEventActionText(eventType: string): string {
+  switch (eventType) {
+    case 'reassigned': return '改派';
+    case 'accepted': return '接手';
+    case 'completed': return '办结';
+    case 'comment': return '回复';
+    case 'reopened': return '恢复';
+    default: return '操作';
+  }
+}
+
 export function getTeamTodoEventLabel(event: TeamTodoEvent): string {
   const labels: Record<string, string> = {
     comment: '回复',

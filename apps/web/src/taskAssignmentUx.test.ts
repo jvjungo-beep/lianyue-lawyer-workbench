@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { TeamTodoPanel } from './components/TeamTodoPanel';
+import { getTeamTodoEventActionText } from './teamTodo';
 
 test('UX3 团队任务面板顶部可快速切换当前操作人，选中即保存并刷新，无需进入大设置弹窗', () => {
   const panel = fs.readFileSync(new URL('./components/TeamTodoPanel.tsx', import.meta.url), 'utf8');
@@ -11,6 +12,8 @@ test('UX3 团队任务面板顶部可快速切换当前操作人，选中即保�
   assert.match(panel, /teamTodoApi\.updateConfig\(\{ currentOperatorPersonKey: nextKey \}\)/);
   assert.match(panel, /当前操作人已切换为/);
   assert.match(panel, /await load\(\{ preserveConflicts: true \}\)/);
+  assert.match(panel, /window\.dispatchEvent\(new Event\(TEAM_TODO_SETTINGS_CHANGED_EVENT\)\)/);
+  assert.match(panel, /TEAM_TODO_SETTINGS_CHANGED_EVENT/);
   assert.match(panel, /记录自己的任务/);
   assert.match(panel, /给\{column\.name\}新增任务/);
   assert.match(panel, /派活人/);
@@ -49,4 +52,25 @@ test('UX5/UX6/UX7 统一任务入口与术语、关键节点口径与视图切�
   assert.doesNotMatch(panel, /记录自己的待办/);
   assert.doesNotMatch(panel, /确认派活/);
   assert.doesNotMatch(panel, /待办正文/);
+});
+
+test('v0.187 P2-2 失败提示按动作精确映射，改派弹窗内部展示 operationError', () => {
+  const schedule = fs.readFileSync(new URL('./components/TeamSchedulePage.tsx', import.meta.url), 'utf8');
+  assert.match(schedule, /getTeamTodoEventActionText\(input\.type\)\}失败/);
+  assert.doesNotMatch(schedule, /input\.type === 'reassigned' \? '改派' : '办结'\}失败/);
+  assert.match(schedule, /改派任务[\s\S]*?\{operationError && <p role="alert"[\s\S]*?<\/form>/);
+  assert.equal(getTeamTodoEventActionText('reassigned'), '改派');
+  assert.equal(getTeamTodoEventActionText('accepted'), '接手');
+  assert.equal(getTeamTodoEventActionText('completed'), '办结');
+  assert.equal(getTeamTodoEventActionText('comment'), '回复');
+});
+
+test('v0.187 P2-4 TeamLogControls 术语统一为团队任务/当前操作人', () => {
+  const controls = fs.readFileSync(new URL('./components/TeamLogControls.tsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(controls, /团队待办/);
+  assert.doesNotMatch(controls, /当前记录人/);
+  assert.doesNotMatch(controls, /团队记录人/);
+  assert.match(controls, /设置 → 团队任务选择目录和当前操作人/);
+  assert.match(controls, /当前署名与当前操作人不一致/);
+  assert.match(controls, /未署名记录将以当前操作人发布/);
 });

@@ -31,6 +31,7 @@ import {
   canCreateTeamTodo,
   createTeamTodoOverviewGuard,
   getAvailableTeamTodoOperator,
+  getTeamTodoEventActionText,
   getTeamTodoSourceLabel,
   getTeamTodoTakeoverBadgeLabel,
   isActingForOtherAssignee,
@@ -330,7 +331,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
         setOperationError('任务已在其他成员处变更，已刷新权威概览；请依据最新状态重新操作。');
       } else {
         setFailedEvents((previous) => ({ ...previous, [todo.todoId]: { todo, actionKey, draft: input } }));
-        setOperationError(`${input.type === 'reassigned' ? '改派' : '办结'}失败：${err instanceof Error ? err.message : String(err)}；重试将复用完整原请求与防重复标识。`);
+        setOperationError(`${getTeamTodoEventActionText(input.type)}失败：${err instanceof Error ? err.message : String(err)}；重试将复用完整原请求与防重复标识。`);
       }
       return false;
     } finally {
@@ -908,6 +909,19 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                         <span className="text-slate-400 tabular-nums">{todoDueLabel(todo)}</span>
                       </div>
                       <p className="text-[13px] font-medium text-[#17243a]">{todo.content}</p>
+                      <div className="flex items-center justify-between gap-2 border-t border-[#f4ebd8] pt-2 text-[11.5px]">
+                        {todo.caseId ? (
+                          <button type="button" onClick={() => onEnterCase(todo.caseId!, 'deadlines')} className="text-slate-500 hover:text-[#17243a] hover:underline cursor-pointer">进入案件</button>
+                        ) : <span className="text-slate-400">待分配</span>}
+                        <button
+                          type="button"
+                          disabled={mutatingId === todo.todoId || !canWriteTeam || hasTeamTodoConflict(todo, localConflictIds)}
+                          onClick={() => openReassign(todo)}
+                          className="font-medium text-slate-600 hover:text-[#17243a] hover:underline cursor-pointer disabled:opacity-45"
+                        >
+                          改派
+                        </button>
+                      </div>
                     </article>
                   ))}
 
@@ -1185,6 +1199,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                   {candidates.map((member) => <option key={member.personKey} value={member.personKey}>{member.name}</option>)}
                 </select>
               </label>
+              {operationError && <p role="alert" className="rounded-md bg-rose-50 p-3 text-xs leading-5 text-rose-700">{operationError}</p>}
               <div className="flex justify-end gap-2">
                 <button type="button" onClick={() => setReassignTodoId(null)} className="btn-secondary px-3.5 py-1.5 text-xs cursor-pointer">取消</button>
                 <button type="submit" disabled={!reassignTarget || mutatingId === todo.todoId || !canWriteTeam || hasTeamTodoConflict(todo, localConflictIds)} className="brand-primary px-4 py-1.5 text-xs font-medium text-white cursor-pointer disabled:opacity-50">确认改派</button>

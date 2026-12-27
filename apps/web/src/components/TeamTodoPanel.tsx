@@ -42,6 +42,7 @@ import {
   reuseTeamTodoEventRequest,
   TEAM_TODO_CONTENT_MAX_LENGTH,
   teamTodoMemberName,
+  TEAM_TODO_SETTINGS_CHANGED_EVENT,
   type AddTeamTodoEventInput,
   type TeamTodoConfig,
   type TeamTodoDisplayStatus,
@@ -359,6 +360,7 @@ export const TeamTodoPanel: React.FC<TeamTodoPanelProps> = ({
       setSelectedPerson(nextKey);
       setNotice(`当前操作人已切换为「${teamTodoMemberName(updated.members, nextKey)}」`);
       onChanged?.();
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event(TEAM_TODO_SETTINGS_CHANGED_EVENT));
       await load({ preserveConflicts: true });
     } catch (err) {
       setError(`切换当前操作人失败：${errorText(err)}`);

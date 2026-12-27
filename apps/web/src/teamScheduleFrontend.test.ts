@@ -271,3 +271,15 @@ test('UX2/UX4 非负责人显示代为办结并要求轻确认；显式改派弹
   assert.equal(teamTodoHelpers.getTeamTodoCompleteActionLabel!(makeTodo({ assignee: 'p1' }), 'p2'), '代为办结');
   assert.equal(teamTodoHelpers.getTeamTodoCompleteActionLabel!(makeTodo({ assignee: 'p1' }), 'p1'), '完成待办');
 });
+
+test('v0.187 P2-4 待分配池中的未分配团队任务卡片提供显式改派按钮', () => {
+  const html = renderSchedule(makeOverview({
+    activeItems: [makeTodo({ todoId: 'unassigned-todo', assignee: '', content: '未分配任务' })]
+  }));
+  assert.match(html, /待分配 \/ 未立项/);
+  const card = (html.match(/<article[^>]*>[\s\S]*?未分配任务[\s\S]*?<\/article>/g) || []).find((item) => item.includes('未分配任务')) || '';
+  assert.ok(card, '未分配任务应出现在待分配池');
+  const reassignButton = (card.match(/<button[^>]*>[\s\S]*?<\/button>/g) || []).find((button) => button.includes('改派')) || '';
+  assert.match(reassignButton, />\s*改派\s*<\/button>/);
+  assert.doesNotMatch(reassignButton, /disabled=""/);
+});
