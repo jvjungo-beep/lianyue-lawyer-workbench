@@ -730,8 +730,92 @@ test('M6-48 登记末次读后及提交边界换件只能撤回当批，登记�
   }
 });
 
+test('M6-48 排他发布和撤回均保留独立编辑，换出物与系统原件按实体区分', async () => {
+  const rename = fs.renameSync, link = fs.linkSync;
+  for (const mode of ['early', 'claim', 'publish', 'failure', 'undo', 'same', 'normal']) {
+    const { rootPath, profile: { caseId } } = virtualCase('合成独立编辑' + mode);
+    const source = '卷/笔录.pdf';
+    const pdf = writePdf(rootPath, source);
+    const other = '卷/另一件.pdf';
+    writePdf(rootPath, other);
+    let first = true;
+    const base = immediateModel();
+    const service = new CriminalReviewService({
+      parseNativePdf: nativeParser(), model: { async complete(request) {
+        if (request.purpose === 'final_synthesis' && first) throw new Error('先出阶段稿');
+        return base.complete(request);
+      } }
+    });
+    await service.start(caseId, { sourceRelativePaths: [source, other] });
+    const initial = await waitForRun(service, caseId, () => !service.hasActiveOperation(caseId));
+    const target = initial.artifactFiles.defense!;
+    const file = path.join(rootPath, target);
+    const name = path.basename(target);
+    const original = fs.readFileSync(file, 'utf8');
+    const edit = '人工核对，另有独立证言。';
+    let saved = 0, published = false, changed = false;
+    let editedInode: number | undefined;
+    const save = () => {
+      const tmp = file + '.user.tmp';
+      fs.writeFileSync(tmp, mode === 'same' ? fs.readFileSync(file) : edit, { flush: true });
+      rename(tmp, file);
+      editedInode = fs.statSync(file).ino;
+      saved++;
+    };
+    first = false;
+    if (mode === 'early') save();
+    fs.renameSync = (src, dst) => {
+      if (!saved && path.basename(String(src)) === name &&
+          (mode === 'claim' || (published && (mode === 'undo' || mode === 'same')))) save();
+      rename(src, dst);
+    };
+    fs.linkSync = (src, dst) => {
+      const leaf = path.basename(String(dst));
+      if (leaf === name && !saved && (mode === 'publish' || mode === 'failure')) save();
+      link(src, dst);
+      if (!published && leaf.startsWith(name.slice(0, -3)) && leaf.endsWith('.md')) {
+        published = true;
+        if (['failure', 'undo', 'same'].includes(mode)) {
+          fs.appendFileSync(pdf, '换件');
+          changed = true;
+        }
+      }
+    };
+    let result: CriminalReviewRunRecord;
+    try {
+      await service.resume(caseId, initial.runId);
+      result = await waitForRun(service, caseId, () => !service.hasActiveOperation(caseId));
+    } finally { fs.renameSync = rename; fs.linkSync = link; }
+    assert.equal(published, true, mode);
+    assert.equal(saved, mode === 'normal' ? 0 : 1, mode);
+    if (changed) {
+      assert.equal(result.status, 'failed', mode);
+      assert.deepEqual(result.artifacts, []);
+      assert.deepEqual(result.checkpoints.map(item => item.path), [other]);
+      await service.resume(caseId, initial.runId);
+      result = await waitForRun(service, caseId, () => !service.hasActiveOperation(caseId));
+    }
+    assert.equal(result.status, changed ? 'failed' : 'completed', mode);
+    assert.equal(result.artifacts.length, 4, mode);
+    if (mode !== 'normal') {
+      assert.equal(fs.statSync(file).ino, editedInode, mode);
+      if (mode !== 'same') assert.equal(fs.readFileSync(file, 'utf8'), edit, mode);
+      assert.match(result.artifactFiles.defense!, /系统更新/);
+    } else {
+      assert.equal(result.artifactFiles.defense, target);
+      assert.notEqual(fs.readFileSync(file, 'utf8'), original);
+    }
+    for (const item of result.artifacts) {
+      const body = fs.readFileSync(path.join(rootPath, item.relPath), 'utf8');
+      const doc = listDocuments(caseId).find(entry => entry.relPath === item.relPath)!;
+      assert.equal(doc.sha256, sha256(body));
+      assert.equal(getDocumentPages(doc.id)[0].text, body.trim());
+    }
+  }
+});
+
 test('M6-48 正式和阶段稿发布中断只撤回本次写入，恢复历史稿与登记', async () => {
-  const rename = fs.renameSync;
+  const rename = fs.renameSync, link = fs.linkSync;
   for (const mode of ['first', 'after', 'last', 'fallback-first', 'fallback-last', 'missing', 'cancel', 'history', 'state', 'edited', 'throw', 'fallback-cancel']) {
     const { rootPath, profile: { caseId } } = virtualCase('合成发布' + mode);
     const source = '卷/笔录.pdf';
@@ -756,28 +840,30 @@ test('M6-48 正式和阶段稿发布中断只撤回本次写入，恢复历史�
     let count = 0, injected = false;
     const cancelled = mode.endsWith('cancel');
     let cancel: Promise<unknown> | undefined;
-    fs.renameSync = (src, dst) => {
+    const intercept = (src: fs.PathLike, dst: fs.PathLike, publish: typeof fs.renameSync) => {
       const name = path.basename(String(dst));
       if (Object.values<string>(CRIMINAL_REVIEW_ARTIFACT_FILE_NAMES).includes(name)) count++;
       const at = mode === 'state' ? name === '_run.json' && count === 4
         : count === (mode.endsWith('first') || mode === 'after' ? 1 : 4);
-      if (injected || !at) return rename(src, dst);
+      if (injected || !at) return publish(src, dst);
       injected = true;
       assert.notEqual(service.status(caseId).run?.status, 'completed');
-      if (mode === 'after') rename(src, dst);
+      if (mode === 'after') publish(src, dst);
       if (mode === 'missing') rename(changed, changed + '.offline');
       else if (cancelled) cancel = service.cancel(caseId);
       else fs.appendFileSync(changed, '换件');
-      if (mode !== 'after') rename(src, dst);
+      if (mode !== 'after') publish(src, dst);
       if (mode === 'edited') fs.writeFileSync(dst, '人工新稿');
       if (mode === 'throw') throw new Error('模拟改名后报错');
     };
+    fs.linkSync = (src, dst) => intercept(src, dst, link);
+    fs.renameSync = (src, dst) => intercept(src, dst, rename);
     try {
       if (before.length) await service.resume(caseId);
       else await service.start(caseId, { sourceRelativePaths: [source] });
       await waitForRun(service, caseId, () => !service.hasActiveOperation(caseId));
       await cancel;
-    } finally { fs.renameSync = rename; }
+    } finally { fs.renameSync = rename; fs.linkSync = link; }
     assert.ok(injected, mode);
     const result = new CriminalReviewService({ parseNativePdf: nativeParser() }).status(caseId).run!;
     assert.equal(result.status, cancelled ? 'cancelled' : 'failed', mode);

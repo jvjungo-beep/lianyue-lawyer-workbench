@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { atomicPublishImmutableFile, discardVerifiedSyncFile, syncFileIdentity, withVerifiedSyncDirectory } from './nutstoreGuard.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -99,6 +100,7 @@ interface PublishedWrite {
   stat: fs.Stats;
   digest: string;
   previous?: Buffer;
+  markdown?: { version: string; parent: fs.Stats };
 }
 
 function sameFile(a: fs.Stats, b: fs.Stats) {
@@ -111,6 +113,7 @@ export function atomicWriteReviewFile(
 ): void {
   validateReviewRelativePath(relPath, true);
   inspectReviewCasePath(rootPath, relPath, 'file', 'createParents');
+  if (/\.md$/i.test(relPath)) return publishMarkdown(rootPath, relPath, content, expected ?? null, journal);
   const directory = path.posix.dirname(relPath);
   const tempRel = `${directory}/.criminal-review-${crypto.randomUUID()}.tmp`;
   const tempAbs = path.join(rootPath, tempRel);
@@ -414,6 +417,104 @@ function timestampForName(): string {
   return new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
 }
 
+class ReviewTargetChanged extends Error {}
+
+// 删除同一固定目录内的临时别名时，向 N5 明确证明唯一保留的硬链接。
+const discardAlias: (file: string, version: string, bytes: Buffer | string, retainedLink: string) => void = discardVerifiedSyncFile;
+
+function reviewParent(root: string, rel: string, expected?: fs.Stats) {
+  const dir = path.posix.dirname(rel);
+  const checked = inspectReviewCasePath(root, dir, 'directory')!;
+  const parent = expected ?? checked.stat;
+  const check = () => {
+    if (!sameFile(parent, inspectReviewCasePath(root, dir, 'directory')!.stat)) {
+      throw new Error('阅卷成果目录已变化，请重新核对');
+    }
+  };
+  return { parent, dir: checked.absPath, check };
+}
+
+/** 系统写入同目录临时件。旧名只有在 N5 取得实际移出物并核对实体及字节后才腾出，
+ * 最后以排他链接发布。先前已有或此刻有人写入的人工稿一律不能被 rename 覆盖。 */
+function publishMarkdown(root: string, rel: string, content: string | Buffer, expected: string | null, journal?: PublishedWrite[]) {
+  const { parent, dir, check } = reviewParent(root, rel);
+  const name = path.basename(rel);
+  const temp = '.criminal-review-' + crypto.randomUUID() + '.tmp';
+  const fresh = atomicPublishImmutableFile(path.join(dir, temp), content, check);
+  const version = syncFileIdentity(fresh);
+  const digest = sha256(content);
+  withVerifiedSyncDirectory(dir, check, stable => {
+    const target = path.join(stable, name);
+    const tmp = path.join(stable, temp);
+    const backup = path.join(stable, '.criminal-review-' + crypto.randomUUID() + '.tmp');
+    const current = (file: string) => {
+      const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+      return stat?.isFile() ? syncFileIdentity(stat) : undefined;
+    };
+    let previous: Buffer | undefined;
+    let prior: string | undefined;
+    let backed = false;
+    const held = fs.openSync(tmp, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    try {
+      if (syncFileIdentity(fs.fstatSync(held, { bigint: true })) !== version) throw new Error('临时稿实体变化');
+      const existing = inspectReviewCasePath(root, rel, 'file', 'allow');
+      if (existing) {
+        prior = current(target);
+        previous = readReviewCaseFile(root, rel).buffer;
+        if (!prior || sha256(previous) !== expected || current(target) !== prior) throw new ReviewTargetChanged();
+        // 保留原实体直至新名生效，失败只能在无人占用原名时补回。
+        fs.linkSync(target, backup);
+        if (current(backup) !== prior) throw new Error('旧稿备份已变化，请核对同目录隐藏件');
+        backed = true;
+        try { discardAlias(target, prior, previous, backup); }
+        catch (error) {
+          if (current(target) && current(target) !== prior) throw new ReviewTargetChanged();
+          throw error;
+        }
+      } else if (expected !== null) throw new ReviewTargetChanged();
+      check();
+      if (current(tmp) !== version || !fs.readFileSync(tmp).equals(Buffer.from(content))) {
+        throw new Error('系统临时稿发生变化，已停止发布');
+      }
+      const stat = fs.lstatSync(tmp);
+      // 链接可能已经生效后才返回错误，先留本次实体凭据。
+      const write = { relPath: rel, stat, digest, previous, markdown: { version, parent } };
+      journal?.push(write);
+      try { fs.linkSync(tmp, target); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST' && current(target) !== version) {
+          journal?.pop();
+          throw new ReviewTargetChanged();
+        }
+        throw error;
+      }
+      check();
+      if (current(target) !== version) throw new Error('新稿发布期间目标被编辑，请核对人工修改');
+    } finally {
+      try {
+        if (backed) {
+          if (!current(target)) atomicPublishImmutableFile(path.join(dir, name), previous!, check);
+          if (current(target) === prior) discardAlias(backup, prior!, previous!, target);
+          else discardVerifiedSyncFile(backup, prior!, previous!);
+        }
+      } finally {
+        // 公开名建链后也可能立即被原地编辑。只在同一持有实体仍有公开名时移除临时别名。
+        try {
+          const stat = fs.fstatSync(held, { bigint: true });
+          const alias = syncFileIdentity(stat);
+          if (stat.dev === fresh.dev && stat.ino === fresh.ino && stat.nlink > 1n &&
+              alias !== version && current(target) === alias) {
+            const edited = fs.readFileSync(held);
+            if (current(target) !== alias) throw new Error('人工稿位置已变化，请核对临时别名');
+            discardAlias(tmp, alias, edited, target);
+          } else if (current(target) === version) discardAlias(tmp, version, digest, target);
+          else discardVerifiedSyncFile(tmp, version, digest);
+        } finally { fs.closeSync(held); }
+      }
+    }
+  });
+}
+
 function writeProtectedMarkdown(
   rootPath: string,
   run: CriminalReviewRunRecord,
@@ -423,21 +524,15 @@ function writeProtectedMarkdown(
   journal?: PublishedWrite[]
 ): { relPath: string; sha256: string } {
   let relPath = run.generatedFilePaths[logicalName] || `${run.outputDir}/${defaultBaseName}`;
-  const existing = inspectReviewCasePath(rootPath, relPath, 'file', 'allow');
-  if (existing) {
-    const currentSha = sha256(readReviewCaseFile(rootPath, relPath).buffer);
-    const systemSha = run.generatedSha256[relPath];
-    if (!run.generatedFilePaths[logicalName] || !systemSha || currentSha !== systemSha) {
-      const extension = path.posix.extname(defaultBaseName);
-      const stem = defaultBaseName.slice(0, -extension.length);
-      relPath = `${run.outputDir}/${stem}_系统更新_${timestampForName()}${extension}`;
-      if (inspectReviewCasePath(rootPath, relPath, 'file', 'allow')) {
-        relPath = `${run.outputDir}/${stem}_系统更新_${timestampForName()}_${crypto.randomUUID().slice(0, 6)}${extension}`;
-      }
-    }
+  const expected = run.generatedFilePaths[logicalName] ? run.generatedSha256[relPath] ?? null : null;
+  try { atomicWriteReviewFile(rootPath, relPath, content, journal, expected); }
+  catch (error) {
+    if (!(error instanceof ReviewTargetChanged)) throw error;
+    const extension = path.posix.extname(defaultBaseName);
+    const stem = defaultBaseName.slice(0, -extension.length);
+    relPath = run.outputDir + '/' + stem + '_系统更新_' + timestampForName() + '_' + crypto.randomUUID().slice(0, 8) + extension;
+    atomicWriteReviewFile(rootPath, relPath, content, journal, null);
   }
-  const expected = existing && run.generatedFilePaths[logicalName] === relPath ? run.generatedSha256[relPath] : null;
-  atomicWriteReviewFile(rootPath, relPath, content, journal, expected);
   const digest = sha256(content);
   run.generatedFilePaths[logicalName] = relPath;
   run.generatedSha256[relPath] = digest;
@@ -447,7 +542,7 @@ function writeProtectedMarkdown(
 /** 只撤回本次写出的同一文件。路径已被换过或人已改写，保留现场并报告。 */
 function undoPublishedWrites(rootPath: string, journal: PublishedWrite[]): string[] {
   const retained: string[] = [];
-  for (const { relPath, stat, digest, previous } of journal.reverse()) {
+  for (const { relPath, stat, digest, previous, markdown } of journal.reverse()) {
     try {
       const current = inspectReviewCasePath(rootPath, relPath, 'file', 'allow');
       if (!current) continue;
@@ -456,7 +551,13 @@ function undoPublishedWrites(rootPath: string, journal: PublishedWrite[]): strin
         if (!previous || sha256(previous) !== sha256(file.buffer)) retained.push(relPath);
         continue;
       }
-      if (previous) atomicWriteReviewFile(rootPath, relPath, previous);
+      if (markdown) {
+        const { dir, check } = reviewParent(rootPath, relPath, markdown.parent);
+        withVerifiedSyncDirectory(dir, check, stable => {
+          discardVerifiedSyncFile(path.join(stable, path.basename(relPath)), markdown.version, digest);
+          if (previous) atomicPublishImmutableFile(current.absPath, previous, check);
+        });
+      } else if (previous) atomicWriteReviewFile(rootPath, relPath, previous);
       else fs.unlinkSync(current.absPath);
     } catch {
       retained.push(relPath);
