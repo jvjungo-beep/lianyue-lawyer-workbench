@@ -15,11 +15,11 @@ test('审查全文和补审共用编辑目标，保留替换前后及纯删除�
   const data = {
     edits,
     findings: [
-      { id: 'F1', quote: '主证据与目标不同。', evidence: [
+      { id: 'F1', block_ids: ['body/3', 'body/1'], quote: '旧主引文。', evidence: [
         { role: 'primary', block_id: 'body/1', quote: '主证据与目标不同。' },
         { role: 'related', block_id: 'body/3', quote: '已定位关联条款。' }
       ], related_quotes: [{ block_id: 'body/3', quote: '旧字段避免重复。' }] },
-      { id: 'F2', related_quotes: [{ block_id: 'body/4', quote: '旧版关联条款。' }] }
+      { id: 'F2', block_ids: ['body/2'], quote: '旧版主引文。', related_quotes: [{ block_id: 'body/4', quote: '旧版关联条款。' }] }
     ]
   };
   const html = renderToStaticMarkup(React.createElement(InternalReportView, { review, data, onClose: () => {} }));
@@ -27,6 +27,9 @@ test('审查全文和补审共用编辑目标，保留替换前后及纯删除�
   for (const text of ['拟删除条款', '待删除原文', '删除模板残留。', '待替换原文', '替换前。', '替换后。', '新增一项。']) {
     assert.ok(html.includes(text) && preview.includes(text), text);
   }
+  assert.ok(html.includes('主证据（body/1）：「主证据与目标不同。」'));
+  assert.ok(html.includes('主证据（body/2）：「旧版主引文。」'));
+  assert.doesNotMatch(html, /旧主引文|主证据（body\/3/);
   assert.match(html, /关联证据（body\/3）「已定位关联条款。」/);
   assert.match(html, /关联证据（body\/4）「旧版关联条款。」/);
   assert.doesNotMatch(html, /旧字段避免重复/);

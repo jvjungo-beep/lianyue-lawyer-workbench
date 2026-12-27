@@ -40,6 +40,14 @@ function txt(value: unknown): string {
 }
 function txtList(value: unknown): string[] { return arr(value).map(txt).filter(Boolean); }
 
+function PrimaryEvidence({ finding }: { finding: Record<string, unknown> }) {
+  const primary = arr(finding.evidence).map(rec).find(item => item.role === 'primary');
+  const quote = txt(primary ? primary.quote : finding.quote);
+  if (!quote) return null;
+  const location = primary ? txt(primary.block_id) : txtList(finding.block_ids).join('、');
+  return <div className="mt-1 rounded border border-slate-200 bg-white px-2 py-1">主证据（{location}）：「{quote}」</div>;
+}
+
 function relatedEvidence(finding: Record<string, unknown>) {
   const related = arr(finding.evidence).map(rec).filter(item => item.role === 'related');
   return related.length ? related : arr(finding.related_quotes).map(rec);
@@ -152,7 +160,7 @@ export const InternalReportView: React.FC<InternalReportViewProps> = ({ review, 
                 <div className="mt-1 text-[11px] text-slate-500">
                   分类：{txt(f.category)}｜模块：{txt(f.module)}｜问题性质：{ISSUE_LABEL[txt(f.issue_nature)] || txt(f.issue_nature)}｜意见类型：{OPINION_LABEL[txt(f.opinion_type)] || txt(f.opinion_type)}｜行动：{reviewActionLabel(txt(f.action))}｜比对视角：{txtList(f.lenses).join('、') || '未标注'}
                 </div>
-                {txt(f.quote) && <div className="mt-1 rounded border border-slate-200 bg-white px-2 py-1">主证据（{txtList(f.block_ids).join('、')}）：「{txt(f.quote)}」</div>}
+                <PrimaryEvidence finding={f} />
                 {relatedEvidence(f).map((item, j) => (
                   <div key={j} className="mt-1 text-[11px] text-slate-600">关联证据（{txt(item.block_id) || '未标注'}）「{txt(item.quote)}」</div>
                 ))}
