@@ -181,7 +181,7 @@ export function collectRetainerFactIssues(request: Partial<RetainerGenerateReque
   if (defendant && !opponents.length) {
     issues.push(issue('defendant', label, label + '名单不能只有分隔符，请填写真实名称'));
   } else if (!defendant || opponents.some((name) => invalidRetainerName(name))) {
-    issues.push(issue('defendant', label, label + '不能为空或使用占位内容，姓名分隔不明确时请逐人确认并使用顿号分列'));
+    issues.push(issue('defendant', label, label + '必须填写真实名称，不能为空或使用占位内容，姓名分隔不明确时请逐人确认并使用顿号分列'));
   }
   if (request.caseType === 'civil') {
     const cause = text(request.cause);

@@ -53,7 +53,7 @@ export function invalidRetainerName(name: string, type?: unknown): boolean {
   if (allSeparators.test(name.trim()[0]) || allSeparators.test(name.trim().slice(-1))) return true;
   if (parts.length === 1) return false;
   // 明确的英文、中文组织名称保留逗号。多家单位或身份不明时要求逐行确认。
-  return splitRetainerNames(name, /[、；;/／\\|\r\n]/).length > 1 ||
+  return splitRetainerNames(name, /[、；;\\|\r\n]/).length > 1 ||
     !organizationEnd.test(parts.at(-1)!) || parts.slice(0, -1).some((item) => organizationEnd.test(item));
 }
 
