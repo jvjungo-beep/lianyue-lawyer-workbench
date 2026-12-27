@@ -148,6 +148,20 @@ test('跨稿复用姓名也核对目标稿独有的同段栏位，只跳过冲�
   }
 });
 
+test('姓名括注的独立地址不随批量复用写入目标，保留来源手填值、案号和目标地址', () => {
+  const source = doc('来源', ['原告：【姓名】，金额：【金额】元。', '案号：【案号】']);
+  const target = doc('目标', ['原告：【姓名】，送达地址：【送达地址】。', '案号：【案号】']);
+  target.values[1] = '甲街';
+  for (const raw of ['甲（送达地址：乙街）', '甲(送达地址:乙街)', '甲（住址：乙街）']) {
+    source.values = [raw, '100', '同案'];
+    const result = share([source, target], 0);
+    assert.deepEqual(result[0].values, [raw, '100', '同案']);
+    assert.deepEqual(result[1].values, ['', '甲街', '同案']);
+  }
+  source.values[0] = '甲（华南）公司';
+  assert.deepEqual(share([source, target], 0)[1].values, ['甲（华南）公司', '甲街', '同案']);
+});
+
 test('只要已切换整段身份就跳过整行，不把其他案号当本案案号', () => {
   const a = doc('甲', ['申请人：【姓名】', '【原审案号】']),
     b = doc('乙', ['申请人：【姓名】', '【案号】']);

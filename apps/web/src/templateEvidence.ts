@@ -30,9 +30,13 @@ export function isPartyNameLabel(label: string) {
 export function nameFieldConflict(fields: Field[], index: number, value: string) {
   const field = fields[index];
   if (!isPartyNameLabel(field.label) && field.label !== field.role + '姓名') return '';
-  for (const [, label] of value.matchAll(/(?:^|[\s，,。；;、])([^\s，,。；;、：:]+)\s*[：:]/g)) {
-    if (identityDetail.test(label) || fields.some(f => f !== field && f.row === field.row && f.label === label))
-      return label;
+  for (const [, text] of value.matchAll(/(?:^|[\s，,。；;、])([^\s，,。；;、：:]+)\s*[：:]/g)) {
+    const detail = text.split(/[（(]/).at(-1)!;
+    if (identityDetail.test(detail)) return detail;
+    // 同段栏名本身也可能含括号（如“金额（元）”），按完整标签核对。
+    const other = fields.find(f => f !== field && f.row === field.row &&
+      (text === f.label || text.endsWith('（' + f.label) || text.endsWith('(' + f.label)));
+    if (other) return other.label;
   }
   return '';
 }

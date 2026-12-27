@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  evidence, rank, grouped, roleAt, confirmedFieldKey, evidenceReviewReducer, type EvidenceReviewState,
+  evidence, rank, grouped, roleAt, confirmedFieldKey, nameFieldConflict, evidenceReviewReducer, type EvidenceReviewState,
 } from './templateEvidence';
 import { fieldsFor } from './templateCenter';
 const src = [{ name: '材料', text: '〔第 2 页〕 甲公司与乙公司，案号001，备选号002' }];
@@ -41,6 +41,29 @@ test('姓名夹带独立栏位不能按姓名记忆，带标点的完整单位�
   assert.equal(confirmedFieldKey(pure, 1, {}, '虚拟街，电话：123'), '原告/住所地');
   const single = fieldsFor(['原告：【　】']);
   assert.equal(confirmedFieldKey(single, 0, {}, '甲，住所地：虚拟街'), '');
+});
+
+test('只拦截括号内明确标注的独立身份或同段栏位，保留公司名和整段身份', () => {
+  const fields = fieldsFor(['原告：【姓名】，送达地址：【送达地址】，金额：【金额】元。']);
+  for (const [raw, label] of [
+    ['甲（住所地：示例街）', '住所地'],
+    ['甲(送达地址:乙街)', '送达地址'],
+    ['甲（华南）公司（送达地址 ： 乙街）', '送达地址'],
+    ['甲（金额：100元）', '金额'],
+  ]) {
+    assert.equal(nameFieldConflict(fields, 0, raw), label);
+    assert.equal(confirmedFieldKey(fields, 0, {}, raw), '');
+  }
+  for (const name of ['甲（华南）公司', '甲(华南)有限公司', '甲（地址咨询）公司', '甲（说明：华南）公司']) {
+    assert.equal(nameFieldConflict(fields, 0, name), '');
+    assert.equal(confirmedFieldKey(fields, 0, {}, name), '原告/姓名');
+  }
+  const pure = fieldsFor(['原告：【姓名】，住所地：【住所地】']);
+  const raw = '甲（住所地：示例街）';
+  assert.equal(confirmedFieldKey(pure, 0, { 0: [raw] }, raw), '');
+  const amount = fieldsFor(['原告：【姓名】，金额：【金额（元）】']);
+  for (const value of ['甲，金额（元）：100', '甲（金额（元）：100）'])
+    assert.equal(nameFieldConflict(amount, 0, value), '金额（元）');
 });
 test('证据提取失败保留旧候选、勾选和理由，成功空结果可以明确清空', () => {
   const old: EvidenceReviewState = {
