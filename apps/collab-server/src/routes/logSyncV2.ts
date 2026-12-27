@@ -390,6 +390,32 @@ export function registerLogSyncRoutesV2(app: FastifyInstance, pool: DbPool, conf
           throw new AppError(410, 'SNAPSHOT_EXPIRED', 'The snapshot page token is invalid for this identity or snapshot.');
         }
         await probeSnapshotPermission({ pool: client, auth, purpose: row.purpose, scope: row.scope });
+        if (row.purpose === 'client_report') {
+          // P2-1：客户版续页返回前复核本页对象的最新策略仍可对客且未删除，撤回立即 410，不返回旧切片。
+          const pageItems = row.manifest.slice(token.offset, token.offset + token.pageSize);
+          const pageObjectIds = [...new Set(pageItems.map((item) => item.objectId))];
+          if (pageObjectIds.length > 0) {
+            const eligible = await client.query<{ count: string }>(`
+              SELECT count(*)::text AS count
+              FROM unnest($2::text[]) AS ids(log_id)
+              JOIN work_logs l
+                ON l.workspace_id = $1 AND l.log_id = ids.log_id AND l.deleted = false
+              JOIN LATERAL (
+                SELECT audience, client_visible
+                FROM log_policy_versions p
+                WHERE p.workspace_id = $1 AND p.log_id = ids.log_id
+                ORDER BY p.revision DESC LIMIT 1
+              ) p ON true
+              WHERE p.audience = 'personal' AND p.client_visible = true
+            `, [auth.workspaceId, pageObjectIds]);
+            if (Number(eligible.rows[0]?.count ?? 0) !== pageObjectIds.length) {
+              throw new AppError(410, 'SNAPSHOT_EXPIRED',
+                '客户版快照续页中的日志已被撤回对客标记或删除；请重新生成授权快照。', {
+                  reason: 'CLIENT_VISIBLE_RETRACTED'
+                });
+            }
+          }
+        }
         return snapshotResponse({ config, auth, row, offset: token.offset, pageSize: token.pageSize });
       });
     }
@@ -598,6 +624,11 @@ export function registerLogSyncRoutesV2(app: FastifyInstance, pool: DbPool, conf
             if (check.reasonCode === 'DELETED') {
               throw new AppError(410, 'CURSOR_EXPIRED',
                 '同一对象的历史事件因当前已删除被跳过；请重建授权快照。', { reason: 'HISTORY_HIDDEN_BY_DELETION' });
+            }
+            // P1-1：显式拒绝（含案件级 log_denies）必须立即中止增量并触发重建快照，不得跳过或下发正文。
+            if (check.reasonCode === 'DENY_RULE') {
+              throw new AppError(410, 'CURSOR_EXPIRED',
+                '同一对象被显式拒绝，增量必须重建授权快照。', { reason: 'HISTORY_HIDDEN_BY_DENY' });
             }
             skippedObjects.add(row.object_id);
             continue;

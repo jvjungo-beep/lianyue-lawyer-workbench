@@ -818,9 +818,16 @@ export function markSyncDegradedV2(db: DatabaseSync, profileId: string, message:
 
 export function lockAndClearCursorV2(db: DatabaseSync, profileId: string, message: string): void {
   writeLogLocalTransaction(db, () => {
-    db.prepare(`UPDATE log_sync_v2 SET degraded=1, locked=1, applied_cursor=NULL, active_snapshot_id=NULL,
-      snapshot_watermark=0, message=?, updated_at=? WHERE profile_id=?`)
-      .run(message, new Date().toISOString(), profileId);
+    // P2-2：从未同步过的分区可能尚无 log_sync_v2 行，必须 upsert 才能让首轮 401/自吊销真正进入锁定态。
+    const now = new Date().toISOString();
+    db.prepare(`INSERT INTO log_sync_v2(
+      profile_id, scope, degraded, locked, applied_cursor, active_snapshot_id,
+      snapshot_watermark, message, updated_at
+    ) VALUES (?, 'personal', 1, 1, NULL, NULL, 0, ?, ?)
+    ON CONFLICT(profile_id) DO UPDATE SET
+      degraded=1, locked=1, applied_cursor=NULL, active_snapshot_id=NULL,
+      snapshot_watermark=0, message=excluded.message, updated_at=excluded.updated_at`)
+      .run(profileId, message, now);
   });
 }
 

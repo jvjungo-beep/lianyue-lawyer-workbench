@@ -273,7 +273,21 @@ export async function authorizeLog(input: {
       if (policy.audience !== 'personal') return deny('AUDIENCE_NOT_IMPLEMENTED', Number(policy.policy_revision));
     }
     if (portableCaseId !== null && log!.portable_case_id !== portableCaseId) return deny('CASE_SCOPE_VIOLATION', policyVersionBase);
-    portableCaseId = log!.portable_case_id;
+    const resolvedPortableCaseId = log!.portable_case_id;
+    const resolvedChannelId = resource.channelId ?? policy?.channel_id ?? undefined;
+    const caseIdChanged = resolvedPortableCaseId !== (resource.portableCaseId ?? null);
+    const channelNeedsCheck = resource.channelId === undefined && Boolean(policy?.channel_id);
+    portableCaseId = resolvedPortableCaseId;
+    // P1-1：仅传 logId 的接口在解析真实 portable_case_id / channel_id 后必须复检显式拒绝，
+    // 使案件级 log_denies 与列表、快照、单条读写、历史、确认、回查及增量 /events 共用同一口径。
+    if (caseIdChanged || channelNeedsCheck) {
+      const resolvedDeny = await findDeny(client, auth, action, {
+        ...resource,
+        portableCaseId: resolvedPortableCaseId,
+        ...(resolvedChannelId ? { channelId: resolvedChannelId } : {})
+      });
+      if (resolvedDeny) return deny('DENY_RULE', policyVersionBase);
+    }
     if (policy!.audience !== 'personal') return deny('AUDIENCE_NOT_IMPLEMENTED', Number(policy!.policy_revision));
   }
 

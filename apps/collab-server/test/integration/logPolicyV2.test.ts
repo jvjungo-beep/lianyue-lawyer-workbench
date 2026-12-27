@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import { randomUUID } from 'node:crypto';
-import { hashToken } from '../../src/auth.js';
+import { authenticateV2, hashToken } from '../../src/auth.js';
+import { authorizeLog } from '../../src/logPolicy.js';
 import {
   SYNTHETIC_ACCOUNTS, SYNTHETIC_CASES, enableSyntheticFlags, seedSyntheticCases, seedSyntheticLog
 } from './logBoundaryFixtures.js';
@@ -449,6 +450,84 @@ describe('M1.4 权限决策、拒绝优先、确认与访问审计', { timeout: 
     const secondBody = parseJson(second);
     assert.deepEqual(secondBody.logs.map((row: any) => row.logId), [logIds[5]]);
     assert.equal(secondBody.nextPageToken, null);
+  });
+
+  test('P1-1 案件级 log_denies 对仅传 logId 的详情/编辑/删除/历史/确认/回查/水印授权统一拒绝且零泄露', async () => {
+    const owner = await ownerWithCase({ issuer: 'synthetic-idp', subject: `p1d-${randomUUID()}`, displayName: 'P1-1 律师' });
+    const secret = 'CASE-DENY-SENSITIVE-BODY';
+    const created = await createPersonalLog(env.appA, owner, {
+      portableCaseId: SYNTHETIC_CASES.jia.portableCaseId, content: secret
+    });
+    assertOk(created.response);
+    const logId = created.logId;
+    const denyId = randomUUID();
+    await env.poolA.query(`
+      INSERT INTO log_denies(workspace_id, deny_id, subject_member_uuid, scope_type, scope_id, actions, reason, created_by)
+      VALUES ($1,$2,$3,'case',$4,'{}'::text[],'案件级拒绝测试', $3)
+    `, [owner.workspaceId, denyId, owner.memberUuid, SYNTHETIC_CASES.jia.portableCaseId]);
+
+    // 列表/快照与单条详情必须共用同一口径。
+    const list = await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/logs?portableCaseId=${SYNTHETIC_CASES.jia.portableCaseId}`, owner.token);
+    assert.equal(list.statusCode, 404, list.body);
+    assert.equal(list.body.includes(secret), false, '列表不得泄露正文');
+    const detail = await v2Read(env.appA, `/v2/workspaces/${owner.workspaceId}/logs/${logId}`, owner.token);
+    assert.equal(detail.statusCode, 404, detail.body);
+    assert.equal(detail.body.includes(secret), false, '详情不得泄露正文');
+    const versions = await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/logs/${logId}/versions`, owner.token);
+    assert.equal(versions.statusCode, 404, versions.body);
+    assert.equal(versions.body.includes(secret), false, '历史版本不得泄露正文');
+    const patch = await v2Write(env.appA, 'PATCH', `/v2/workspaces/${owner.workspaceId}/logs/${logId}`, owner.token, {
+      protocolVersion: 2, operationId: `p11-patch-${randomUUID()}`, epoch: owner.epoch, authzVersion: owner.authzVersion,
+      expectedRevision: 1, content: '试图绕过案件拒绝改写'
+    });
+    assert.equal(patch.statusCode, 404, patch.body);
+    assert.equal(patch.body.includes(secret), false);
+    const stillOriginal = await env.poolA.query<{ content: string; current_revision: string }>(
+      'SELECT content, current_revision FROM work_logs WHERE workspace_id = $1 AND log_id = $2', [owner.workspaceId, logId]
+    );
+    assert.equal(stillOriginal.rows[0]?.content, secret, '拒绝后不得改写正文');
+    assert.equal(Number(stillOriginal.rows[0]?.current_revision), 1);
+
+    const deleteOp = `p11-delete-${randomUUID()}`;
+    const confirmation = await postConfirmation(env.appA, owner, {
+      operationId: `p11-confirm-${randomUUID()}`, targetOperationId: deleteOp,
+      action: 'delete_log', logId, expectedRevision: 1, reason: '试图绕过案件拒绝删除'
+    });
+    assert.equal(confirmation.statusCode, 403, confirmation.body);
+    assert.equal(JSON.stringify(confirmation.body).includes(secret), false, '确认接口不得泄露正文');
+    const deleteDirect = await v2Write(env.appA, 'POST', `/v2/workspaces/${owner.workspaceId}/logs/${logId}/delete`, owner.token, {
+      protocolVersion: 2, operationId: deleteOp, epoch: owner.epoch, authzVersion: owner.authzVersion,
+      expectedRevision: 1, confirmationId: randomUUID(), reason: '尝试直接删除'
+    });
+    assert.equal(deleteDirect.statusCode, 404, deleteDirect.body);
+    const restorePreview = await v2Write(env.appA, 'POST',
+      `/v2/workspaces/${owner.workspaceId}/logs/${logId}/restore-preview`, owner.token, {
+        protocolVersion: 2, expectedRevision: 1, sourceRevision: 1
+      });
+    assert.equal(restorePreview.statusCode, 404, restorePreview.body);
+    assert.equal(restorePreview.body.includes(secret), false);
+
+    const operation = await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/operations/${created.operationId}`, owner.token);
+    assert.equal(operation.statusCode, 403, operation.body);
+    assert.equal(parseJson(operation).error.code, 'OPERATION_NOT_VISIBLE');
+    assert.equal(operation.body.includes(secret), false, '操作回查不得泄露正文');
+
+    // watermarkPinned 且未传 resource.portableCaseId 时同样必须命中案件级拒绝。
+    const auth = await authenticateV2(env.poolA, `Bearer ${owner.token}`, owner.workspaceId, env.configA.serverInstanceId);
+    const pinnedLog = (await env.poolA.query('SELECT * FROM work_logs WHERE workspace_id = $1 AND log_id = $2', [owner.workspaceId, logId])).rows[0];
+    const pinnedPolicy = (await env.poolA.query(
+      'SELECT * FROM log_policy_versions WHERE workspace_id = $1 AND log_id = $2 ORDER BY revision DESC LIMIT 1', [owner.workspaceId, logId]
+    )).rows[0];
+    const pinned = await authorizeLog({
+      client: env.poolA, auth, action: 'read', resource: { logId },
+      watermarkPinned: { log: pinnedLog, policy: pinnedPolicy }
+    });
+    assert.equal(pinned.allow, false);
+    assert.equal(pinned.reasonCode, 'DENY_RULE');
+    assert.equal(pinned.log?.content, undefined, '拒绝结果不得带出正文');
   });
 
 });

@@ -611,4 +611,74 @@ describe('M2.1 V2 快照、增量、跨页一致性、撤权与确认', { timeou
     assert.equal(parseJson(events).error.details.reason, 'OVERSIZED_TRANSACTION_REBUILD_SNAPSHOT');
   });
 
+  test('P1-1 /events 不得绕过案件级 log_denies：显式拒绝返回 410 且正文零出现', async () => {
+    const owner = await seededOwner({ issuer: 'synthetic-idp', subject: `p1e-${randomUUID()}`, displayName: 'P1-1 增量律师' });
+    const snapshot = parseJson(await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/snapshot?purpose=sync`, owner.token));
+    const baseSeq = Number(snapshot.watermark);
+    const logId = `p1e-secret-${randomUUID()}`;
+    const secret = 'CASE-DENY-EVENTS-SECRET';
+    const seq1 = await seedSyntheticLog(env.poolA, {
+      workspaceId: owner.workspaceId, memberUuid: owner.memberUuid,
+      portableCaseId: SYNTHETIC_CASES.jia.portableCaseId, logId, logDate: '2026-12-08',
+      content: secret, audience: 'personal', clientVisible: false, startSeq: baseSeq, revision: 1
+    });
+    await seedSyntheticLog(env.poolA, {
+      workspaceId: owner.workspaceId, memberUuid: owner.memberUuid,
+      portableCaseId: SYNTHETIC_CASES.jia.portableCaseId, logId, logDate: '2026-12-08',
+      content: `${secret}-UPDATED`, audience: 'personal', clientVisible: false, startSeq: seq1, revision: 2
+    });
+    await env.poolA.query(`
+      INSERT INTO log_denies(workspace_id, deny_id, subject_member_uuid, scope_type, scope_id, actions, reason, created_by)
+      VALUES ($1,$2,$3,'case',$4,'{}'::text[],'增量案件级拒绝',$3)
+    `, [owner.workspaceId, randomUUID(), owner.memberUuid, SYNTHETIC_CASES.jia.portableCaseId]);
+    const events = await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/events?after=${encodeURIComponent(snapshot.resumeCursor)}&limit=200`, owner.token);
+    assert.equal(events.statusCode, 410, events.body);
+    assert.equal(parseJson(events).error.code, 'CURSOR_EXPIRED');
+    assert.equal(parseJson(events).error.details.reason, 'HISTORY_HIDDEN_BY_DENY');
+    assert.equal(events.body.includes(secret), false, '增量不得泄露案件级拒绝正文');
+  });
+
+  test('P2-1 client_report 续页期间条目撤回 client_visible 必须 410 SNAPSHOT_EXPIRED 且不返回旧切片', async () => {
+    const owner = await seededOwner({ issuer: 'synthetic-idp', subject: `p21-${randomUUID()}`, displayName: 'P2-1 律师' });
+    const base = await env.poolA.query<{ head_seq: string }>(
+      'SELECT head_seq FROM workspace_heads WHERE workspace_id = $1', [owner.workspaceId]
+    );
+    const baseSeq = Number(base.rows[0]?.head_seq ?? 0);
+    const logA = `p21-a-${randomUUID()}`;
+    const logB = `p21-b-${randomUUID()}`;
+    const secretA = 'CONT-A-VISIBLE-SECRET';
+    const secretB = 'CONT-B-RETRACTED-SECRET';
+    const seqA = await seedSyntheticLog(env.poolA, {
+      workspaceId: owner.workspaceId, memberUuid: owner.memberUuid,
+      portableCaseId: SYNTHETIC_CASES.jia.portableCaseId, logId: logA, logDate: '2026-12-09',
+      content: secretA, audience: 'personal', clientVisible: true, startSeq: baseSeq
+    });
+    await seedSyntheticLog(env.poolA, {
+      workspaceId: owner.workspaceId, memberUuid: owner.memberUuid,
+      portableCaseId: SYNTHETIC_CASES.jia.portableCaseId, logId: logB, logDate: '2026-12-09',
+      content: secretB, audience: 'personal', clientVisible: true, startSeq: seqA
+    });
+    const first = await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/snapshot?purpose=client_report&portableCaseId=${SYNTHETIC_CASES.jia.portableCaseId}&pageSize=1`, owner.token);
+    assertOk(first, 'client report first page');
+    const firstBody = parseJson(first);
+    assert.equal(firstBody.items.length, 1);
+    assert.equal(firstBody.items[0].objectId, logA);
+    assert.ok(firstBody.nextPageToken);
+    // 第 1 页后把第 2 条撤回 client_visible。
+    await seedSyntheticLog(env.poolA, {
+      workspaceId: owner.workspaceId, memberUuid: owner.memberUuid,
+      portableCaseId: SYNTHETIC_CASES.jia.portableCaseId, logId: logB, logDate: '2026-12-09',
+      content: secretB, audience: 'personal', clientVisible: false, startSeq: seqA + 1, revision: 2
+    });
+    const second = await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/snapshot?purpose=client_report&portableCaseId=${SYNTHETIC_CASES.jia.portableCaseId}&pageSize=1&snapshotId=${firstBody.snapshotId}&pageToken=${encodeURIComponent(firstBody.nextPageToken)}`, owner.token);
+    assert.equal(second.statusCode, 410, second.body);
+    assert.equal(parseJson(second).error.code, 'SNAPSHOT_EXPIRED');
+    assert.equal(second.body.includes(secretB), false, '撤回正文不得通过续页泄露');
+    assert.equal(second.body.includes(secretA), false);
+  });
+
 });

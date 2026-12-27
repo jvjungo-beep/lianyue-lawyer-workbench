@@ -736,3 +736,29 @@ test('P1-A 真实中央+本机：2,001 行单事务超限返回 410，本机锁�
   assert.equal(status.statusCode, 200, status.body);
   assert.equal(status.json().status.locked, false);
 });
+
+test('P2-2 真实现场：从未同步分区吊销当前设备后立即写入锁定态', async () => {
+  const { sessions } = await freshSpace(['p22-never-synced'], 'p22');
+  const session = sessions[0]!;
+  // 只绑定分区，不执行首次同步。
+  const profile = await env.startLocalProfile(session);
+  assert.equal(getSyncStateV2(getDb(), profile.profileId), null);
+  const preview = await env.localInject('POST',
+    `/api/team-collab/v2/profiles/${profile.profileId}/devices/${profile.deviceId}/revoke-preview`, {});
+  assert.equal(preview.statusCode, 200, preview.body);
+  const revoked = await env.localInject('POST',
+    `/api/team-collab/v2/profiles/${profile.profileId}/devices/${profile.deviceId}/revoke`, {
+      expectedRevision: preview.json().preview.sessionRevision,
+      reason: '用户确认注销未曾同步设备', previewToken: preview.json().previewToken,
+      operationId: `revoke-never-synced-${randomUUID()}`
+    });
+  assert.equal(revoked.statusCode, 200, revoked.body);
+  const status = await env.localInject('GET', `/api/team-collab/v2/status?profileId=${encodeURIComponent(profile.profileId)}`);
+  assert.equal(status.statusCode, 200, status.body);
+  assert.equal(status.json().status.locked, true, '从未同步分区自吊销后 locked 必须为 true');
+  const state = getSyncStateV2(getDb(), profile.profileId);
+  assert.ok(state, '必须补建 log_sync_v2 行');
+  assert.equal(state.locked, 1);
+  assert.equal(state.applied_cursor, null);
+  assert.equal(state.snapshot_watermark, 0);
+});

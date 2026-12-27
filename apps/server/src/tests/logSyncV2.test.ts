@@ -262,3 +262,28 @@ test('P1-A 本机拒绝 hasMore=true 但 scannedThrough 未推进的增量页并
     assert.equal(getWorkLogProfileStatusV2(db, profileId).degraded, true);
   } finally { await sim.stop(); }
 });
+
+test('P2-2 从未同步分区首轮 401 后锁定必须写入 log_sync_v2 且 locked=true', async () => {
+  const db = await freshDb();
+  const sim = new WorkLogV2Simulator({ serverInstanceId: 'sync-sim-p22' });
+  sim.seedLog({ logId: 'p22-log', content: 'P2-2 正文' });
+  await sim.start();
+  try {
+    const token = sim.addDevice('p22-never-synced');
+    const bound = await bindWorkLogProfileFromCentral(db, {
+      baseUrl: sim.url, workspaceId: sim.workspaceId, token, deviceId: 'p22-never-synced'
+    });
+    const profileId = bound.profile.profileId;
+    assert.equal(getSyncStateV2(db, profileId), null, '绑定后尚未同步时不应有同步状态行');
+    sim.removeToken(token);
+    await assert.rejects(() => syncWorkLogProfileV2(db, profileId));
+    const status = getWorkLogProfileStatusV2(db, profileId);
+    assert.equal(status.locked, true, '首轮 401 后锁定状态必须为 true');
+    const state = getSyncStateV2(db, profileId);
+    assert.ok(state, '锁定必须写入 log_sync_v2 行');
+    assert.equal(state.locked, 1);
+    assert.equal(state.applied_cursor, null);
+    assert.equal(state.active_snapshot_id, null);
+    assert.equal(state.snapshot_watermark, 0);
+  } finally { await sim.stop(); }
+});
