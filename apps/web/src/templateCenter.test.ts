@@ -1,11 +1,57 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fieldsFor, kindOf, docTypeOf, styleKind, templateLimitIssue } from './templateCenter';
+import { fieldsFor, kindOf, docTypeOf, readDraftInputs, styleKind, templateLimitIssue } from './templateCenter';
+import { batchDoc } from './draftBatch';
+import type { CaseProfile } from '@litigation/shared';
 import type { Item } from './api/templateCenter';
 
 function item(docType: Item['docType'], name: string, id = 'template-a'): Item {
   return { id, name, category: '模板分类', count: 1, docType };
 }
+
+test('单稿与同批新稿各读一次同案概况，清空后不回填旧值，已编辑稿件保持原样', async () => {
+  const a = item('other', '甲稿'), b = item('other', '乙稿', 'template-b');
+  const lines = ['法院：【法院全称】', '案号：【案号】'];
+  const read = async () => ({ lines });
+  let latest = { caseId: '案甲', court: '甲院', caseNumber: '甲号' } as CaseProfile;
+  let reads = 0;
+  const getCase = async (id: string) => {
+    assert.equal(id, '案甲');
+    reads++;
+    return { profile: latest };
+  };
+  const single = await readDraftInputs([a], '案甲', read, getCase);
+  assert.deepEqual(fieldsFor(single.templates[0].lines, single.profile).map(f => f.value), ['甲院', '甲号']);
+  latest = { ...latest, court: '新院', caseNumber: '新号' };
+  const batch = await readDraftInputs([a, b], '案甲', read, getCase);
+  const docs = batch.templates.map(t => batchDoc(t.item, t.lines, batch.profile));
+  assert.deepEqual(docs.map(d => d.values), [['新院', '新号'], ['新院', '新号']]);
+  assert.equal(reads, 2);
+  docs[0].values[0] = '手填';
+  latest = { ...latest, court: '', caseNumber: '' };
+  const cleared = await readDraftInputs([a], '案甲', read, getCase);
+  assert.deepEqual(fieldsFor(lines, cleared.profile).map(f => f.value), ['', '']);
+  assert.deepEqual(docs.map(d => d.values), [['手填', '新号'], ['新院', '新号']]);
+  assert.equal((await readDraftInputs([a, b], undefined, read, getCase)).profile, null);
+  assert.equal(reads, 3);
+});
+
+test('概况不可读、串案或缺项时整批不创建，重新读取成功才预填', async () => {
+  const choices = [item('other', '甲稿'), item('other', '乙稿', 'template-b')];
+  const read = async () => ({ lines: ['【案号】'] });
+  const profile = { caseId: '本案', court: '', caseNumber: '新案号' } as CaseProfile;
+  for (const getCase of [
+    async () => { throw Error('暂不可用'); },
+    async () => ({ profile: { ...profile, caseId: '别案' } }),
+    async () => ({ profile: { caseId: '本案' } as CaseProfile }),
+  ]) {
+    await assert.rejects(readDraftInputs(choices, '本案', read, getCase), /最新概况.*未创建新稿.*重试/);
+  }
+  const retry = await readDraftInputs(choices, '本案', read, async () => ({ profile }));
+  assert.equal(retry.profile?.caseNumber, '新案号');
+  await assert.rejects(readDraftInputs(choices, '本案', async () => { throw Error('原件失效'); },
+    async () => ({ profile })), /模板读取失败.*重试.*原件失效/);
+});
 
 test('separate withdrawal, counterclaim and pre-action applications', () => {
   assert.equal(kindOf('申请书（申请撤回起诉用）'), 'withdraw');

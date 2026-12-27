@@ -1,6 +1,7 @@
 import {
   DRAFTING_TEMPLATE_LIMITS as limits,
   draftingWholePartyRole,
+  type CaseProfile,
   type DraftingTemplateDocType,
 } from '@litigation/shared';
 import type { Item } from './api/templateCenter';
@@ -17,6 +18,29 @@ export function kindOf(name: string) {
 /** The library's confirmed server classification is the only source of truth. */
 export function docTypeOf(item: Pick<Item, 'docType'>): DraftingTemplateDocType {
   return item.docType;
+}
+
+/** 只在新建时读取。等模板全部就绪，再用同一份最新案件概况初始化整批稿件。 */
+export async function readDraftInputs(
+  items: Item[],
+  caseId: string | undefined,
+  readTemplate: (id: string) => Promise<{ lines: string[] }>,
+  getCase: (id: string) => Promise<{ profile: CaseProfile }>,
+) {
+  const templates = await Promise.all(
+    items.map(async (item) => ({ item, lines: (await readTemplate(item.id)).lines })),
+  ).catch((e) => {
+    throw Error('模板读取失败，请检查本机模板库后重试。' + (e instanceof Error ? e.message : ''));
+  });
+  if (!caseId) return { templates, profile: null };
+  try {
+    const { profile } = await getCase(caseId);
+    if (profile?.caseId !== caseId || typeof profile.court !== 'string' || typeof profile.caseNumber !== 'string')
+      throw Error('返回的案件概况与当前案件不符或信息不完整。');
+    return { templates, profile };
+  } catch (e) {
+    throw Error('未能读取本案最新概况，未创建新稿，请重试。' + (e instanceof Error ? e.message : ''));
+  }
 }
 
 export function templateLimitIssue(values: string[], parties: Record<string, string[]>) {

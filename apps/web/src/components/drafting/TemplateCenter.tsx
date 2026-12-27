@@ -15,9 +15,9 @@ import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { FileText, ArrowLeft, Download, Upload, Search } from 'lucide-react';
 import type { CaseProfile, DraftingTemplateDocType } from '@litigation/shared';
-import { templateCenter as api, draftingApi } from '../../api';
+import { api as workbench, templateCenter as api, draftingApi } from '../../api';
 import type { Item } from '../../api/templateCenter';
-import { docTypeOf, fieldsFor, styleKind, templateLimitIssue } from '../../templateCenter';
+import { docTypeOf, fieldsFor, readDraftInputs, styleKind, templateLimitIssue } from '../../templateCenter';
 import { LetterWorkspace } from './LetterWorkspace';
 import './templates.css';
 const WordCopy = React.lazy(() => import('./WordCopy'));
@@ -80,7 +80,7 @@ function ScopedTemplates({ current, close }: Props) {
     [pending, busy] = useState(false),
     [note, notify] = useState(''),
     [letter, openLetter] = useState(false),
-    [form, open] = useState<{ item: Item; lines: string[] }>(),
+    [form, open] = useState<{ item: Item; lines: string[]; current: CaseProfile | null }>(),
     [custom, group] = useState('我的模板'),
     [importDocType, chooseDocType] = useState<ImportDocTypeChoice>('auto');
   async function load() {
@@ -97,7 +97,8 @@ function ScopedTemplates({ current, close }: Props) {
     busy(true);
     notify('');
     try {
-      open({ item, ...(await api.read(item.id)) });
+      const { templates, profile } = await readDraftInputs([item], current?.caseId, api.read, workbench.getCase);
+      open({ ...templates[0], current: profile });
     } catch (e) {
       notify(message(e));
     } finally {
@@ -194,7 +195,6 @@ function ScopedTemplates({ current, close }: Props) {
           key={JSON.stringify([form.item.id, current?.caseId])}
           memory={memory.current}
           {...form}
-          current={current}
           close={() => open(undefined)}
         />
       ) : (

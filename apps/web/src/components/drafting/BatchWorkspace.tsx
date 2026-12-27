@@ -2,7 +2,7 @@ import JSZip from 'jszip';
 import { archiveName } from '../../draftAudit';
 import { inspectWord } from './DraftAudit';
 import React, { useState, useEffect, useRef } from 'react';
-import { templateCenter as api } from '../../api';
+import { api as workbench, templateCenter as api } from '../../api';
 import type { Item } from '../../api/templateCenter';
 import type { CaseProfile } from '@litigation/shared';
 import { batchDoc, compareDocs, generateBatchFiles, isBatchDraftingDirty, share, type BatchDoc } from '../../draftBatch';
@@ -12,7 +12,7 @@ import {
   restartRevisionOperation,
   runRevisionOperation,
 } from '../../revision';
-import { fieldsFor } from '../../templateCenter';
+import { fieldsFor, readDraftInputs } from '../../templateCenter';
 import './batch.css';
 
 type Props = {
@@ -64,14 +64,14 @@ export function BatchWorkspace({ library, current, close, editor }: Props) {
       operation.current.dispose();
     };
   }, []);
-  async function run(fn: () => Promise<unknown>, fallback?: string) {
+  async function run(fn: () => Promise<unknown>) {
     const token = inFlightRef.current.begin();
     if (token === null) return;
     busy(true);
     try {
       await fn();
     } catch (error) {
-      if (mounted.current) notify(fallback || (error instanceof Error ? error.message : '操作失败，请重试。'));
+      if (mounted.current) notify(error instanceof Error ? error.message : '操作失败，请重试。');
     } finally {
       if (inFlightRef.current.finish(token) && mounted.current) busy(false);
     }
@@ -104,11 +104,14 @@ export function BatchWorkspace({ library, current, close, editor }: Props) {
     await run(async () => {
       await runRevisionOperation(
         operation.current,
-        () => Promise.all(choices.map(async (t) => batchDoc(t, (await api.read(t.id)).lines, current))),
+        async () => {
+          const { templates, profile } = await readDraftInputs(choices, current?.caseId, api.read, workbench.getCase);
+          return templates.map(({ item, lines }) => batchDoc(item, lines, profile));
+        },
         update,
         () => notify('模板选择已变化，旧读取结果已失效，请重新开始。'),
       );
-    }, '模板读取失败，请检查本机模板库后重试。');
+    });
   }
   function reuse(i: number) {
     const next = share(docs, i);
