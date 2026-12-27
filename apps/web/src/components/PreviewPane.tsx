@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -62,7 +62,9 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   const [sourceSha, setSourceSha] = useState('');
   const [wordNotice, setWordNotice] = useState('');
   const [loadingWord, setLoadingWord] = useState(false);
-  const [savingWord, setSavingWord] = useState(false);
+  const [savingDocIds, setSavingDocIds] = useState<string[]>([]);
+  const savingWord = !!doc && savingDocIds.includes(doc.id);
+  const currentWordSave = useRef<symbol | null>(null);
   const [pages, setPages] = useState<DocumentPage[]>([]);
   const [loadingPages, setLoadingPages] = useState(false);
   const [reparsing, setReparsing] = useState(false);
@@ -83,6 +85,12 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   activeDocIdRef.current = doc?.id ?? null;
 
   const isEditorDirty = (viewMode === 'word' && wordDraft !== loadedWordDraft) || (viewMode === 'office' && officeDirty);
+
+  // 同件退回预览仍可刷新。切件、卸载或重开编辑后，旧回执只能解除原件自身的保存锁。
+  useLayoutEffect(() => () => { currentWordSave.current = null; }, [doc?.id]);
+  useLayoutEffect(() => {
+    if (viewMode === 'word') currentWordSave.current = null;
+  }, [viewMode]);
 
   useEffect(() => {
     onDirtyChange?.(isEditorDirty);
@@ -336,15 +344,17 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   };
 
   const handleSaveWord = async () => {
-    if (!doc || !sourceSha) return;
+    if (!doc || !sourceSha || savingWord || currentWordSave.current) return;
     const targetDocId = doc.id;
     const savedDraft = wordDraft;
-    setSavingWord(true);
+    const request = Symbol();
+    currentWordSave.current = request;
+    setSavingDocIds(ids => [...ids, targetDocId]);
     try {
       const result = isText
         ? await api.saveTextContent(targetDocId, savedDraft, sourceSha)
         : await api.saveWordContent(targetDocId, savedDraft, sourceSha);
-      if (activeDocIdRef.current !== targetDocId) return;
+      if (currentWordSave.current !== request) return;
       setPages(result.pages);
       setSourceSha(result.document.sha256);
       setLoadedWordDraft(savedDraft);
@@ -352,14 +362,13 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       onReparseDone(result.document);
       onNotify(isText ? '文本已保存，原件已自动备份，右侧预览与行号索引已刷新' : 'Word 正文已保存，原件已自动备份，右侧预览与检索索引已刷新');
     } catch (err) {
-      if (activeDocIdRef.current !== targetDocId) return;
+      if (currentWordSave.current !== request) return;
       const message = err instanceof Error ? err.message : String(err);
       setWordNotice(`保存未写入：${message}。当前草稿仍保留，请重新读取后再决定是否保存。`);
       onNotify(`${isText ? '文本' : 'Word'}保存失败：${message}`);
     } finally {
-      if (activeDocIdRef.current === targetDocId) {
-        setSavingWord(false);
-      }
+      if (currentWordSave.current === request) currentWordSave.current = null;
+      setSavingDocIds(ids => ids.filter(id => id !== targetDocId));
     }
   };
 

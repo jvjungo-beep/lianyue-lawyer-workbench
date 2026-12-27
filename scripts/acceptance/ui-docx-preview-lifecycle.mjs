@@ -23,8 +23,11 @@ const bundle = await build({
       import { PreviewPane } from './components/PreviewPane';
       const root = createRoot(document.getElementById('root'));
       const noop = () => {};
+      window.saved = [];
+      window.notices = [];
       window.show = doc => root.render(<PreviewPane doc={doc} targetPage={1} highlightToken={0}
-        externalModifiedNotice={false} onPageChange={noop} onReparseDone={noop} onNotify={noop} />);
+        externalModifiedNotice={false} onPageChange={noop} onReparseDone={d => window.saved.push(d.id)}
+        onNotify={message => window.notices.push(message)} />);
     ` : null
   }],
   build: { write: false, minify: false, rollupOptions: { input: entry, output: { inlineDynamicImports: true } } }
@@ -36,7 +39,8 @@ const docs = ['doc_10000001', 'doc_retainer_10000002'].map((id, i) => ({
 const files = await Promise.all(docs.map(doc => Packer.toBuffer(
   new Document({ sections: [{ children: [new Paragraph(doc.fileName)] }] })
 )));
-const server = createServer((req, res) => {
+const responses = new Map();
+const server = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   if (url.pathname === '/') return res.end('<div id="root"></div><script type="module" src="/app.js"></script>');
   if (url.pathname === '/app.js') return res.writeHead(200, { 'Content-Type': 'text/javascript' }).end(script);
@@ -44,6 +48,18 @@ const server = createServer((req, res) => {
   if (i < 0) return res.writeHead(404).end();
   if (url.pathname.endsWith('/docx-preview')) return res.end(files[i]);
   res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Cache-Control', 'no-store');
+  if (req.method === 'PUT') {
+    const gate = responses.get(docs[i].id);
+    if (!gate) return res.writeHead(500).end();
+    responses.delete(docs[i].id);
+    res.writeHead(gate.status);
+    res.flushHeaders();
+    await gate.released;
+    return res.end(JSON.stringify(gate.status === 200
+      ? { document: docs[i], pages: [], formatNotice: '合成回执' }
+      : { message: '合成冲突' }));
+  }
   res.end(JSON.stringify({ pages: [], text: docs[i].fileName, sourceSha: docs[i].sha256, formatNotice: '' }));
 });
 const browser = await chromium.launch({
@@ -82,6 +98,71 @@ try {
     assert.deepEqual(errors, []);
     console.log('通过', doc.id);
   }
+
+  const [plain, letter] = docs;
+  const field = page.getByLabel('Word 正文编辑');
+  const save = page.getByLabel('保存 Word 正文');
+  async function edit(doc, draft) {
+    await page.evaluate(d => window.show(d), doc);
+    await page.locator('.word-preview-host section').getByText(doc.fileName, { exact: true }).first().waitFor();
+    await mode.selectOption('editor');
+    await page.waitForFunction(text => document.querySelector('textarea')?.value === text, doc.fileName);
+    await field.fill(draft);
+  }
+  async function holdSave(doc, status) {
+    const url = 'http://127.0.0.1:' + server.address().port + '/api/documents/' + doc.id + '/word-content';
+    let release;
+    responses.set(doc.id, { status, released: new Promise(resolve => { release = resolve; }) });
+    const sent = page.waitForRequest(url);
+    const text = await field.inputValue();
+    const response = page.waitForResponse(r => r.url() === url && r.request().method() === 'PUT');
+    await save.click();
+    const request = await sent;
+    assert.equal(request.method(), 'PUT');
+    assert.deepEqual(request.postDataJSON(), { text, expectedSha: doc.sha256 });
+    assert(await save.isDisabled());
+    return async () => {
+      release();
+      assert.equal((await response).status(), status);
+      await (await response).finished();
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    };
+  }
+  await edit(letter, '甲首稿');
+  const finishA = await holdSave(letter, 200);
+  await edit(plain, '乙待存');
+  assert(await save.isEnabled());
+  const finishB = await holdSave(plain, 200);
+  await field.fill('乙保存中继续编辑');
+  await finishA();
+  assert(await save.isDisabled());
+  assert.equal(await field.inputValue(), '乙保存中继续编辑');
+  assert.deepEqual(await page.evaluate(() => window.saved), []);
+  await finishB();
+  assert(await save.isEnabled());
+  assert.equal(await field.inputValue(), '乙保存中继续编辑');
+  assert.deepEqual(await page.evaluate(() => window.saved), [plain.id]);
+  await edit(letter, '甲上一轮');
+  for (const status of [200, 409]) {
+    await field.fill('甲上一轮' + status);
+    const finish = await holdSave(letter, status);
+    await edit(plain, '乙新稿');
+    assert(await save.isEnabled());
+    await edit(letter, '甲重入新稿');
+    assert(await save.isDisabled());
+    await finish();
+    assert(await save.isEnabled());
+    assert.equal(await field.inputValue(), '甲重入新稿');
+    assert.deepEqual(await page.evaluate(() => window.saved), [plain.id]);
+    assert.equal(await page.evaluate(() => window.notices.length), 1);
+  }
+  const failCurrent = await holdSave(letter, 409);
+  await failCurrent();
+  assert(await save.isEnabled());
+  assert.equal(await field.inputValue(), '甲重入新稿');
+  assert.match(await page.locator('.preview-pane').innerText(), /保存未写入.*合成冲突.*当前草稿仍保留/);
+  assert.deepEqual(errors, []);
+  console.log('通过 双件保存、重入、迟到成功与冲突、当前冲突保留草稿');
 } finally {
   await browser.close();
   server.close();
