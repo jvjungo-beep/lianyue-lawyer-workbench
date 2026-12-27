@@ -200,6 +200,19 @@ test('M7-24 序号、性别注记与连写姓名标签保留完整角色，提�
     assert.equal(fieldsFor([head + '【姓名】'])[0].role, '', head);
 });
 
+test('M7-21 候选含括号年份时从末尾核对案别，确认与旧来源同样判断', () => {
+  const lines = ['案号：【案号】'], fields = fieldsFor(lines);
+  for (const suffix of ['（本栏系另案案号）', '（案号系另案）（已结）', '（注，原审案号（民事））。', '（本案）', '']) {
+    const value = '（2026）合成号' + suffix, text = '案号：' + value;
+    const old = { key: '案号', value, text, quote: text, docId: '旧', location: '页' };
+    const ok = !suffix || suffix === '（本案）';
+    assert.equal(sourceScopeMatches(fields[0], text, old), ok, value);
+    assert.equal(confirmedFieldKey(fields, 0, {}, value), ok ? '案号' : '', value);
+    for (const origin of [undefined, { lines, index: 0 }])
+      assert.equal(confirmedSourceMatches({ ...old, origin }, text, fields, 0), ok, value);
+  }
+});
+
 test('M7-21/24 紧邻角色的案别限定不能丢失，材料中的角色标签也不属于姓名', () => {
   const lines = ['申请人：【姓名】'];
   const fields = fieldsFor(lines);
