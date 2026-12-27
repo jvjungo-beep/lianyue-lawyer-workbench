@@ -423,7 +423,33 @@ function outputBasis(output: string): OcrOutputBasis {
   return { headerSha: textDigest(header), textSha: textDigest(text), textLength: text.length };
 }
 
-const pendingNote = /待核|未核|未确认|待校/;
+// 旧清单只有整稿摘要。只在内存中还原系统的行尾和段落，原稿保持原样。
+// 无法在受限工作量内核清的旧排版仍随原 PDF 校验，不能据字节差异单独放行。
+function legacyLayout(header: string, raw: string, originalSha: string): 'same' | 'changed' | 'uncertain' {
+  const original = (body: string) => textDigest(header + '\n\n' + body + '\n') === originalSha;
+  if (original(raw)) return 'same';
+  const lines = raw.split('\n').map(line => line.trim()).filter(Boolean);
+  const paragraphs = lines.join('\n');
+  const compact = paragraphs.replace(/[^\S\n]|\u200b/g, '');
+  if (original(paragraphs) || original(compact) || original(compact.replace(/\n/g, ''))) return 'same';
+  // 每处换行都可能是原有段界或后加的软折行，同一篇可以有多段折行。
+  // 只比较实际存在的段界，限制总次数和总文本量。超出时不能凭差异认定手改。
+  const variants = compact === paragraphs ? [lines] : [lines, compact.split('\n')];
+  const layouts = 2 ** (lines.length - 1);
+  if (layouts > 2048 || layouts * variants.length * (header.length + raw.length) > 2_000_000) return 'uncertain';
+  for (const parts of variants) {
+    for (let breaks = 0; breaks < layouts; breaks++) {
+      let body = parts[0];
+      for (let i = 1; i < parts.length; i++) {
+        body += (breaks & (1 << (i - 1)) ? '\n' : '') + parts[i];
+      }
+      if (original(body)) return 'same';
+    }
+  }
+  return paragraphs === raw && compact === raw ? 'changed' : 'uncertain';
+}
+
+const pendingNote = /(?:待|未|需)(?:再|复|重新|人工)?(?:核|确认|校)/;
 function confirmedEdit(note: string) {
   return !pendingNote.test(note) && /人工(?:核对|校对|修订|修正|修改|改)?[稿版]|已(?:核对|校对|复核|确认)/.test(note);
 }
@@ -440,13 +466,15 @@ export function isEditedOcrOutput(
   if (!raw) return false;
   const note = raw.match(/(?:^|\n)([^\n]+)$/)?.[1] || '';
   const withoutNote = raw.slice(0, raw.length - note.length).trimEnd();
-  const withoutPending = raw.split('\n').filter(line => !pendingNote.test(line)).join('\n').trim();
+  const remarks = header ? output.slice(0, output.indexOf(header)) + raw : raw;
+  if (pendingNote.test(remarks.replace(/\s/g, ''))) return false;
   if (!basis) {
-    // 旧清单用原摘要反证仅改格式或添加题注。即使新自动稿已另存，仍可核验旧稿的显式人工标记。
-    const original = (value: string) => textDigest(header + '\n\n' + value + '\n') === originalSha;
-    if (header && (original(raw) || (raw !== withoutPending && original(withoutPending)))) return false;
-    if (header && original(withoutNote)) return confirmedEdit(note);
-    return !headerSource || headerSource === recordedSource;
+    if (!header) return true;
+    const layout = legacyLayout(header, raw, originalSha);
+    if (layout === 'same') return false;
+    // 旧稿另存后，清单已指向新 PDF；仍可根据旧路径的原摘要认定明确的人工核对。
+    if (note && withoutNote && legacyLayout(header, withoutNote, originalSha) === 'same') return confirmedEdit(note);
+    return layout === 'changed' && headerSource === recordedSource;
   }
   if (header && basis.headerSha !== textDigest(header)) return false;
   const body = raw.replace(/\s/g, '');
@@ -456,7 +484,7 @@ export function isEditedOcrOutput(
   if (textDigest(body.slice(-basis.textLength)) === basis.textSha) {
     return confirmedEdit(body.slice(0, -basis.textLength));
   }
-  return raw === withoutPending || textDigest(withoutPending.replace(/\s/g, '')) !== basis.textSha;
+  return true;
 }
 
 /** The MD header records the source actually converted, even after later scans. */

@@ -332,6 +332,34 @@ test('M6-54 跨行申请材料截止时间不当作措施期限，同日两个�
   }
 });
 
+test('M6-54 本院独立采取措施与补交事项分开，裸自、从区间两端均核验', () => {
+  const request = '请补交财产保全申请材料';
+  const expiry = '期限至2028年4月19日';
+  const home = '查封乙方房产，' + expiry;
+  const expected = ['2028-04-19'];
+  for (const action of ['本院依法查封乙方房产，查封', '另对乙方房产采取查封措施，', '本院现决定对乙方房产予以查封，']) {
+    for (const separator of ['，', ',', '。', '\n']) {
+      const measures = expiries(request + separator + action + expiry + '。');
+      assert.deepEqual(measures.map(e => e.eventDate), expected);
+      assert.equal(measures[0].propertySummary, '不动产');
+      assert.doesNotMatch(measures[0].quote, /补交/);
+    }
+  }
+  for (const prefix of ['自', '从', '\n自']) {
+    for (const start of ['2029年3月9日', '2027年2月29日', '2028年3月10日']) {
+      const bank = '冻结甲银行存款，' + prefix + start + '（含）\n至2028年3月10日（含）';
+      const both = start === '2028年3月10日';
+      for (const text of [bank + '，同时' + home, home + '，本院依法' + bank]) {
+        const measures = expiries(text + '。');
+        assert.deepEqual(measures.map(e => e.eventDate).sort(), both ? ['2028-03-10', ...expected] : expected, text);
+        const house = measures.find(e => e.propertySummary === '不动产')!;
+        assert.doesNotMatch(house.quote, /存款/);
+      }
+    }
+  }
+  assert.deepEqual(expiries(request + '，另对本案财产保全申请补件，期限至2028年4月19日。'), []);
+});
+
 test('M6-54 同句并列财产在同日仍分两项，引用恢复原文折行', () => {
   const a = '冻结甲银行存款(尾号1234)，冻结期限从2027年4月3日起，\n至2027年4月8日';
   for (const b of ['并查封乙房产，期限至2027年4月8日', '，乙房产查封期限至2027年4月8日']) {

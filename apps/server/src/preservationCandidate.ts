@@ -11,11 +11,11 @@ const TERM = String.raw`(?:壹年|贰年|叁年|一年|二年|两年|三年|半�
 const TABLE_ROW_RE = new RegExp(String.raw`${DATE}\s*${TERM}\s*${DATE}`, 'g');
 // Prose form: "冻结期限至 2027 年 5 月 27 日" / "查封期限自…至…".
 // 以期限动词定位首日，只在同一事项内跨过起算时刻或含首日等说明。
-const DECLARED_START = new RegExp(String.raw`(?:期限|期间)\s*(?:为\s*)?[：:]?\s*(?:自|从)?\s*${DATE}`);
+const DECLARED_START = new RegExp(String.raw`(?:(?:期限|期间)\s*(?:为\s*)?[：:]?\s*(?:自|从)?|自|从)\s*${DATE}`);
 // 仅续接起算相关词，不能把下一行的另一财产拼进本项。
 const SAME_PERIOD = String.raw`(?:[\s，,（）()：:\d零一二三四五六七八九十]|起算|起计|起|开始|计算|执行|不?含|包括|当日|该日|本日|首日|起始日|上午|下午|时|点|分|秒){0,32}`;
 const EXPLICIT_RANGE_RE = new RegExp(String.raw`${DECLARED_START.source}${SAME_PERIOD}至\s*${DATE}`, 'g');
-const RANGE_START = new RegExp(String.raw`${DATE}\s*(?:起算|起计|起|开始)?\s*(?:[，,]\s*)?至`);
+const RANGE_START = new RegExp(String.raw`${DATE}${SAME_PERIOD}至`);
 const PROSE_RE = new RegExp(String.raw`(?:查封|冻结|扣押|保全)[^\n。；;]{0,80}?(?:\r?\n[ \t]*(?:期限|期间)?)?至\s*${DATE}`, 'g');
 // 列表中的“财产保全担保函”是提交对象。即使提交动作在上行，也不是对财产采取保全。
 const PROCEDURAL_DEADLINE_RE = /补交|补正|补充提交|补缴|补件|(?:提交|递交).{0,12}(?:材料|申请书)|保全(?:申请材料|申请书|材料|担保(?:函|书|材料)|保险保函)|(?:申请|材料).{0,8}(?:递交|提交)期限/;
@@ -47,7 +47,7 @@ function joinPreservationLines(text: string): string {
     const previous = lines.at(-1)?.trim() || '';
     const action = previous.match(/查封|冻结|扣押|保全/g)?.at(-1);
     const term = line.match(/^\s*(查封|冻结|扣押|保全)?(?:期限|期间)\s*(?:自|从|至|为|[：:])/);
-    const continuesMeasure = action && term && (!term[1] || term[1] === action) &&
+    const continuesMeasure = action && ((term && (!term[1] || term[1] === action)) || /^\s*(?:自|从)\s*\d{4}/.test(line)) &&
       !PRINTED_DATE.test(previous.slice(previous.lastIndexOf(action))) && !PRESERVATION_RELEASED_RE.test(previous);
     const continuesRequest = /(?:补交|补正|补充提交|补缴|提交|递交)(?:以下|下列|上述)?(?:财产)?(?:保全(?:申请)?)?$/.test(previous)
       && /^\s*(?:(?:财产)?保全)?(?:申请书|申请材料|材料)/.test(line);
@@ -160,6 +160,16 @@ export function extractPreservationExpiries(pages: DocumentPage[]): Preservation
   return results;
 }
 
+/** “本院依法查封房产”和“另对房产采取查封措施”都是新的措施，不能继承前项的补件动作。 */
+function beginsMeasure(value: string) {
+  const clause = value.replace(/\s/g, '');
+  if (PROCEDURAL_DEADLINE_RE.test(clause)) return false;
+  const action = clause.replace(/^(?:本院|法院|依法|另行|另|同时|并|现|已|继续|决定|裁定|予以|采取)+/, '');
+  if (/^(?:续封|轮候查封|查封|冻结|扣押|保全)(?!期限|期间|到期|止|申请|材料)/.test(action)) return true;
+  return /^对[^，,。；;]{1,64}?(?:依法|予以|采取|进行)?(?:查封|冻结|扣押|保全)(?!期限|期间|到期|止|申请|材料)/.test(action) &&
+    !/申请|请求|拟请|解除|撤销/.test(action);
+}
+
 /**
  * 句号与分号已分开处理。句内按换行切分，逗号仅在后段以新的保全动词开头时才拆分，
  * 避免把“查封…，期限至…”或千分位金额 “1,000,000” 截断造成漏提。
@@ -175,7 +185,7 @@ function splitPreservationClauses(text: string): string[] {
       // 只在后段出现新的保全动作时拆逗号；排除「查封期限/期间/到期/止」这类同一动作的补充说明。
       const newObject = PRINTED_DATE.test(current) && /至/.test(current) &&
         /(?:查封|冻结|扣押|保全)/.test(next) && Boolean(classifyProperty(next));
-      if (newObject || /^\s*(?:本院|依法|现)?\s*(?:并|同时|另|继续)?\s*(?:续封|轮候查封|查封|冻结|扣押|保全)(?!期限|期间|到期|止)/.test(next)) {
+      if (newObject || beginsMeasure(next)) {
         if (current.trim()) result.push(current.trim());
         current = next;
       } else {
