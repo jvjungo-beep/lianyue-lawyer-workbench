@@ -679,6 +679,52 @@ class LlmReviewTests(unittest.TestCase):
         d['questions'][0].update(issue='付款金额', ask='撇开审查立场，合计支付多少元？')
         self.assert_invalid(d, 'issue 含「审查立场」', role='通用')
 
+    def test_generic_review_binds_subject_object_and_direction_across_pauses(self):
+        d = self.base_draft()
+        d['contract_understanding'].update(our_role='通用', summary='甲乙双方交易设备。')
+        d['edits'] = []
+        d['findings'] = [dict(d['findings'][3], analysis='甲方可能迟延收款，乙方可能承担逾期费用。',
+                              recommendation='不写回原因：不应只保护乙方权益，应兼顾双方。')]
+        d['questions'] = [dict(d['questions'][0], issue='审查立场确认', related_finding_ids=[])]
+        for ask in ('请问您本次代表的是甲方还是乙方？', '请问，本次您代表的是乙方，还是甲方？',
+                    '您在本次审查中，代理哪一方？', '请确认：您希望我们本次代表谁？',
+                    '您本次是否仍保持中立双视角？', '请问本次您是代表甲方还是代表乙方？',
+                    '本次审查您是否需要保持中立双视角？', '您这次代表的，是甲方还是乙方？'):
+            with self.subTest(ask=ask):
+                d['questions'][0]['ask'] = ask
+                self.assertEqual(self.compile_ok(d, role='通用')['outcome'], 'no_revisions')
+        for ask in ('付款通知上的签字人，代表哪一方？', '合同经办人：代理的是乙方还是甲方？',
+                    '请问，本次收款人，代表谁？', '您代表的是甲方还是乙方的签字人？',
+                    '您是甲方还是乙方的付款联系人？', '请问您本次代表哪一方签收货款？'):
+            with self.subTest(ask=ask):
+                d['questions'][0]['ask'] = ask
+                self.assert_invalid(d, '实际询问立场', role='通用')
+        d['questions'][0]['ask'] = '您代表哪方？'
+        finding = d['findings'][0]
+        for side, peer in (('甲方', '乙方'), ('乙方', '甲方')):
+            for instruction in (f'建议本次审查只保护{side}权益，不考虑{peer}的利益。',
+                                f'本次审查建议仅维护{side}利益。', f'建议不考虑{peer}的利益。',
+                                f'{peer}的权益，本次审查不予考虑。', f'建议对{peer}的利益不予考虑。'):
+                with self.subTest(instruction=instruction):
+                    finding['recommendation'] = '不写回原因：' + instruction
+                    self.assert_invalid(d, '站边', role='通用')
+            for neutral in (f'本次审查不应只保护{side}权益，应兼顾双方。', f'不能不考虑{peer}利益。',
+                            f'合同只保护{side}，可能损害{peer}权益。', f'建议优先保护{side}和{peer}的共同权益。',
+                            f'不建议本次审查，只保护{side}。'):
+                with self.subTest(neutral=neutral):
+                    finding['recommendation'] = '不写回原因：' + neutral
+                    self.compile_ok(d, role='通用')
+            finding['recommendation'] = '不写回原因：请核实履行期限。'
+            with self.subTest(impact=side):
+                finding['analysis'] = f'{side}可能无法收到{peer}的货款。'
+                self.assert_invalid(d, '双方', role='通用')
+                finding['analysis'] = f'{side}可能无法收到货款，{peer}需承担违约责任。'
+                self.compile_ok(d, role='通用')
+                finding['analysis'] = f'{side}、{peer}均需承担额外费用。'
+                self.compile_ok(d, role='通用')
+                finding['analysis'] = f'{side}可能无法及时收款，违约金由{peer}承担。'
+                self.compile_ok(d, role='通用')
+
     def assert_invalid(self, draft, expected, role='乙方', mode='full-fix'):
         result, errors = lr.compile_draft(self.source, draft, role, mode, '测试模型桩')
         self.assertIsNone(result)
