@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import type { CaseDocument } from '@litigation/shared';
 import { getCaseRow, getDocument, saveDocumentPages, upsertDocument, withDocumentTransaction } from './db.js';
-import { withRetainerDownloadEvidence } from './retainerDownload.js';
+import { confirmedRetainerEdit, withRetainerDownloadEvidence } from './retainerDownload.js';
 import { caseEvents } from './caseManager.js';
 import {
   DocumentConflictError,
@@ -102,7 +102,11 @@ export async function resolveWordDocument(docId: string): Promise<{
 export function storeParsedDocumentResult(
   doc: CaseDocument,
   parsed: ParsedDocumentResult,
-  options: { eventType: 'doc_created' | 'doc_updated'; overrides?: Partial<CaseDocument> }
+  options: {
+    eventType: 'doc_created' | 'doc_updated';
+    overrides?: Partial<CaseDocument>;
+    wordBackup?: { path: string; sourceSha: string };
+  }
 ): CaseDocument {
   const updated: CaseDocument = {
     ...doc,
@@ -114,10 +118,19 @@ export function storeParsedDocumentResult(
     ...(options.overrides || {}),
     updatedAt: new Date().toISOString()
   };
-  withDocumentTransaction(() => {
-    upsertDocument(updated);
-    saveDocumentPages(doc.caseId, doc.id, parsed.pages);
-  });
+  try {
+    withDocumentTransaction(() => {
+      upsertDocument(updated);
+      saveDocumentPages(doc.caseId, doc.id, parsed.pages);
+    });
+  } catch (error) {
+    if (options.wordBackup && confirmedRetainerEdit(updated, options.wordBackup)) {
+      throw Object.assign(new Error('手续编辑稿已写入磁盘，保存前的文件已备份，但本机索引登记失败。请勿重复保存，请先核对本案文件，再重新登记。'), {
+        statusCode: 500, code: 'RETAINER_EDIT_INDEX_FAILED', cause: error
+      });
+    }
+    throw error;
+  }
   caseEvents.emit('case_update', { caseId: doc.caseId, type: options.eventType, docId: doc.id, fileName: doc.fileName });
   return updated;
 }

@@ -59,6 +59,7 @@ export async function saveEditedDocx(
     const isDirectDocx = doc.ext.toLowerCase() === '.docx';
     const updated = storeParsedDocumentResult(doc, parsed, {
       eventType: 'doc_updated',
+      wordBackup: isDirectDocx ? { path: backupPath, sourceSha: expectedSha ?? '' } : undefined,
       overrides: {
         sizeBytes: isDirectDocx ? normalizedBuffer.length : doc.sizeBytes,
         sha256: isDirectDocx ? sourceSha : doc.sha256
