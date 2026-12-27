@@ -22,6 +22,9 @@ import {
   validateCaseNumberWithCourt
 } from '@litigation/shared';
 import { getCaseRow, getDb, getDocument, getDocumentPages, listDocuments } from './db.js';
+import { readSafeCaseFile } from './caseFiles.js';
+import { OCR_LOG_REL, OCR_OUTPUT_DIR } from './caseOcrService.js';
+import { CRIMINAL_REVIEW_ROOT } from './criminalReviewExporter.js';
 import { candidateBasis, fileStamp, MAX_PROFILE_DISK_BYTES, partyGrouping, profileSourceVersion, type ProfileSourceVersion } from './modules/caseAnalysis/profileSource.js';
 import { isIgnoredSyncNoiseFile } from './nutstoreGuard.js';
 import { updateCaseProfile } from './caseManager.js';
@@ -77,6 +80,8 @@ export type CaseProfileClassifier = (params: {
   materials: string;
 }) => Promise<CaseProfileExtraction>;
 
+type ProfilePage = DocumentPage & { originalText?: string };
+
 interface ExtractionMaterial {
   key: string;
   docId: string;
@@ -84,7 +89,7 @@ interface ExtractionMaterial {
   fileName: string;
   docType?: string;
   kind: DocKind;
-  pages: DocumentPage[];
+  pages: ProfilePage[];
   fromDisk: boolean;
   version?: ProfileSourceVersion;
   sourceKind: 'document_text' | 'disk_preview';
@@ -202,9 +207,33 @@ function convertedReviewOutputs(caseId: string): Set<string> {
   return paths;
 }
 
+/** 按候选所在批次读取，覆盖已结束的旧批次，不能仅凭文件名或所在目录判断。 */
+function reviewOutputs(caseId: string, rootPath: string, dir: string): Set<string> {
+  const paths = new Set<string>();
+  const state = `${dir}/_run.json`;
+  try {
+    const run = JSON.parse(readSafeCaseFile(rootPath, state).buffer.toString('utf8'));
+    if (run?.caseId !== caseId || run.schemaVersion !== 1 || typeof run.outputDir !== 'string' ||
+        materialPathKey(run.outputDir) !== dir || !run.runId) return paths;
+    paths.add(state);
+    paths.add(`${dir}/scope.json`);
+    paths.add(`${dir}/source-sha.json`);
+    for (const rel of [...Object.values(run.generatedFilePaths ?? {}), ...Object.keys(run.generatedSha256 ?? {})]) {
+      if (typeof rel === 'string' && path.posix.dirname(materialPathKey(rel)) === dir) paths.add(materialPathKey(rel));
+    }
+  } catch { /* 无有效批次索引时仍按实际登记标记处理。 */ }
+  return paths;
+}
+
 /** 取材只读本案已有出件记录，不调用会回填旧留痕的列表接口。 */
-function profileOutputFilter(caseId: string, rootPath: string) {
+function profileOutputFilter(caseId: string, rootPath: string, documents: CaseDocument[]) {
   const excluded = convertedReviewOutputs(caseId);
+  const batches = new Map<string, Set<string>>();
+  for (const doc of documents) {
+    if (doc.docType === '刑事阅卷工作底稿' && doc.archiveReason === '刑事阅卷受控 direct 服务生成') {
+      excluded.add(materialPathKey(doc.relPath));
+    }
+  }
   const outputs = new Map<string, Set<string>>();
   const rows = getDb().prepare('SELECT output_files_json FROM template_generation_records WHERE case_id = ?').all(caseId);
   for (const row of rows) {
@@ -223,6 +252,20 @@ function profileOutputFilter(caseId: string, rootPath: string) {
   return (source: string, registeredSha?: string): boolean => {
     const key = materialPathKey(source);
     if (excluded.has(key)) return true;
+    if (key === OCR_LOG_REL) {
+      try {
+        const log = readSafeCaseFile(rootPath, source).buffer.toString('utf8');
+        if (/^# .+ · PDF OCR 识别日志\r?\n/.test(log) && log.includes('## 识别批次记录')) {
+          excluded.add(key);
+          return true;
+        }
+      } catch { /* 由原件校验处理不可用的登记件。 */ }
+    }
+    if (key.startsWith(`${CRIMINAL_REVIEW_ROOT}/`)) {
+      const dir = path.posix.dirname(key);
+      if (!batches.has(dir)) batches.set(dir, reviewOutputs(caseId, rootPath, dir));
+      if (batches.get(dir)?.has(key)) return true;
+    }
     const digests = outputs.get(key);
     if (!digests) return false;
     // 登记页对应登记时的版本。补读同一路径时按当前文件判断，允许独立新稿。
@@ -261,9 +304,18 @@ function collectDiskCandidates(rootPath: string, isOutput: (source: string) => b
     .map(({ name, absPath }) => ({ name, absPath }));
 }
 
-function toExtractionPages(pages: ReadonlyArray<DocumentPage> | undefined | null): DocumentPage[] {
+function profileBody(source: string, page: DocumentPage): ProfilePage {
+  if (page.pageNumber !== 1 || !source.startsWith(`${OCR_OUTPUT_DIR}/`) || !/\.md$/i.test(source)) return page;
+  const header = /^<!-- OCR_SOURCE: .+\.pdf \| SHA256: [a-f0-9]{64} \| PAGES: \d+ \| OCR_AT: [^\r\n]+ -->(?:(?:\r?\n)+|$)/i.exec(page.text);
+  if (!header) return page;
+  const offset = header[0].split('\n').length - 1;
+  return { ...page, originalText: page.text, text: page.text.slice(header[0].length),
+    startLine: page.startLine && page.startLine + offset };
+}
+
+function toExtractionPages(source: string, pages: ReadonlyArray<DocumentPage> | undefined | null): ProfilePage[] {
   return (pages || [])
-    .map((page) => ({
+    .map((page) => profileBody(source, {
       ...page,
       pageNumber: Math.max(1, Math.trunc(Number(page?.pageNumber)) || 1),
       text: String(page?.text ?? '')
@@ -290,8 +342,9 @@ async function gatherMaterials(
   rootPath: string,
   warnings: string[]
 ): Promise<{ materials: ExtractionMaterial[]; truncated: boolean }> {
-  const isOutput = profileOutputFilter(caseId, rootPath);
-  const docs = prioritizeDocuments(listDocuments(caseId).filter((doc) =>
+  const documents = listDocuments(caseId);
+  const isOutput = profileOutputFilter(caseId, rootPath, documents);
+  const docs = prioritizeDocuments(documents.filter((doc) =>
     !doc.relPath.split(/[\\/]/).some(isIgnoredSyncNoiseFile) && !isOutput(doc.relPath, doc.sha256)
   ));
   const docByRel = new Map<string, CaseDocument>();
@@ -307,7 +360,7 @@ async function gatherMaterials(
     }
     const source = doc.relPath.replace(/\\/g, '/');
     if (seenSources.has(source)) continue;
-    const pages = toExtractionPages(getDocumentPages(doc.id));
+    const pages = toExtractionPages(source, getDocumentPages(doc.id));
     if (!pages.length) {
       if (doc.parseStatus === 'ready') warnings.push(`材料「${source}」未读到可用文本页，已跳过`);
       continue;
@@ -351,7 +404,7 @@ async function gatherMaterials(
           warnings.push(`材料「${source}」本地读取失败，已跳过（未调用 OCR/视觉）`);
           continue;
         }
-        const pages = toExtractionPages(parsed.pages);
+        const pages = toExtractionPages(source, parsed.pages);
         if (!pages.length) {
           warnings.push(`材料「${source}」未读到本地文本层，已跳过（未调用 OCR/视觉）`);
           continue;
@@ -396,10 +449,10 @@ function sourceStillCurrent(caseId: string, rootPath: string, material: Extracti
   if (material.fromDisk) return true;
   if (doc?.parseStatus !== 'ready') return false;
   // 登记页允许人工校对，原件摘要不变时页文本也可能变化。
-  const pages = toExtractionPages(getDocumentPages(material.docId));
+  const pages = toExtractionPages(material.source, getDocumentPages(material.docId));
   return pages.length === material.pages.length && pages.every((page, index) => {
     const original = material.pages[index];
-    return page.pageNumber === original.pageNumber && page.text === original.text &&
+    return page.pageNumber === original.pageNumber && page.text === original.text && page.originalText === original.originalText &&
       page.locatorType === original.locatorType && page.startLine === original.startLine && page.endLine === original.endLine;
   });
 }
@@ -1040,7 +1093,7 @@ export async function extractCaseProfileFromMaterials(
       const basisFor = (seed: CandidateSeed) => {
         const material = bySource.get(seed.source)!;
         const page = material.fromDisk ? undefined : material.pages.find(page => page.pageNumber === seed.page);
-        return candidateBasis(material.version!, page?.text, seed.field, latest.profile.ourPosition);
+        return candidateBasis(material.version!, page?.originalText ?? page?.text, seed.field, latest.profile.ourPosition);
       };
       stored = upsertProfileCandidates(
         caseId,

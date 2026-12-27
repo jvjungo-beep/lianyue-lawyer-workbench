@@ -14,7 +14,8 @@ process.env.CASE_STORAGE_ROOT = root;
 const { createNewCase, closeAllCaseWatchers, updateCaseProfile } = await import('../caseManager.js');
 const { closeDb, getCaseRow, getDb, updateSinglePageText } = await import('../db.js');
 const { registerCaseFile } = await import('../wordEditor.js');
-const { runCaseIncrementalOcr } = await import('../caseOcrService.js');
+const { runCaseIncrementalOcr, OCR_LOG_REL } = await import('../caseOcrService.js');
+const { CRIMINAL_REVIEW_ROOT } = await import('../criminalReviewExporter.js');
 const { extractCaseProfileFromMaterials } = await import('../caseProfileExtractor.js');
 const {
   acceptProfileCandidate,
@@ -303,6 +304,63 @@ test('概况核对自动稿对应的源 PDF，换件后不直写或采纳，独�
       assert.equal(acceptProfileCandidate(caseId, candidate.id).ok, true);
     }
   }
+});
+
+test('机器头和识别日志的案号不作依据，OCR 正文保留实际行号和登记核验', async () => {
+  for (const registered of [true, false]) {
+    const { profile: { caseId }, rootPath } = createNewCase({ caseName: '合成来源头' + registered });
+    const source = '卷/（2026）沪0115民初123号受理通知书.pdf';
+    const pdf = await PDFDocument.create();
+    pdf.addPage();
+    fs.mkdirSync(path.join(rootPath, '卷'));
+    fs.writeFileSync(path.join(rootPath, source), await pdf.save());
+    const court = '合成甲区人民法院';
+    const run = await runCaseIncrementalOcr(caseId, { folderRelPath: '卷', selectedPaths: [source] }, {
+      parsePdf: async () => ({ markdown: '受理通知书。' + court, pageCount: 1 })
+    });
+    const md = run.summary.entries[0].outputRelPath;
+    if (registered) {
+      await registerCaseFile(caseId, md, { previewOnly: true });
+      await registerCaseFile(caseId, OCR_LOG_REL, { previewOnly: true });
+    }
+    const bodies: string[] = [];
+    const report = await extractCaseProfileFromMaterials(caseId, async ({ materials }) => {
+      bodies.push(materials.split('\n').slice(1).join('\n'));
+      return extraction({ court, confidence: 0.3, evidence: [{ field: 'court', quote: court }] });
+    });
+    assert.equal(bodies.length, 1);
+    assert.doesNotMatch(bodies[0], /OCR_SOURCE|123号|识别日志/);
+    assert.equal(report.profile.caseNumber, '');
+    assert.deepEqual(report.candidates.map(item => item.field), ['court']);
+    const [candidate] = listProfileCandidateViews(caseId);
+    assert.equal(candidate.startLine, 3);
+    assert.equal(candidate.quoteVerified, true);
+    assert.equal(acceptProfileCandidate(caseId, candidate.id).ok, true);
+  }
+});
+
+test('按本案批次排除刑事分析与过程文件，保留批次外同名件、同目录独立材料和普通日志同名件', async () => {
+  const { profile: { caseId }, rootPath } = createNewCase({ caseName: '合成旧批次' });
+  const dir = `${CRIMINAL_REVIEW_ROOT}/阶段/旧批次`;
+  const analysis = '合成乙区人民法院，待核实案号（2026）沪0115民初123号。';
+  const report = `${dir}/辩护要点.md`;
+  const progress = `${dir}/_阅卷进度.md`;
+  writeMaterial(rootPath, `${dir}/_run.json`, JSON.stringify({
+    caseId, schemaVersion: 1, runId: 'virtual', outputDir: dir, generatedFilePaths: { defense: report },
+    generatedSha256: { [progress]: createHash('sha256').update(analysis).digest('hex') }, summary: analysis
+  }));
+  for (const file of [report, progress, `${dir}/scope.json`, `${dir}/source-sha.json`]) writeMaterial(rootPath, file, analysis);
+  await registerCaseFile(caseId, report, { previewOnly: true });
+  const originals = ['材料/辩护要点.md', `${dir}/受理通知书.txt`, OCR_LOG_REL];
+  for (const file of originals) writeMaterial(rootPath, file, '受理通知书，合成甲区人民法院。');
+  const seen: string[] = [];
+  const extracted = await extractCaseProfileFromMaterials(caseId, async ({ materials }) => {
+    seen.push(materials.split('】')[0].slice(4));
+    return extraction({ court: materials.includes('合成乙') ? '合成乙区人民法院' : '合成甲区人民法院' });
+  });
+  assert.deepEqual(seen.sort(), originals.sort());
+  assert.equal(extracted.profile.caseNumber, '');
+  assert.equal(extracted.profile.court, '合成甲区人民法院');
 });
 
 test('低置信度只生成候选不直写，候选附待确认原因', async () => {
