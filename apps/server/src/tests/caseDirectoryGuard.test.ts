@@ -186,3 +186,61 @@ test('旧案明确指认后首次写档补上本机 ID，仍可沿用同目录�
   assert.equal(verifyCaseDirectory(caseId, { expectedDirectory }).profile.court, '合成新法院');
   assert.equal(fs.existsSync(caseIdentityMarkerPath(dest)), false);
 });
+
+test('M5-38 旧案首写和补摘要遇到登记失败，撤回建链，原条件可重试且无多余链接', async () => {
+  const { getCaseRow, listDocuments } = await import('../db.js');
+  for (const first of [true, false]) {
+    const base = createNewCase({ caseName: '合成补档' + ++serial, court: '原院' });
+    const id = first ? 'case_ab120002' : base.profile.caseId;
+    const dest = first ? temp() : base.rootPath;
+    const summary = path.join(dest, '_案件摘要.md');
+    if (first) {
+      saveCaseRow({ ...base.profile, caseId: id }, temp(), true);
+      await relocateCaseFolder(id, { newPath: dest, expectedKeyVersion: 1, acknowledgeManual: true });
+    } else {
+      fs.renameSync(summary, path.join(temp(), '原摘要'));
+    }
+    const { directoryToken: expectedDirectory } = verifyCaseDirectory(id);
+    const patch = () => app.inject({
+      method: 'PATCH', url: '/api/cases/' + id + '/profile',
+      payload: { expectedDirectory, expectedProfile: { court: '原院' }, court: '补档新院' }
+    });
+    const db = getDb();
+    const snapshot = () => ({
+      db: db.prepare('SELECT * FROM cases WHERE id=?').get(id),
+      read: getCaseRow(id)?.profile.court,
+      docs: listDocuments(id),
+      files: fs.readdirSync(dest, { recursive: true, encoding: 'utf8' }).sort().map(p => {
+        const file = path.join(dest, p);
+        const st = fs.statSync(file);
+        return st.isFile() ? [p, st.ino, st.nlink, fs.readFileSync(file, 'utf8')] : [p];
+      })
+    });
+    const before = snapshot();
+    db.exec(`CREATE TEMP TRIGGER reject_first BEFORE UPDATE OF profile_json ON cases
+      BEGIN SELECT RAISE(ABORT, '合成补档登记拒绝'); END`);
+    try {
+      const failed = await patch();
+      assert.equal(failed.statusCode, 500, failed.body);
+      assert.match(failed.body, /合成补档登记拒绝/);
+      assert.deepEqual(snapshot(), before);
+    } finally {
+      db.exec('DROP TRIGGER reject_first');
+    }
+    const succeeded = await patch();
+    assert.equal(succeeded.statusCode, 200, succeeded.body);
+    const saved = snapshot();
+    assert.equal(saved.db?.court, '补档新院');
+    assert.equal(saved.read, '补档新院');
+    assert.deepEqual(saved.docs, before.docs);
+    assert.equal(saved.files.length, before.files.length + (first ? 2 : 1));
+    for (const file of [portableMetadataPath(dest), ...(first ? [] : [legacyProfilePath(dest)])]) {
+      assert.equal(fs.statSync(file).nlink, 1);
+      assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).court, '补档新院');
+    }
+    assert.equal(fs.statSync(summary).nlink, 1);
+    assert.match(fs.readFileSync(summary, 'utf8'), /办案机关: 补档新院/);
+    assert.equal((await patch()).statusCode, 200);
+    assert.deepEqual(snapshot(), saved);
+  }
+});

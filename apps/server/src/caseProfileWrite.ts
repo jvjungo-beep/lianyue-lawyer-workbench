@@ -161,6 +161,7 @@ export function persistCheckedProfile(
       let committed = false;
       function stage(file: string, output: Buffer, validate: () => void) {
         const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${randomUUID()}.tmp`);
+        const publication: { retained?: string } = {};
         const fd = fs.openSync(tmp, 'wx', 0o600);
         let fresh: string;
         let synced = false;
@@ -176,11 +177,11 @@ export function persistCheckedProfile(
           fresh = identity(synced && process.platform === 'win32' ? windowsProtectedFiles.closedTemp(tmp, open, output) : open);
           // 目录复核或写入中断时只可能已写入前缀，不能按完整内容误判空临时件已换主。
           const written = output.subarray(0, Number(open.size));
-          cleanup.push(() => { if (owned(tmp, fresh)) discardVerifiedSyncFile(tmp, fresh, written); });
+          cleanup.push(() => { if (owned(tmp, fresh)) discardVerifiedSyncFile(tmp, fresh, written, publication.retained); });
         }
         validate();
         if (!owned(tmp, fresh)) changed();
-        return { tmp, fresh };
+        return { tmp, fresh, publication };
       }
       function write(kind: Kind, file: string, render: (before: string) => string) {
         check();
@@ -192,7 +193,7 @@ export function persistCheckedProfile(
         };
         validate();
         const previous = before && identity(fs.lstatSync(file, { bigint: true }));
-        const { tmp, fresh } = stage(file, output, validate);
+        const { tmp, fresh, publication } = stage(file, output, validate);
         if (previous) {
           const { old, failure, receipt } = exchange(tmp, file, fresh, previous);
           const stat = fs.lstatSync(old, { bigint: true, throwIfNoEntry: false });
@@ -245,7 +246,12 @@ export function persistCheckedProfile(
             if ((error as NodeJS.ErrnoException).code === 'EEXIST') changed();
             throw error;
           }
-          undo.push(() => discardVerifiedSyncFile(file, fresh, output));
+          // 首写或补档时两个名字是本次建链的一对。先撤正式名，撤回成功后才按单链接清理临时名。
+          publication.retained = file;
+          undo.push(() => {
+            discardVerifiedSyncFile(file, fresh, output, tmp);
+            publication.retained = undefined;
+          });
         }
         versions[kind] = profileFileVersion(file);
         if (!owned(file, fresh) || !fs.readFileSync(file).equals(output)) changed();
