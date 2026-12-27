@@ -724,12 +724,16 @@ test('通用立场贯穿分段与补审，未校验的旧预览须重做，正�
   assert.equal((await confirm()).statusCode, 409);
   fs.writeFileSync(meta, JSON.stringify({ ...JSON.parse(saved), stance_check: undefined }));
   assert.equal((await confirm()).statusCode, 409);
+  fs.writeFileSync(meta, JSON.stringify({ ...JSON.parse(saved), stance_check: 'reviewer-and-impact' }));
+  assert.equal((await confirm()).statusCode, 409);
   fs.writeFileSync(meta, saved);
   const confirmed = (await confirm()).json().review;
   assert.equal(confirmed.status, 'succeeded');
   assert.equal(confirmed.redlineAvailable, false);
   assert.equal(confirmed.cleanAvailable, false);
   assert.equal(confirmed.reportAvailable, true);
+  fs.writeFileSync(meta, JSON.stringify({ ...JSON.parse(saved), stance_check: 'reviewer-and-impact' }));
+  assert.equal((await confirm()).json().review.id, confirmed.id);
 });
 
 async function supplementFixture(fileName: string, answer = '验收期限为七日。') {

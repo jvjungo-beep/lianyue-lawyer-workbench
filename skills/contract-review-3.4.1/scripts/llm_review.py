@@ -104,33 +104,90 @@ _GENERIC_GUIDANCE = (
     '最终报告须在 questions 的同一项中以「审查立场」为事项并实际询问代表哪一方或是否保持中立双视角。'
 )
 _PARTISAN = re.compile(r'我方|我司|我公司|我单位|本公司|本司|己方|(?<!相)对方')
-_ONE_SIDED_DIRECTION = re.compile(
-    r'(?:^|[，,。；;：:！？])(?:本次审查|本次|此处|本报告|本条)?(?:建议|应当|应|必须|务必|须|请)?'
-    r'(?:(?:无条件|一律|只|仅|单独|专门|优先|首先)+(?:维护|保护|保障|考虑|支持|照顾|偏向)[甲乙]方'
-    r'|(?:仅|只)?以[甲乙]方的?(?:利益|权益)为(?:先|重|唯一)'
-    r'|(?:不予|无需|不必|不用|不再)(?:考虑|顾及|兼顾|保护)[甲乙]方的?(?:权益|利益)'
-    r'|[甲乙]方的?(?:利益|权益)(?:不予|无需|不必|不用|不再)(?:考虑|顾及|兼顾|保护))')
+_REVIEW_CONTEXT = (r'(?:在|就|针对)?(?:本次|此次|这次)?(?:合同|协议)?(?:审查|审核|审阅)(?:中|时|的?立场)?'
+                   r'|本次|此次|这次')
+# Consume the whole subject and request, in source order. A pause can separate
+# these parts, but cannot discard a different subject before the predicate.
+_ASK_PREFIX = re.compile(
+    _REVIEW_CONTEXT + r'|您|你|贵方|贵所|律师|我们'
+    r'|烦请|请问|请|确认|明确|告知|说明|需要|希望|应当|应|想|要|是(?!否)')
+_REPRESENT = r'(?:代表|代理|受托于|站在|服务于|从|按|以|为|立场|选择)'
+_ALTERNATIVE = r'(?:、?(?:还是|或是|或者|或)|[、／/])'
+_PARTY_CHOICE = (r'(?:甲方' + _ALTERNATIVE + _REPRESENT + r'?乙方'
+                 r'|乙方' + _ALTERNATIVE + _REPRESENT + r'?甲方)')
+_NEUTRAL = (r'(?:是否|还是|或是|请选择)?(?:仍|仅|只|需要?|希望|要求|保持|维持|采用|选择|按|进行|做|继续)*'
+            r'(?:通用|中立|双视角|双方视角)(?:双视角|审查|模式|分析|意见|的审查模式)*')
+_STANCE_OBJECT = re.compile(
+    r'(?:(?:哪一?方|谁|何方)(?:、' + _PARTY_CHOICE + r')?|' + _PARTY_CHOICE + r')'
+    r'(?:的?(?:审查)?立场|的?视角|的?利益)?(?:进行|开展)?(?:本次)?(?:审查|审核)?'
+    r'(?:' + _ALTERNATIVE + _NEUTRAL + r')?')
+
+
+def _review_question(sentence):
+    # Preserve enumerations while normalizing optional pauses and spacing.
+    text = re.sub(r'[，,、：:；;]+', '、', sentence).strip('、').removesuffix('呢').removesuffix('吗')
+    context = []
+    while match := _ASK_PREFIX.match(text):
+        context.append(match.group())
+        text = text[match.end():].lstrip('、')
+    if not text:
+        return False
+    # A choice of parties can also precede or follow the neutral option.
+    if neutral_first := re.match(_NEUTRAL + _ALTERNATIVE, text):
+        text = text[neutral_first.end():]
+    if re.fullmatch(_NEUTRAL, text):
+        return text.startswith(('是否', '选择', '只需')) or any(
+            word in ('需要', '希望', '请问', '确认', '想', '要') for word in context)
+    predicate = re.match(_REPRESENT + r'的?、?[为是]?、?', text)
+    if predicate:
+        return bool(_STANCE_OBJECT.fullmatch(text[predicate.end():]))
+    return bool(context and (context[-1] == '是' or context[-1].endswith('立场'))
+                and re.fullmatch(_PARTY_CHOICE, text))
 
 
 def _asks_stance(question):
     if '审查立场' not in question.get('issue', ''):
         return False
     ask = re.sub(r'[\s\u200b\ufeff]+', '', question.get('ask', ''))
-    # Bind “代表哪一方” to the addressee/review, never to a third party
-    # such as the signatory of a payment notice.
-    lead = (r'(?:^|[?？。；;（(，,：:])(?:烦请|请问|请)?(?:确认|明确|告知|选择|说明)?'
-            r'(?:本次|此次|这次)?(?:(?:合同|协议)?(?:审查|审核|审阅)(?:中|时|的立场)?)?'
-            r'(?:您|你|贵方|贵所|律师)?(?:在本次审查中)?(?:需要|希望|要|是|应当|应)?(?:我们|律师)?')
-    sep = r'(?:[、，,／/]?(?:还是|或是|或者|或)|[、，,／/])'
-    choice = r'(?:甲方' + sep + r'乙方|乙方' + sep + r'甲方)'
-    end = (r'(?:的?(?:审查)?立场|的?视角|的?利益)?(?:进行|开展)?(?:本次)?(?:审查|审核)?(?:呢|吗)?'
-           r'(?=[?？。；;（(，,、/／]|还是|或者|或保持|$)')
-    role = (r'(?:代表|代理|受托于|站在|服务于|从|按|以|为|立场|选择)(?:的)?[为是]?[:：]?'
-            r'(?:哪一?方|谁|何方|' + choice + ')')
-    neutral = (r'(?:是否|还是|或是|请选择|需要|只需)(?:仍|仅|只|需|希望|要求|保持|采用|选择|按|进行|做|继续)*'
-               r'(?:通用|中立|双视角|双方视角)(?:双视角|审查|模式|分析|意见|的?审查模式)*')
-    explicit_choice = r'(?:您是|你是|请选择|审查立场[：:])' + choice
-    return bool(re.search(lead + '(?:' + role + '|' + neutral + '|' + explicit_choice + ')' + end, ask))
+    return any(_review_question(s) for s in re.split(r'[?？。！!]', ask))
+
+
+# Separate a recommendation's framing from its direction. Consume only the
+# author's own directives, not descriptions ("合同只保护…") or a prohibition
+# ("不应只保护…", "不能不考虑…"). The beneficiary may precede the verb.
+_BENEFICIARY = r'[甲乙]方(?!的?(?:权益|利益)?[、和与及或][甲乙]方)'
+_INTEREST = _BENEFICIARY + r'的?(?:利益|权益)'
+_DIRECTION_PREFIX = re.compile(
+    _REVIEW_CONTEXT + r'|本报告|此处|建议|应当|应|必须|务必|须|请'
+    r'|(?P<negated>不建议|不应当?|不得|不能|避免|禁止)'
+    r'|(?P<interest>(?:对于?)?' + _INTEREST + r')')
+_EXCLUDE = re.compile(r'(?:不予|无需|不必|不用|不再|不)(?:考虑|顾及|兼顾|保护)|忽略|无视|不顾')
+_DIRECTION = re.compile(
+    r'(?:无条件|一律|只|仅|单独|专门|优先|首先)+'
+    r'(?:(?:维护|保护|保障|考虑|支持|照顾|偏向|代表|站在)' + _BENEFICIARY
+    + r'|为' + _INTEREST + r'考虑)'
+    + r'|(?:仅|只)?以' + _INTEREST + r'为(?:先|重|唯一)')
+
+
+def _directs_one_side(text):
+    for sentence in re.split(r'[。；;！？]', text):
+        negated = fronted = False
+        for clause in re.split(r'[，,：:]', sentence):
+            pos = 0
+            while match := _DIRECTION_PREFIX.match(clause, pos):
+                negated |= bool(match['negated'])
+                fronted |= bool(match['interest'])
+                pos = match.end()
+            if pos == len(clause):
+                continue  # Pause between the introduction and the action.
+            if not negated:
+                if _DIRECTION.match(clause, pos):
+                    return True
+                exclusion = _EXCLUDE.match(clause, pos)
+                if exclusion and (fronted or re.match(_INTEREST, clause[exclusion.end():])):
+                    return True
+            negated = fronted = False
+    return False
 
 
 def _both_sides(finding):
@@ -142,11 +199,22 @@ def _both_sides(finding):
     # predicate following the identity, e.g. “乙方作为卖方可能迟延收款”.
     text = re.sub(r'[甲乙]方(?:的?身份)?(?:[：:（(]|是|系|为|作为|担任)(?:合同的?)?'
                   r'[\u4e00-\u9fff]{1,20}(?:方|人|单位|公司|企业)[）)]?(?=[，,。；;、]|[甲乙]方|$)', '', text)
-    if re.search(r'(?:双方|甲乙两方|甲乙方|甲方[、与和及]乙方)(?:的[^，。；、]{1,20})?'
+    if re.search(r'(?:双方|甲乙两方|甲乙方|甲方[、与和及]乙方|乙方[、与和及]甲方)(?:的[^，。；、]{1,20})?'
                  r'(?:均|都|共同|各自|同样|同等|皆|需|应|可|将|难|面临|无法|承担|存在|有|受|缺乏|容易|易)[^，。；、]{2,}', text):
         return True
-    return all(re.search(side + r'(?!(?:影响)?[：:]?[，。；、]|$)[：:]?[^，。；、：:]{2,}', text)
-               for side in ('甲方', '乙方'))
+    # A possessive object ("甲方收不到乙方的货款") doesn't describe
+    # the second party's position. Attribute each clause to its subject.
+    affected = set()
+    for clause in re.split(r'[，,。；;、]', text):
+        for side in re.finditer(r'[甲乙]方', clause):
+            before, after = clause[:side.start()], clause[side.end():]
+            if before.endswith(('向', '给', '通知', '收到', '收取', '支付')):
+                continue
+            if re.search(r'[甲乙]方', before) and after.startswith('的') and not before.endswith(('导致', '使', '造成')):
+                continue
+            if len(after.lstrip('：:')) >= 2 and after.rstrip('：:') != '影响':
+                affected.add(side.group())
+    return len(affected) == 2
 
 
 def _takes_side(value):
@@ -157,7 +225,7 @@ def _takes_side(value):
     if not isinstance(value, str):
         return False
     text = re.sub(r'[\s\u200b\ufeff]+', '', value)
-    return bool(_PARTISAN.search(text) or _ONE_SIDED_DIRECTION.search(text))
+    return bool(_PARTISAN.search(text) or _directs_one_side(text))
 
 
 def _generic_errors(findings, questions, edits, comments, *, final):
