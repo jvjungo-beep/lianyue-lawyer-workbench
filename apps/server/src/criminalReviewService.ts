@@ -46,6 +46,7 @@ import {
   fallbackCriminalReviewArtifactDrafts,
   forceClearActiveCriminalReviewRun,
   initializeCriminalReviewRun,
+  recoverInterruptedReview,
   inspectReviewCasePath,
   loadActiveCriminalReviewRun,
   ocrFirstLine,
@@ -821,7 +822,7 @@ export class CriminalReviewService {
       throwIfAborted(operation.controller.signal);
       operation.run = prepared.run;
       operation.phase = 'running';
-      initializeCriminalReviewRun(rootPath, prepared.run);
+      initializeCriminalReviewRun(rootPath, prepared.run, previous => this.refreshInterrupted(rootPath, previous));
       this.settleReviewReady(operation, { caseId: prepared.run.caseId, run: clone(prepared.run) });
       await this.execute(operation, rootPath, operation.onProgress);
     } catch (error) {
@@ -1097,16 +1098,21 @@ export class CriminalReviewService {
     }
   }
 
+  private refreshInterrupted(rootPath: string, previous: CriminalReviewRunRecord): void {
+    // 只同步已经登记的系统过程页，不替未登记的旧批次补发成果。
+    if (!this.deps.registerArtifacts) {
+      withDocumentTransaction(() => registerMarkdownArtifacts(previous.caseId, rootPath, previous, true));
+    }
+  }
+
   status(caseId: string): CriminalReviewStatusResult {
     const { rootPath } = this.getCase(caseId);
     const active = this.operations.get(caseId);
     if (active) return { caseId, run: active.kind === 'review' && active.run ? clone(active.run) : null };
     const run = loadActiveCriminalReviewRun(rootPath, caseId);
     if (run?.status === 'running') {
-      run.status = 'interrupted';
-      run.error = '服务重启后发现的遗留运行已标记中断；已完成检查点保留，可从同一冻结快照续阅';
-      this.progress(run, '遗留运行已中断，可续阅');
-      this.persist(run, rootPath, true);
+      recoverInterruptedReview(rootPath, run, previous => this.refreshInterrupted(rootPath, previous));
+      this.deps.onRunUpdated?.(clone(run));
     }
     return { caseId, run: run ? clone(run) : null };
   }
