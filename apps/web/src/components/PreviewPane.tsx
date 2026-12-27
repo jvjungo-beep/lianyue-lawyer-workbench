@@ -15,7 +15,7 @@ import {
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { CaseDocument, DocumentPage } from '@litigation/shared';
-import { api } from '../api';
+import { api, ApiError } from '../api';
 import { useRetainerEditRecovery } from './useRetainerEditRecovery';
 import { isInvalidDocxBlobError, normalizeDocxNestedPageBreakRuns, readBlobPrefix, bytesToHex, validateDocxPreviewBlob } from '../docxPreview';
 import { PdfContinuousViewer } from './PdfContinuousViewer';
@@ -393,7 +393,12 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
         onNotify(message);
         return;
       }
-      setWordNotice(`保存未写入：${message}。当前草稿仍保留，请重新读取后再决定是否保存。`);
+      // 备份、写入和刷新索引都可能失败，单凭错误响应无法确定磁盘仍是原稿。
+      const conflict = err instanceof ApiError && err.status === 409;
+      const ending = /[。.!！?？]$/.test(message) ? '' : '。';
+      setWordNotice(conflict
+        ? `保存冲突：${message}${ending}当前草稿仍保留，请核对磁盘文件后再决定是否保存。`
+        : `保存结果未确定：${message}${ending}当前草稿仍保留，磁盘可能已写入但未完成登记，请先核对磁盘文件、备份和登记状态，勿重复保存。`);
       onNotify(`${isText ? '文本' : 'Word'}保存失败：${message}`);
     } finally {
       if (currentWordSave.current === request) currentWordSave.current = null;
