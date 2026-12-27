@@ -893,15 +893,6 @@ export class CriminalReviewService {
     }));
   }
 
-  private verifyCompletedSnapshot(rootPath: string, file: CriminalReviewRunFile): boolean {
-    try {
-      this.readFrozenSource(rootPath, file);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
   private async execute(execution: ReviewOperation, rootPath: string, onProgress?: CriminalReviewProgressCallback): Promise<void> {
     // The operation is published before preflight and remains in the map until
     // this execution has fully exited, so resume-after-cancel can await it.
@@ -954,8 +945,9 @@ export class CriminalReviewService {
             });
             throwIfAborted(signal);
             run.modelLabel = response.modelLabel;
+            // 保留摘要失配的异常类型，临时读不到文件时仍可续用之前的片段。
+            this.readFrozenSource(rootPath, file);
             const parsed = parseReadResult(response.text, file, run, chunk);
-            if (!this.verifyCompletedSnapshot(rootPath, file)) throw new Error('模型阅读期间源 PDF 或 OCR MD 已变化，本片段不落检查点');
             const checkpoint: CriminalReviewCheckpoint = {
               path: file.path,
               sha256: file.sha256!,

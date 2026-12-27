@@ -383,6 +383,57 @@ test('未完成件续阅遇明确换件清理该件检查点，临时读失败�
   }
 });
 
+for (const changed of ['PDF', 'OCR MD']) {
+  test(`续阅第二片调用中${changed}变化只清本件旧摘要并同步过程登记`, async () => {
+    const { rootPath, profile: { caseId } } = virtualCase('合成分片换件' + changed);
+    const source = '卷宗/笔录.pdf';
+    const other = '卷宗/另件.pdf';
+    const pdf = writePdf(rootPath, source);
+    writePdf(rootPath, other);
+    const ocr = await runCaseIncrementalOcr(caseId, { folderRelPath: '卷宗', selectedPaths: [source] }, {
+      parsePdf: async () => ({ markdown: '被告人于某日到案。'.repeat(280), pageCount: 1 })
+    });
+    const md = path.join(rootPath, ocr.summary.entries.find(e => e.sourceRelPath === source)!.outputRelPath);
+    const log: CriminalReviewModelRequest[] = [];
+    const base = immediateModel(log);
+    const service = (resuming: boolean) => new CriminalReviewService({
+      parseNativePdf: nativeParser(new Set(['笔录.pdf'])), maxChunkChars: 2000,
+      model: { async complete(request) {
+        if (!resuming && request.purpose === 'final_synthesis') throw new Error('合成汇总中断');
+        if (JSON.parse(request.user).chunk === 2) {
+          if (!resuming) throw new Error('合成第二片中断');
+          fs.appendFileSync(changed === 'PDF' ? pdf : md, '已换件');
+        }
+        return base.complete(request);
+      } }
+    });
+    const first = service(false);
+    await first.start(caseId, { sourceRelativePaths: [source, other] });
+    const partial = await waitForRun(first, caseId, r => r.status === 'failed');
+    assert.equal(partial.checkpoints.filter(c => c.path === source).length, 1);
+    const otherCheckpoints = partial.checkpoints.filter(c => c.path === other);
+    assert.equal(otherCheckpoints.length, 1);
+    log.length = 0;
+    const second = service(true);
+    await second.resume(caseId, partial.runId);
+    const current = await waitForRun(second, caseId, r => r.status === 'completed');
+    assert.deepEqual(log.map(r => JSON.parse(r.user).chunk || r.purpose), [2, 'final_synthesis']);
+    assert.deepEqual(current.checkpoints, otherCheckpoints);
+    const failed = current.files.find(file => file.path === source)!;
+    assert.equal(failed.state, 'failed');
+    assert.ok(failed.reason?.includes(changed));
+    assert.match(failed.reason!, /旧检查点已失效/);
+    for (const key of ['progress', 'inventory']) {
+      const rel = current.generatedFilePaths[key];
+      const doc = listDocuments(caseId).find(item => item.relPath === rel)!;
+      const disk = fs.readFileSync(path.join(rootPath, rel), 'utf8');
+      assert.equal(doc.sha256, sha256(disk));
+      assert.equal(getDocumentPages(doc.id)[0].text, disk.trim());
+      assert.ok(!disk.includes('摘要：已阅 ' + source));
+    }
+  });
+}
+
 test('阶段稿后换件保留历史文件，只同步当前过程页和仍可核实的文件', async () => {
   for (const mixed of [false, true]) {
     const { rootPath, profile: { caseId } } = virtualCase(`虚拟阶段稿续阅${mixed}`);
