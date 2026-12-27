@@ -82,6 +82,38 @@ class NetAmountTests(unittest.TestCase):
                                 if not accepted:
                                     self.assertIn(check, messages[0])
 
+    def test_complete_currency_values_and_decimal_expressions(self):
+        for value, exact in (("￥50.005元", "50.005"), ("人民币：１，２３０．０５元", "1230.05"),
+                             ("５０．００５１元", "50.0051"), ("50元5角", "50.5"), ("50元零壹分", "50.01"),
+                             ("５０元伍角肆分", "50.54"), ("人民币 2 万元整", "20000"), ("0.05千元", "50")):
+            with self.subTest(value=value):
+                self.assertEqual(_numeric_amount(value), Decimal(exact))
+        for value in ("50元5", "50元另付1元", "50.0.01元", "50元+1", "5,0元", "50万5千",
+                      "人民币50元零壹分整另计", "50.00元5角", "50元5角1", "一万50元", ["50元"]):
+            with self.subTest(value=value):
+                self.assertIsNone(_numeric_amount(value))
+        self.assertEqual(amount_errors(expression="１，０００．００５ － ９２０", result="８０．００５元"), [])
+        self.assertTrue(amount_errors(expression="8,0", result=80))
+        self.assertTrue(amount_errors(expression="8 0", result=80))
+
+    def test_all_bound_amount_fields_use_complete_text_at_both_gates(self):
+        for field, bad in (("adopted_amount", "１２８０００．００５１元"), ("net_outstanding", "128000元零壹分"),
+                           ("gross_due", "200000元伍角"), ("historical_paid", "72000．0051元"),
+                           ("historical_payment_amount", "72000元5角"), ("source_amounts", "200000元另5角"),
+                           ("result", "128000元壹分"), ("expression", "２０００００－７１９９９．９９４９")):
+            with self.subTest(field=field):
+                value = amount_value()
+                if field in ("result", "expression"):
+                    value["calculation_results"][0][field] = bad
+                elif field == "source_amounts":
+                    value[field][0]["amount"] = bad
+                else:
+                    value[field] = bad
+                item = question("Q1", category="金额", entity_ref="合成", field_key="主张本金",
+                                text="本次金额采用哪一口径？", raw_response="采用净额128000元", normalized_value=value)
+                self.assertTrue(_field_binding_amount_errors(item))
+                self.assertTrue(_intake_clarification_gate(intake_data([[item]]))[0])
+
     def test_json_decimal_input_does_not_round_onto_the_boundary(self):
         with tempfile.TemporaryDirectory() as root:
             manifest = Path(root) / "synthetic.json"

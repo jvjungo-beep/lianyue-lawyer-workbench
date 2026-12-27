@@ -463,14 +463,34 @@ def _amount_mismatch(left: Decimal, right: Decimal) -> bool:
     return _amount_sum([left, right.copy_negate()]).copy_abs() > _AMOUNT_TOLERANCE
 
 
+# 金额和表达式共用十进制数字语法。先验完整分组，再去掉千分位，绝不拼接两个金额。
+_AMOUNT_WIDTH = str.maketrans("０１２３４５６７８９．，＋－−￥：", "0123456789.,+--¥:")
+_AMOUNT_INTEGER = r"(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)"
+_AMOUNT_NUMBER = rf"{_AMOUNT_INTEGER}(?:\.[0-9]+)?"
+_CURRENCY_PREFIX = r"(?:(?:人民币|CNY|RMB)\s*:?\s*)?¥?\s*"
+_AMOUNT_TEXT = re.compile(
+    rf"{_CURRENCY_PREFIX}([+-]?)\s*({_AMOUNT_NUMBER})\s*([千万亿]?)\s*(?:[元圆])?\s*(?:整|正)?",
+    re.IGNORECASE,
+)
+_SUBUNIT_NAMES = "零〇一二两三四五六七八九壹贰叁肆伍陆柒捌玖"
+_SUBUNIT_DIGITS = str.maketrans(_SUBUNIT_NAMES, "001223456789123456789")
+_SUBUNIT = rf"([0-9{_SUBUNIT_NAMES}])"
+_SUBUNIT_TEXT = re.compile(
+    rf"{_CURRENCY_PREFIX}([+-]?)\s*({_AMOUNT_INTEGER})\s*[元圆]\s*"
+    rf"(?:{_SUBUNIT}\s*角\s*(?:{_SUBUNIT}\s*分|整)?|[零〇0]?{_SUBUNIT}\s*分)",
+    re.IGNORECASE,
+)
+
+
 def _safe_arithmetic_result(value: Any) -> Decimal | None:
     """Evaluate a tiny decimal +/- expression without using eval."""
 
     if not isinstance(value, str):
         return None
-    compact = value.replace(",", "").replace("，", "").replace(" ", "")
-    if not re.fullmatch(r"[-+]?\d+(?:\.\d+)?(?:[-+]\d+(?:\.\d+)?)*", compact):
+    text = value.translate(_AMOUNT_WIDTH).strip()
+    if not re.fullmatch(rf"[-+]?\s*{_AMOUNT_NUMBER}(?:\s*[-+]\s*{_AMOUNT_NUMBER})*", text):
         return None
+    compact = re.sub(r"[\s,]", "", text)
     return _amount_sum([Decimal(token) for token in re.findall(r"[-+]?\d+(?:\.\d+)?", compact)])
 
 
@@ -705,11 +725,11 @@ def _field_binding_amount_errors(item: dict[str, Any]) -> list[str]:
                 seen_deductions.add(deduction_id)
     gross_due = _numeric_amount(value.get("gross_due"))
     net_outstanding = _numeric_amount(value.get("net_outstanding"))
-    historical_paid = _numeric_amount(value.get("historical_paid", value.get("historical_payment_amount")))
-    if gross_due is not None and net_outstanding is not None and historical_paid is not None:
-        expected = _amount_sum([gross_due, historical_paid.copy_negate()])
-        if _amount_mismatch(expected, net_outstanding):
-            errors.append("gross_due、historical_paid 与 net_outstanding 的分项计算结果不一致")
+    if gross_due is not None and net_outstanding is not None:
+        for key in ("historical_paid", "historical_payment_amount"):
+            paid = _numeric_amount(value.get(key))
+            if paid is not None and _amount_mismatch(_amount_sum([gross_due, paid.copy_negate()]), net_outstanding):
+                errors.append(f"gross_due、{key} 与 net_outstanding 的分项计算结果不一致")
     return errors
 
 
@@ -2023,12 +2043,21 @@ def _numeric_amount(value: Any) -> Decimal | None:
     if isinstance(value, (int, float, Decimal)):
         number = Decimal(value.literal if isinstance(value, _ManifestFloat) else str(value))
         return number if number.is_finite() else None
-    text = _text(value).replace(",", "").replace("，", "")
-    match = re.search(r"[-+]?\d+(?:\.\d+)?", text)
+    if not isinstance(value, str):
+        return None
+    text = value.translate(_AMOUNT_WIDTH).strip()
+    match = _AMOUNT_TEXT.fullmatch(text)
+    if match:
+        sign, number, unit = match.groups()
+        scale = {"": 0, "千": 3, "万": 4, "亿": 8}[unit]
+        return Decimal(f"{sign}{number.replace(',', '')}e{scale}")
+    # 元角分只接受完整的整数元加角／分。财务大写只在角分数位转换。
+    match = _SUBUNIT_TEXT.fullmatch(text)
     if not match:
         return None
-    scale = 4 if "万" in text else 3 if "千" in text else 0
-    return Decimal(f"{match.group(0)}e{scale}")
+    sign, whole, jiao, fen, fen_only = match.groups()
+    fraction = ((jiao or "0") + (fen or fen_only or "0")).translate(_SUBUNIT_DIGITS)
+    return Decimal(f"{sign}{whole.replace(',', '')}.{fraction}")
 
 
 def _amount_basis(text: Any) -> str | None:
