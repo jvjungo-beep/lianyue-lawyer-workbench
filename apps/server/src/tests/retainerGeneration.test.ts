@@ -555,3 +555,29 @@ test('M5-38 无 PATCH、异步生成中及逐件登记时仍核对本次依赖�
     assert.equal(fs.readdirSync(rootPath, { recursive: true }).some((name) => String(name).endsWith('.docx')), false);
   }
 });
+
+test('M5-33 两版留痕复用已登记的实际摘要，登记后不再读取成品', async (t) => {
+  const { createHash } = await import('node:crypto');
+  const read = fs.readFileSync.bind(fs);
+  let extraReads = 0;
+  let current: ReturnType<typeof newCase>;
+  t.mock.method(fs, 'readFileSync', (...args: Parameters<typeof read>) => {
+    const file = args[0];
+    if (typeof file === 'string' && current && file.endsWith('.docx') &&
+        listDocuments(current.profile.caseId).some((doc) => path.join(current.rootPath, doc.relPath) === file)) {
+      extraReads++;
+      throw new Error('合成登记后读盘失败');
+    }
+    return read(...args);
+  });
+  for (const generate of [generateRetainerDocuments, generateRetainer342Documents]) {
+    current = newCase();
+    const { profile: { caseId }, rootPath } = current;
+    const result = await generate({ ...civilRequest(caseId), documentKinds: ['law_firm_letter'] });
+    const [file] = result.files;
+    const expected = createHash('sha256').update(read(path.join(rootPath, file.relPath))).digest('hex');
+    assert.equal(listDocuments(caseId)[0].sha256, expected);
+    assert.equal(listTemplateGenerationRecords(caseId, rootPath)[0].outputFiles[0].sha256, expected);
+    assert.equal(extraReads, 0);
+  }
+});
