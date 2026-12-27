@@ -103,3 +103,34 @@ test('M6-54 补交材料、请求查封和法院措施分开，申请人身份�
     assert.deepEqual(rows(), skip ? [] : expected, text);
   }
 });
+
+test('M6-54 法院具名实施的冻结在暂存、确认和未选时保留各自的依据', async () => {
+  const court = '合成市松林区人民法院';
+  const request = '申请人甲请求人民法院\n查封乙名下房产，期限至2028年4月19日';
+  const bank = '冻结被申请人乙银行存款，期限至2028年3月10日';
+  for (const [prefix, action, selected] of [
+    [request + '，', court + '已', true], [request + '\n', '同时' + court + '已', true],
+    ['申请人甲向本院申请保全\n', court + '已', true], [request + '，', '人民法院已', true],
+    [request + '，', court + '已', false]
+  ] as const) {
+    const { profile: { caseId } } = createNewCase({ caseName: '合成法院措施' });
+    const text = court + '\n' + prefix + action + bank + '。';
+    const [item] = await analyzeIntakeFiles({
+      files: [{ filename: '合成冻结通知.txt', buffer: Buffer.from(text), mimetype: 'text/plain' }],
+      manualCaseId: caseId, mode: 'manual', forceMineru: false
+    });
+    const rows = () => getDb().prepare('SELECT event_date, property_summary, preservation_court, notes FROM deadlines WHERE case_id=?')
+      .all(caseId).map(r => [r.event_date, r.property_summary, r.preservation_court, r.notes]);
+    assert.deepEqual(rows(), []);
+    const staged = getStagedIntakeItem(item.intakeId)!.preservationExpiries!;
+    assert.deepEqual(staged.map(r => [r.eventDate, r.propertySummary, r.preservationCourt, r.quote]),
+      [['2028-03-10', '银行存款', court, action + bank]], text);
+    const res = await app.inject({
+      method: 'POST', url: '/api/intake/commit',
+      payload: { assignments: [{ intakeId: item.intakeId, caseId, targetFolderPath: item.targetFolderPath, confirmPreservation: selected }] }
+    });
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.json().results[0].ok, true);
+    assert.deepEqual(rows(), selected ? [['2028-03-10', '银行存款', court, '来源' + staged[0].sourceLabel + '：' + action + bank]] : []);
+  }
+});

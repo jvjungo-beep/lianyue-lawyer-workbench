@@ -410,3 +410,46 @@ test('M6-54 同句并列财产在同日仍分两项，引用恢复原文折行',
     assert.doesNotMatch(items[1].quote, /银行/);
   }
 });
+
+test('M6-54 法院另行实施的措施不受前项请求约束，法院作为请求对象时不生成到期日', () => {
+  const name = '合成市云湖区人民法院', header = name + '\n';
+  const house = '查封被申请人甲的房产，期限至2028年4月19日';
+  const bank = '冻结被申请人甲的银行存款，期限至2028年3月10日';
+  const request = '申请人乙请求人民法院\n' + house;
+  for (const actor of [name, '人民法院', '本院', '法院']) {
+    for (const before of [request + '，', request + '\n同时', '申请人乙向本院申请保全\n', '申请人乙请求查封房产，']) {
+      const text = header + before + actor + '已' + bank;
+      const rows = expiries(text);
+      assert.deepEqual(rows.map(r => [r.eventDate, r.propertySummary, r.preservationCourt]),
+        [['2028-03-10', '银行存款', name]], text);
+      assert.ok(text.includes(rows[0].quote));
+      assert.ok(rows[0].quote.includes(actor + '已' + bank));
+      assert.doesNotMatch(rows[0].quote, /请求|房产/);
+    }
+    for (const prefix of ['申请人乙请求', '申请人乙请求：\n', '申请人乙请求\n']) {
+      const text = prefix + actor + '依法' + house + '，同时' + bank;
+      assert.deepEqual(expiries(text), [], text);
+    }
+  }
+  const other = '合成省南城市中级人民法院';
+  for (const action of [other + '已', other + '\n已', other.replace('南城', '南\n城') + '已', other + '已\n']) {
+    const text = header + request + '，同时' + action + bank + '，并' + house;
+    const rows = expiries(text);
+    assert.deepEqual(rows.map(r => [r.eventDate, r.preservationCourt]), [['2028-03-10', other], ['2028-04-19', other]], text);
+    assert.ok(rows[0].quote.includes(action + bank));
+    assert.ok(rows.every(r => text.includes(r.quote)));
+  }
+  for (const title of ['附件', '银行存款']) {
+    const [entry] = expiries(title + '\n' + name + '已' + house);
+    assert.equal(entry.preservationCourt, name);
+    assert.equal(entry.propertySummary, '不动产');
+    assert.equal(entry.quote, name + '已' + house);
+  }
+  for (const actor of ['本院已经', '人民法院已于2027年3月10日', name + '已经']) {
+    const [entry] = expiries(name + '民事裁定书\n' + request + '，' + actor + bank);
+    assert.equal(entry.eventDate, '2028-03-10');
+    assert.equal(entry.preservationCourt, name);
+  }
+  const [issued] = expiries('申请人乙请求\n' + name + '依法' + house + '，本院已' + bank);
+  assert.equal(issued.preservationCourt, undefined);
+});
