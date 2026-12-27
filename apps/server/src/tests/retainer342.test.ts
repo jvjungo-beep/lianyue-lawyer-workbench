@@ -120,6 +120,43 @@ test('单组织明细未重复填写代表人时，证明保留原单一字段�
   assert.doesNotMatch(first, /合成代表人|合成职务|另一代表人/);
 });
 
+test('单组织明细与顶层代表人字段逐项补缺，证明与授权书同源，多组织不分摊', async () => {
+  const created = newCase();
+  const documentKinds = ['legal_rep_certificate', 'civil_authorization_org'] as const;
+  for (const details of [{}, { legalRep: '明细代表' }, { legalRepPosition: '明细职务' }, { legalRep: '明细代表', legalRepPosition: '明细职务' }]) {
+    const result = await generateRetainer342Documents({
+      ...baseRequest(created.profile.caseId), partyType: 'organization', plaintiff: '合成组织',
+      parties: [{ name: '合成组织', partyType: 'organization', creditCode: 'TEST-ONE', ...details }],
+      legalRep: '合成代表人', legalRepPosition: '合成职务', documentKinds: [...documentKinds]
+    });
+    assert.equal(result.files.length, 2);
+    assert.equal(result.files.filter((file) => file.kind === 'legal_rep_certificate').length, 1);
+    for (const file of result.files) {
+      const text = await textOf(path.join(created.rootPath, file.relPath));
+      for (const value of ['合成组织', 'TEST-ONE', details.legalRep || '合成代表人', details.legalRepPosition || '合成职务']) assert.ok(text.includes(value), value);
+      if (details.legalRep) assert.doesNotMatch(text, /合成代表人/);
+      if (details.legalRepPosition) assert.doesNotMatch(text, /合成职务/);
+    }
+  }
+  const multi = await generateRetainer342Documents({
+    ...baseRequest(created.profile.caseId), partyType: 'organization', plaintiff: '合成组织、另一组织',
+    parties: [
+      { name: '合成组织', partyType: 'organization', creditCode: 'TEST-ONE' },
+      { name: '另一组织', partyType: 'organization', creditCode: 'TEST-TWO', legalRep: '另一代表人' }
+    ],
+    legalRep: '合成代表人', legalRepPosition: '合成职务', documentKinds: [...documentKinds]
+  });
+  const certs = multi.files.filter((file) => file.kind === 'legal_rep_certificate');
+  assert.equal(certs.length, 2);
+  const first = await textOf(path.join(created.rootPath, certs[0].relPath));
+  assert.match(first, /TEST-ONE/);
+  assert.doesNotMatch(first, /合成代表人|合成职务|另一代表人/);
+  const auth = multi.files.find((file) => file.kind === 'civil_authorization_org')!;
+  const text = await textOf(path.join(created.rootPath, auth.relPath));
+  assert.match(text, /另一代表人/);
+  assert.doesNotMatch(text, /合成代表人|合成职务/);
+});
+
 test('常法拒绝倒序日期且保留同日与正序输入', async () => {
   const created = newCase('retainer');
   const request: RetainerGenerateRequest = {

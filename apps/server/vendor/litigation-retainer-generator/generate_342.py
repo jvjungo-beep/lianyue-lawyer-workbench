@@ -177,6 +177,12 @@ def _party_detail_lines(inp, plaintiff, party_type, legal_rep, legal_rep_positio
         })
     if not parties:
         parties = [{'name': plaintiff, 'party_type': party_type, 'id_no': '', 'credit_code': '', 'legal_rep': legal_rep, 'legal_rep_position': legal_rep_position, 'relationship': ''}]
+    # 在拼授权书明细前补齐唯一组织，与证明使用同一组事实。多组织不共用顶层代表人。
+    organizations = [party for party in parties if party['party_type'] == 'organization']
+    if len(organizations) == 1:
+        org = organizations[0]
+        org['legal_rep'] = org['legal_rep'] or legal_rep
+        org['legal_rep_position'] = org['legal_rep_position'] or legal_rep_position
     lines = []
     total = len(parties)
     for idx, party in enumerate(parties, 1):
@@ -188,7 +194,7 @@ def _party_detail_lines(inp, plaintiff, party_type, legal_rep, legal_rep_positio
             fields.append('与委托人关系：' + party['relationship'])
         prefix = '委托人' if total == 1 else f'委托人（{idx}）'
         lines.append(prefix + '：' + party['name'] + '（' + '；'.join(fields) + '）')
-    return parties, '；'.join(lines)
+    return organizations, '；'.join(lines)
 
 
 def _criminal_stages(value):
@@ -263,12 +269,7 @@ def normalize_342(inp):
                 fi['second_instance_fee_short'] = second_amount['upfront_short'].replace('¥', '')
             else:
                 pending.append('二审阶段律师费未填写，已在文书中留空待补')
-    parties, party_details = _party_detail_lines(inp, p['plaintiff'], party_type, p['legal_rep'], p['legal_rep_position'])
-    organizations = [x for x in parties if x['party_type'] == 'organization']
-    # 仅有一家组织时，保留旧调用方在单一字段中填写的代表人资料。
-    if len(organizations) == 1:
-        for key in ('legal_rep', 'legal_rep_position'):
-            organizations[0][key] = organizations[0][key] or p[key]
+    organizations, party_details = _party_detail_lines(inp, p['plaintiff'], party_type, p['legal_rep'], p['legal_rep_position'])
     org_party = organizations[0] if organizations else None
     credit_code = (org_party or {}).get('credit_code') or '______'
     cause = re.sub(r'纠纷$', '', p['cause'])
