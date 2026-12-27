@@ -25,6 +25,7 @@ import { getCaseRow, getDb, getDocument, getDocumentPages, listDocuments } from 
 import { readSafeCaseFile } from './caseFiles.js';
 import { OCR_LOG_REL, OCR_OUTPUT_DIR } from './caseOcrService.js';
 import { CRIMINAL_REVIEW_ROOT } from './criminalReviewExporter.js';
+import { listTemplateGenerationRecords } from './templateRegistry.js';
 import { candidateBasis, fileStamp, MAX_PROFILE_DISK_BYTES, partyGrouping, profileSourceVersion, type ProfileSourceVersion } from './modules/caseAnalysis/profileSource.js';
 import { isIgnoredSyncNoiseFile } from './nutstoreGuard.js';
 import { updateCaseProfile } from './caseManager.js';
@@ -225,7 +226,7 @@ function reviewOutputs(caseId: string, rootPath: string, dir: string): Set<strin
   return paths;
 }
 
-/** 取材只读本案已有出件记录，不调用会回填旧留痕的列表接口。 */
+/** 取材只读本案可用的两种留痕，不回填旧记录。 */
 function profileOutputFilter(caseId: string, rootPath: string, documents: CaseDocument[]) {
   const excluded = convertedReviewOutputs(caseId);
   const batches = new Map<string, Set<string>>();
@@ -235,12 +236,9 @@ function profileOutputFilter(caseId: string, rootPath: string, documents: CaseDo
     }
   }
   const outputs = new Map<string, Set<string>>();
-  const rows = getDb().prepare('SELECT output_files_json FROM template_generation_records WHERE case_id = ?').all(caseId);
-  for (const row of rows) {
-    let files: unknown;
-    try { files = JSON.parse(String(row.output_files_json)); } catch { continue; }
-    if (!Array.isArray(files)) continue;
-    for (const file of files) {
+  const records = listTemplateGenerationRecords(caseId, rootPath, [], { backfill: false });
+  for (const record of records) {
+    for (const file of record.outputFiles) {
       if (!file?.relPath || typeof file.relPath !== 'string' ||
           typeof file.sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(file.sha256)) continue;
       const key = materialPathKey(file.relPath);

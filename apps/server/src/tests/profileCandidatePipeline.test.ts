@@ -16,6 +16,7 @@ const { closeDb, getCaseRow, getDb, updateSinglePageText } = await import('../db
 const { registerCaseFile } = await import('../wordEditor.js');
 const { runCaseIncrementalOcr, OCR_LOG_REL } = await import('../caseOcrService.js');
 const { CRIMINAL_REVIEW_ROOT } = await import('../criminalReviewExporter.js');
+const { templateGenerationRecordsDir } = await import('../templateRegistry.js');
 const { extractCaseProfileFromMaterials } = await import('../caseProfileExtractor.js');
 const {
   acceptProfileCandidate,
@@ -107,6 +108,41 @@ test('概况在取材限额和案号聚类前排除本案原出件，保留异�
     assert.equal(report.truncated, false);
     assert.equal(getDb().prepare('SELECT output_files_json FROM template_generation_records WHERE case_id = ?')
       .get(caseId)?.output_files_json, JSON.stringify(outputs));
+  }
+});
+
+test('概况只读合规旧 JSON 留痕，损坏的同 ID 本机记录不遮蔽它，也不触发回填', async () => {
+  for (const broken of [false, true]) {
+    const { profile: { caseId }, rootPath } = createNewCase({ caseName: '合成旧留痕' + broken });
+    const id = 'legacy-' + caseId;
+    const dir = templateGenerationRecordsDir(rootPath);
+    fs.mkdirSync(dir, { recursive: true });
+    const relPath = '手续/所函.txt';
+    const text = '受理通知书。合成旧区人民法院。（2026）沪0115民初123号。';
+    const sha256 = createHash('sha256').update(text).digest('hex');
+    const output = { relPath, sha256, kind: 'law_firm_letter', role: '所函', fileName: '所函.txt' };
+    const record = JSON.stringify({ id, caseId, registryVersion: 'test', templateSnapshot: [], inputsSnapshot: {},
+      createdAt: '2026-12-27', batchDirRelPath: '手续',
+      outputFiles: broken ? [null, output, { relPath: '原件/所函.txt', sha256: '无摘要' }] : [output] });
+    const file = path.join(dir, 'legacy.json');
+    fs.writeFileSync(file, record);
+    fs.writeFileSync(path.join(dir, 'unreadable.json'), '{');
+    writeMaterial(rootPath, relPath, text);
+    writeMaterial(rootPath, '原件/所函.txt', '受理通知书。合成新区人民法院。');
+    if (broken) getDb().prepare(`INSERT INTO template_generation_records
+      (id, case_id, registry_version, template_snapshot_json, inputs_snapshot_json, output_files_json, batch_dir_rel_path, created_at)
+      VALUES (?, ?, 'test', '[]', '{}', '{', '', '2026-12-27')`).run(id, caseId);
+    const rows = () => getDb().prepare('SELECT * FROM template_generation_records WHERE case_id = ?').all(caseId);
+    const before = rows();
+    const seen: string[] = [];
+    const result = await extractCaseProfileFromMaterials(caseId, async ({ materials }) => {
+      seen.push(materials.split('】')[0].slice(4));
+      return {};
+    });
+    assert.deepEqual(seen, ['原件/所函.txt']);
+    assert.equal(result.profile.caseNumber, '');
+    assert.deepEqual(rows(), before);
+    assert.equal(fs.readFileSync(file, 'utf8'), record);
   }
 });
 
