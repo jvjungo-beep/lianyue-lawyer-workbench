@@ -189,7 +189,7 @@ export function CaseLogExportControls({
   }, [backupJob]);
 
   async function previewClient() {
-    if (!hasCustomerLogs || busy) return;
+    if ((!hasCustomerLogs && !personalV2ProfileId) || busy) return;
     const seq = ++sequence.current;
     setBusy('client-plan');
     setError('');
@@ -368,7 +368,7 @@ export function CaseLogExportControls({
     <p className="rounded border border-sky-200 bg-sky-50 px-2 py-1 text-[10.5px] leading-4 text-sky-800">个人空间 V2 日志默认不对客；内部记录或未获准正文由中央先排除，绝不进入清单或成品。生成与发布分开，不自动发送；已改为不可对客后旧计划立即失效。</p>
     {personalV2ProfileId && <p className="rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[10.5px] leading-4 text-amber-800">V2 客户版导出已接入中央过滤清单；V2 备份当前仅提供权限与洁净清单预览，.lhb 新格式打包尚未实施，不会生成备份文件。</p>}
     <div className="flex flex-wrap items-center gap-1.5">
-      <button type="button" disabled={!hasCustomerLogs || Boolean(busy)} onClick={() => void previewClient()} className="btn-secondary flex items-center gap-1 px-2.5 py-1 text-[11px] cursor-pointer disabled:opacity-45">
+      <button type="button" disabled={(!hasCustomerLogs && !personalV2ProfileId) || Boolean(busy)} onClick={() => void previewClient()} className="btn-secondary flex items-center gap-1 px-2.5 py-1 text-[11px] cursor-pointer disabled:opacity-45">
         {busy === 'client-plan' ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}导出客户版
       </button>
       <button type="button" disabled={Boolean(busy)} onClick={() => void previewBackup()} className="btn-secondary flex items-center gap-1 px-2.5 py-1 text-[11px] cursor-pointer disabled:opacity-45">

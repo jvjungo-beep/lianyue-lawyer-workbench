@@ -8,7 +8,7 @@ import { WORK_LOG_IDENTITY_AUDIENCE, canonicalizeCollabJson } from '@litigation/
 import { registerLocalApiGuard } from '../../localApiGuard.js';
 import { registerTeamCollabRoutes } from '../../routes/teamCollab.js';
 import { getDb } from '../../db.js';
-import { getWorkbenchSessionToken } from '../../workbenchSession.js';
+import { resetWorkbenchSessionForTest } from '../../workbenchSession.js';
 
 export const REAL_IDENTITY_SECRET = 'synthetic-v2-identity-secret-0123456789abcdef';
 export const REAL_IDENTITY_ISSUER = 'synthetic-idp';
@@ -35,6 +35,10 @@ export interface RealV2Env {
   centralPool: any;
   localApp: FastifyInstance;
   workbenchToken: string;
+  workbenchCsrfToken: string;
+  workbenchCookie: string;
+  workbenchSetCookie: string;
+  consumedBootstrapTicket: string;
   exchange(account: { subject: string; displayName: string }, deviceId: string): Promise<RealSession>;
   enablePersonalSync(workspaceId: string): Promise<void>;
   seedCase(workspaceId: string, portableCaseId: string, caseName?: string): Promise<void>;
@@ -86,26 +90,33 @@ export async function startRealV2Env(): Promise<RealV2Env> {
   await localApp.ready();
   getDb();
 
-  // 浏览器同源获取本次进程会话令牌。
+  // P1-B：模拟桌面启动器发放一次性启动票据，首开页面交换 HttpOnly 会话 Cookie + 页面级 CSRF 令牌。
+  const consumedBootstrapTicket = resetWorkbenchSessionForTest();
   const sessionResponse = await localApp.inject({
-    method: 'GET', url: '/api/workbench/session',
+    method: 'POST', url: '/api/workbench/session/bootstrap',
     headers: {
       host: '127.0.0.1:3090', origin: 'http://127.0.0.1:3090',
-      'sec-fetch-site': 'same-origin'
-    }
+      'sec-fetch-site': 'same-origin', 'content-type': 'application/json'
+    },
+    payload: JSON.stringify({ ticket: consumedBootstrapTicket })
   });
-  if (sessionResponse.statusCode !== 200) throw new Error(`workbench session failed: ${sessionResponse.body}`);
-  const workbenchToken = JSON.parse(sessionResponse.body).token as string;
-  if (workbenchToken !== getWorkbenchSessionToken()) throw new Error('workbench session token mismatch');
+  if (sessionResponse.statusCode !== 200) throw new Error(`workbench bootstrap failed: ${sessionResponse.body}`);
+  const workbenchCsrfToken = JSON.parse(sessionResponse.body).csrfToken as string;
+  const setCookieRaw = sessionResponse.headers['set-cookie'];
+  const workbenchSetCookie = Array.isArray(setCookieRaw) ? String(setCookieRaw[0]) : String(setCookieRaw ?? '');
+  const workbenchCookie = workbenchSetCookie.split(';')[0] ?? '';
+  if (!workbenchCsrfToken || !workbenchCookie.includes('=')) throw new Error('workbench bootstrap response incomplete');
+  const workbenchToken = workbenchCsrfToken;
 
-  const localInject = async (method: string, url: string, payload?: unknown, token = workbenchToken) => {
+  const localInject = async (method: string, url: string, payload?: unknown, csrfOverride = workbenchCsrfToken) => {
     const response = await localApp.inject({
       method: method as any, url,
       headers: {
         'content-type': 'application/json',
         'x-litigation-workbench': '1',
         'x-litigation-direct-user': '1',
-        'x-litigation-workbench-session': token
+        'x-litigation-csrf-token': csrfOverride,
+        cookie: workbenchCookie
       },
       ...(payload === undefined ? {} : { payload: JSON.stringify(payload) })
     });
@@ -117,7 +128,8 @@ export async function startRealV2Env(): Promise<RealV2Env> {
   };
 
   return {
-    centralUrl, centralApp, centralPool, localApp, workbenchToken,
+    centralUrl, centralApp, centralPool, localApp, workbenchToken, workbenchCsrfToken,
+    workbenchCookie, workbenchSetCookie, consumedBootstrapTicket,
     async exchange(account, deviceId) {
       const now = Date.now();
       const payload = {

@@ -239,11 +239,17 @@ export function ensureLogLocalSchemaV2(db: DatabaseSync, options: { skipBackup?:
         payload_json TEXT NOT NULL,
         expires_at TEXT NOT NULL,
         consumed_at TEXT,
-        created_at TEXT NOT NULL
+        created_at TEXT NOT NULL,
+        session_hash TEXT
       );
       CREATE INDEX IF NOT EXISTS idx_workbench_v2_previews_profile
         ON workbench_v2_previews(profile_id, action, target_id, created_at DESC);
     `);
+    // P1-B：既有库增量补列，预览凭证绑定桌面启动票据换取的 HttpOnly 会话。
+    const previewColumns = (db.prepare('PRAGMA table_info(workbench_v2_previews)').all() as Array<{ name: string }>).map((col) => col.name);
+    if (!previewColumns.includes('session_hash')) {
+      db.exec('ALTER TABLE workbench_v2_previews ADD COLUMN session_hash TEXT');
+    }
     // 旧库增量补列：冲突时保存中央 409 current 加密快照，供前端三方对照。
     const outboxColumns = (db.prepare('PRAGMA table_info(log_outbox_v2)').all() as Array<{ name: string }>).map((col) => col.name);
     if (!outboxColumns.includes('conflict_ciphertext')) {
@@ -914,7 +920,11 @@ export interface WorkbenchV2PreviewInput {
   now?: Date;
 }
 
-export function createWorkbenchV2Preview(db: DatabaseSync, input: WorkbenchV2PreviewInput): {
+function previewSessionHash(sessionId: string | undefined): string | null {
+  return sessionId ? createHash('sha256').update(sessionId, 'utf8').digest('hex') : null;
+}
+
+export function createWorkbenchV2Preview(db: DatabaseSync, input: WorkbenchV2PreviewInput & { sessionId?: string }): {
   previewId: string; previewToken: string; expiresAt: string;
 } {
   ensureLogLocalSchemaV2(db);
@@ -923,13 +933,14 @@ export function createWorkbenchV2Preview(db: DatabaseSync, input: WorkbenchV2Pre
   const tokenHash = createHash('sha256').update(previewToken, 'utf8').digest('hex');
   const now = input.now ?? new Date();
   const expiresAt = new Date(now.getTime() + (input.ttlMs ?? 5 * 60_000)).toISOString();
+  const sessionHash = previewSessionHash(input.sessionId);
   writeLogLocalTransaction(db, () => {
     db.prepare(`INSERT INTO workbench_v2_previews(
       preview_id, token_hash, profile_id, action, target_id, expected_revision,
-      payload_json, expires_at, created_at
-    ) VALUES (?,?,?,?,?,?,?,?,?)`).run(
+      payload_json, expires_at, created_at, session_hash
+    ) VALUES (?,?,?,?,?,?,?,?,?,?)`).run(
       previewId, tokenHash, input.profileId, input.action, input.targetId,
-      input.expectedRevision ?? null, JSON.stringify(input.payload ?? {}), expiresAt, now.toISOString()
+      input.expectedRevision ?? null, JSON.stringify(input.payload ?? {}), expiresAt, now.toISOString(), sessionHash
     );
   });
   return { previewId, previewToken, expiresAt };
@@ -937,7 +948,7 @@ export function createWorkbenchV2Preview(db: DatabaseSync, input: WorkbenchV2Pre
 
 export function consumeWorkbenchV2Preview(db: DatabaseSync, input: {
   profileId: string; previewToken: string; action: string; targetId: string;
-  expectedRevision?: number | null; now?: Date;
+  expectedRevision?: number | null; now?: Date; sessionId?: string;
 }): Record<string, unknown> {
   ensureLogLocalSchemaV2(db);
   if (typeof input.previewToken !== 'string' || input.previewToken.length < 20) {
@@ -949,11 +960,19 @@ export function consumeWorkbenchV2Preview(db: DatabaseSync, input: {
     const row = db.prepare('SELECT * FROM workbench_v2_previews WHERE token_hash=?').get(tokenHash) as {
       preview_id: string; profile_id: string; action: string; target_id: string;
       expected_revision: number | null; payload_json: string; expires_at: string;
-      consumed_at: string | null;
+      consumed_at: string | null; session_hash: string | null;
     } | undefined;
     if (!row || row.profile_id !== input.profileId || row.action !== input.action
       || row.target_id !== input.targetId) {
       throw new WorkLogV2Error('预览凭证与当前对象或动作不匹配', 403, 'PREVIEW_INVALID');
+    }
+    // P1-B：桌面启动票据换取的会话绑定的预览凭证不可被其他会话/纯 API 代签复用。
+    const suppliedSessionHash = previewSessionHash(input.sessionId);
+    if (row.session_hash && row.session_hash !== suppliedSessionHash) {
+      throw new WorkLogV2Error('预览凭证必须由创建它的工作台桌面会话确认', 403, 'PREVIEW_SESSION_MISMATCH');
+    }
+    if (!row.session_hash && input.sessionId) {
+      throw new WorkLogV2Error('预览凭证未绑定工作台桌面会话，请重新预览', 403, 'PREVIEW_SESSION_MISMATCH');
     }
     if (input.expectedRevision !== undefined && input.expectedRevision !== null
       && Number(row.expected_revision) !== Number(input.expectedRevision)) {

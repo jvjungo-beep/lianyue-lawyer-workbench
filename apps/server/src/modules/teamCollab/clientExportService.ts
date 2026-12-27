@@ -790,6 +790,8 @@ export async function retryV2ClientExportTimeline(input: {
   if (plan.caseId !== input.caseId) throw new RemoteCollabError('客户版计划与当前案件不一致', 409, 'EXPORT_SCOPE_CHANGED');
   const local = getCaseRow(plan.caseId);
   if (!local) throw new RemoteCollabError('案件不存在或已移出平台', 404, 'CASE_NOT_FOUND');
+  // P2-A：补图与预览/生成一致，落点若处于坚果云同步根必须拒绝。
+  assertV2ExportDestinationSafe(local.rootPath);
   let real = '';
   try { real = fs.realpathSync.native(local.rootPath); } catch { real = ''; }
   if (!real || real !== plan.realRootPath) {

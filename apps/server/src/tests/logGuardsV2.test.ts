@@ -21,7 +21,7 @@ const { bindCaseIdentity } = await import('../caseIdentity.js');
 const {
   bindWorkLogProfileFromCentral, syncWorkLogProfileV2
 } = await import('../modules/teamCollab/logSyncV2.js');
-const { upsertCaseLinkV2, listOutboxV2 } = await import('../modules/teamCollab/logLocalStoreV2.js');
+const { upsertCaseLinkV2, listOutboxV2, createWorkbenchV2Preview, consumeWorkbenchV2Preview } = await import('../modules/teamCollab/logLocalStoreV2.js');
 const { getProfileKey } = await import('../modules/teamCollab/logProfiles.js');
 const {
   enqueueWorkLogCreateV2, enqueueWorkLogUpdateV2, reconcileWorkLogOperationV2
@@ -31,7 +31,8 @@ const {
 } = await import('../modules/teamCollab/logRestoreService.js');
 const { confirmLogDeletion } = await import('../modules/teamCollab/logDeleteService.js');
 const {
-  executeClientExport, retryClientExportTimeline, createV2ClientExportPlan, assertV2ExportDestinationSafe
+  executeClientExport, retryClientExportTimeline, createV2ClientExportPlan, assertV2ExportDestinationSafe,
+  retryV2ClientExportTimeline
 } = await import('../modules/teamCollab/clientExportService.js');
 const { startLogBackup } = await import('../modules/teamCollab/logBackupRuntime.js');
 const { withAgentApproval, registerAgentExecutor, AgentApprovalError } = await import('../agentApprovals.js');
@@ -267,5 +268,55 @@ test('P2-3 V2 导出目的地若位于坚果云同步根必须拒绝（含预览
       }),
       (error: any) => error.code === 'EXPORT_DESTINATION_SYNCED_CONFLICT'
     );
+    // P2-A：已落库的 V2 计划在补图（retryV2ClientExportTimeline）路径同样必须拒绝坚果云落点。
+    const planId = randomUUID();
+    const now = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
+    db.prepare(`INSERT INTO collab_jobs(job_id,operation_id,owner_key,kind,plan_json,request_fingerprint,state,created_at,updated_at)
+      VALUES (?,?,?,?,?,?, 'verified',?,?)`).run(
+      planId, `plan-v2:${planId}`, `v2:${bound.profile.profileId}`, 'client-export-plan-v2',
+      JSON.stringify({
+        planId, profileId: bound.profile.profileId, caseId, portableCaseId: 'nutstore-portable',
+        caseName: '坚果云导出案', caseNumber: '', rootPath: nutstoreRoot,
+        realRootPath: fs.realpathSync.native(nutstoreRoot), destinationId: `case-client-report:${caseId}`,
+        logs: [], capturedAt: now, expiresAt, snapshotId: 's', watermark: 1,
+        snapshotManifestDigest: 'a'.repeat(64), manifestDigest: 'a'.repeat(64)
+      }), 'f'.repeat(64), now, now
+    );
+    await assert.rejects(
+      () => retryV2ClientExportTimeline({
+        profileId: bound.profile.profileId, caseId, planId, operationId: `retry-${randomUUID()}`
+      }),
+      (error: any) => error.code === 'EXPORT_DESTINATION_SYNCED_CONFLICT'
+    );
   } finally { await sim.stop(); }
+});
+
+test('P1-B 高危动作预览凭证绑定桌面启动会话，其他会话无法消费代签删除/恢复/吊销', async () => {
+  const db = await freshDb();
+  const issued = createWorkbenchV2Preview(db, {
+    profileId: 'profile-session-a', action: 'delete_log', targetId: 'log-1', expectedRevision: 1,
+    payload: { logId: 'log-1', expectedRevision: 1 }, sessionId: 'desktop-session-a-01234567890123456789'
+  });
+  assert.throws(
+    () => consumeWorkbenchV2Preview(db, {
+      profileId: 'profile-session-a', previewToken: issued.previewToken,
+      action: 'delete_log', targetId: 'log-1', expectedRevision: 1,
+      sessionId: 'other-session-b-01234567890123456789'
+    }),
+    (error: any) => error.code === 'PREVIEW_SESSION_MISMATCH' && error.statusCode === 403
+  );
+  assert.throws(
+    () => consumeWorkbenchV2Preview(db, {
+      profileId: 'profile-session-a', previewToken: issued.previewToken,
+      action: 'delete_log', targetId: 'log-1', expectedRevision: 1
+    }),
+    (error: any) => error.code === 'PREVIEW_SESSION_MISMATCH'
+  );
+  const payload = consumeWorkbenchV2Preview(db, {
+    profileId: 'profile-session-a', previewToken: issued.previewToken,
+    action: 'delete_log', targetId: 'log-1', expectedRevision: 1,
+    sessionId: 'desktop-session-a-01234567890123456789'
+  });
+  assert.equal(payload.logId, 'log-1');
 });

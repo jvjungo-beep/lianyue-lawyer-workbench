@@ -13,7 +13,7 @@ process.env.CASE_STORAGE_ROOT = storage;
 const { runtimeConfig } = await import('../config.js');
 const { closeAllCaseWatchers } = await import('../caseManager.js');
 const { closeDb, saveCaseRow, saveDocumentPages, upsertDocument, getDocument } = await import('../db.js');
-const { buildDirectConversationHistory, buildLegalPatchYaml, getDirectLegalTools, runAgentTurn } = await import('../dshBridge.js');
+const { buildDirectConversationHistory, buildLegalPatchYaml, buildDshChildEnv, getDirectLegalTools, runAgentTurn } = await import('../dshBridge.js');
 
 function seedCase(id: string, caseName: string): { rootPath: string; profile: CaseProfile } {
   const rootPath = path.join(storage, id);
@@ -418,4 +418,28 @@ test('direct classify/move 拒绝操作其他案件的 docId', async () => {
       assert.equal(getDocument('doc_other_case')?.folderPath, '原目录');
     }
   );
+});
+
+test('P1-B dsh/MCP 子进程环境不得继承工作台启动票据、会话 Cookie/CSRF 或代理令牌', () => {
+  const env = buildDshChildEnv({
+    PATH: '/usr/bin',
+    DEEPSEEK_BASE_URL: 'https://must-not-pass.example',
+    WORKBENCH_BOOTSTRAP_TICKET: 'bootstrap-ticket-should-be-removed-0123456789',
+    WORKBENCH_SESSION_COOKIE: 'cookie-should-be-removed',
+    LITIGATION_WORKBENCH_CSRF: 'csrf-should-be-removed',
+    LITIGATION_WORKBENCH_SESSION: 'session-should-be-removed',
+    LITIGATION_API_BASE: 'http://127.0.0.1:3090',
+    DEEPSEEK_API_KEY: 'parent-key',
+    SAFE_FLAG: '1'
+  }, '/tmp/dsh-home', 'effective-key', false);
+  assert.equal(env.DEEPSEEK_BASE_URL, undefined);
+  assert.equal(env.WORKBENCH_BOOTSTRAP_TICKET, undefined);
+  assert.equal(env.WORKBENCH_SESSION_COOKIE, undefined);
+  assert.equal(env.LITIGATION_WORKBENCH_CSRF, undefined);
+  assert.equal(env.LITIGATION_WORKBENCH_SESSION, undefined);
+  assert.equal(env.LITIGATION_API_BASE, 'http://127.0.0.1:3090');
+  assert.equal(env.SAFE_FLAG, '1');
+  assert.equal(env.DSH_HOME, '/tmp/dsh-home');
+  assert.equal(env.DEEPSEEK_API_KEY, 'effective-key');
+  assert.equal(env.DSH_TELEMETRY_DISABLED, '1');
 });

@@ -16,7 +16,7 @@ const {
 } = await import('./helpers/realCollabV2Harness.js');
 const { getDb, closeDb } = await import('../db.js');
 const { findProjectedLogV2, listUnifiedWorkLogsV2 } = await import('../modules/teamCollab/logQuery.js');
-const { listProjectionRowsV2, decryptProjectionRowV2 } = await import('../modules/teamCollab/logLocalStoreV2.js');
+const { listProjectionRowsV2, decryptProjectionRowV2, getSyncStateV2 } = await import('../modules/teamCollab/logLocalStoreV2.js');
 const { getProfileKey } = await import('../modules/teamCollab/logProfiles.js');
 const { removeTempDir } = await import('./helpers/winCompat.js');
 
@@ -252,19 +252,92 @@ test('P0-4 真实本机代理：工作台会话隔离覆盖 GET/写接口，删�
   });
   assert.equal(writeNoSession.statusCode, 403, writeNoSession.body);
 
-  // 会话令牌只能由同源浏览器页面取得，且不写入进程环境变量。
-  const deniedSession = await env.localApp.inject({ method: 'GET', url: '/api/workbench/session' });
-  assert.equal(deniedSession.statusCode, 403, deniedSession.body);
-  assert.equal(Object.values(process.env).some((value) => typeof value === 'string' && value === env.workbenchToken), false,
-    '工作台会话令牌不得写入环境变量（MCP/dsh 子进程无法继承）');
-  const allowedSession = await env.localApp.inject({
-    method: 'GET', url: '/api/workbench/session',
-    headers: { host: '127.0.0.1:3090', referer: 'http://127.0.0.1:3090/', 'sec-fetch-site': 'same-origin' }
+  // P1-B：旧的无认证全局会话接口已移除；伪造 Origin/Referer/Sec-Fetch-Site 无法取得会话或 CSRF。
+  const forgedOriginHeaders = {
+    host: '127.0.0.1:3090', origin: 'http://127.0.0.1:3090',
+    referer: 'http://127.0.0.1:3090/', 'sec-fetch-site': 'same-origin'
+  };
+  const legacySession = await env.localApp.inject({ method: 'GET', url: '/api/workbench/session', headers: forgedOriginHeaders });
+  assert.equal(legacySession.statusCode, 404, legacySession.body);
+  const forgedBootstrap = await env.localApp.inject({
+    method: 'POST', url: '/api/workbench/session/bootstrap',
+    headers: { ...forgedOriginHeaders, 'content-type': 'application/json' },
+    payload: JSON.stringify({ ticket: 'forged-ticket-012345678901234567890123456789' })
   });
-  assert.equal(allowedSession.statusCode, 200, allowedSession.body);
-  assert.equal(JSON.parse(allowedSession.body).token, env.workbenchToken);
+  assert.equal(forgedBootstrap.statusCode, 401, forgedBootstrap.body);
+  assert.equal(forgedBootstrap.body.includes('csrfToken'), false);
+  assert.equal(forgedBootstrap.headers['set-cookie'], undefined);
+  const noTicketBootstrap = await env.localApp.inject({
+    method: 'POST', url: '/api/workbench/session/bootstrap',
+    headers: { ...forgedOriginHeaders, 'content-type': 'application/json' }, payload: '{}'
+  });
+  assert.equal(noTicketBootstrap.statusCode, 401, noTicketBootstrap.body);
+  const replayBootstrap = await env.localApp.inject({
+    method: 'POST', url: '/api/workbench/session/bootstrap',
+    headers: { ...forgedOriginHeaders, 'content-type': 'application/json' },
+    payload: JSON.stringify({ ticket: env.consumedBootstrapTicket })
+  });
+  assert.equal(replayBootstrap.statusCode, 401, replayBootstrap.body);
+  assert.equal(replayBootstrap.body.includes('csrfToken'), false);
+  const forgedCsrf = await env.localApp.inject({ method: 'GET', url: '/api/workbench/session/csrf', headers: forgedOriginHeaders });
+  assert.equal(forgedCsrf.statusCode, 403, forgedCsrf.body);
+  assert.equal(forgedCsrf.body.includes('csrfToken'), false);
+  // 一次性票据换得的 Cookie 必须 HttpOnly + SameSite=Strict；CSRF 只存在内存/响应，不写入进程环境变量。
+  assert.match(env.workbenchSetCookie, /HttpOnly/i);
+  assert.match(env.workbenchSetCookie, /SameSite=Strict/i);
+  assert.equal(Object.values(process.env).some((value) => typeof value === 'string'
+    && (value === env.workbenchToken || value === env.consumedBootstrapTicket)), false,
+  '工作台 CSRF 令牌与启动票据不得写入环境变量（MCP/dsh 子进程无法继承）');
+  const cookieWithoutCsrf = await env.localApp.inject({
+    method: 'GET', url: '/api/team-collab/v2/profiles', headers: { cookie: env.workbenchCookie }
+  });
+  assert.equal(cookieWithoutCsrf.statusCode, 403, cookieWithoutCsrf.body);
+  assert.equal(cookieWithoutCsrf.json().code, 'WORKBENCH_SESSION_REQUIRED');
+  const wrongCsrf = await env.localApp.inject({
+    method: 'GET', url: '/api/team-collab/v2/profiles',
+    headers: { cookie: env.workbenchCookie, 'x-litigation-csrf-token': 'wrong-csrf-token-01234567890123456789' }
+  });
+  assert.equal(wrongCsrf.statusCode, 403, wrongCsrf.body);
+  const csrfRefresh = await env.localApp.inject({
+    method: 'GET', url: '/api/workbench/session/csrf', headers: { cookie: env.workbenchCookie }
+  });
+  assert.equal(csrfRefresh.statusCode, 200, csrfRefresh.body);
+  assert.equal(JSON.parse(csrfRefresh.body).csrfToken, env.workbenchCsrfToken);
 
   const created = await localCreate(profile.profileId, portableCaseId, 'P0-4 初始正文');
+  // P1-B 回归：伪造 Origin/Referer 的本机进程/脚本拿不到会话，无法发起删除/吊销前甚至无法进入预览或确认。
+  const forgedWriteHeaders = {
+    ...forgedOriginHeaders, 'content-type': 'application/json',
+    'x-litigation-workbench': '1', 'x-litigation-direct-user': '1'
+  };
+  const forgedNoSessionDeletePreview = await env.localApp.inject({
+    method: 'POST', url: `/api/team-collab/v2/logs/${created.logId}/delete-preview`,
+    headers: forgedWriteHeaders, payload: JSON.stringify({ profileId: profile.profileId, expectedRevision: 1 })
+  });
+  assert.equal(forgedNoSessionDeletePreview.statusCode, 403, forgedNoSessionDeletePreview.body);
+  assert.equal(forgedNoSessionDeletePreview.json().code, 'WORKBENCH_SESSION_REQUIRED');
+  const forgedNoSessionDelete = await env.localApp.inject({
+    method: 'POST', url: `/api/team-collab/v2/logs/${created.logId}/delete`,
+    headers: forgedWriteHeaders, payload: JSON.stringify({
+      profileId: profile.profileId, expectedRevision: 1, reason: '伪造头代签删除', userConfirmed: true
+    })
+  });
+  assert.equal(forgedNoSessionDelete.statusCode, 403, forgedNoSessionDelete.body);
+  assert.equal(forgedNoSessionDelete.json().code, 'WORKBENCH_SESSION_REQUIRED');
+  const forgedNoSessionRevokePreview = await env.localApp.inject({
+    method: 'POST', url: `/api/team-collab/v2/profiles/${profile.profileId}/devices/${profile.deviceId}/revoke-preview`,
+    headers: forgedWriteHeaders, payload: '{}'
+  });
+  assert.equal(forgedNoSessionRevokePreview.statusCode, 403, forgedNoSessionRevokePreview.body);
+  assert.equal(forgedNoSessionRevokePreview.json().code, 'WORKBENCH_SESSION_REQUIRED');
+  const forgedNoSessionRevoke = await env.localApp.inject({
+    method: 'POST', url: `/api/team-collab/v2/profiles/${profile.profileId}/devices/${profile.deviceId}/revoke`,
+    headers: forgedWriteHeaders, payload: JSON.stringify({ expectedRevision: 1, reason: '伪造头代签吊销', userConfirmed: true })
+  });
+  assert.equal(forgedNoSessionRevoke.statusCode, 403, forgedNoSessionRevoke.body);
+  assert.equal(forgedNoSessionRevoke.json().code, 'WORKBENCH_SESSION_REQUIRED');
+  const stillThereBefore = await centralFetch(env, session, 'GET', `/v2/workspaces/${session.workspaceId}/logs/${created.logId}`);
+  assert.equal(stillThereBefore.status, 200, JSON.stringify(stillThereBefore.body));
   // 仅凭 userConfirmed: true 不再代签中央确认。
   const forgedDelete = await env.localInject('POST', `/api/team-collab/v2/logs/${created.logId}/delete`, {
     profileId: profile.profileId, expectedRevision: 1, reason: '尝试绕过预览', userConfirmed: true
@@ -540,4 +613,126 @@ test('P0-4/P1-8 本机读取响应统一 WorkLogV2ClientLog 字段：logDate 映
   assert.equal(log.clientVisible, false);
   const unified = listUnifiedWorkLogsV2(getDb(), { profileId: profile.profileId, portableCaseId });
   assert.equal(unified.sources.personal_sync, 1);
+  // P1-C：历史版本本机路由必须把中央 logDate 映射为 date（同时保留 logDate 兼容）。
+  const versions = await env.localInject('GET',
+    `/api/team-collab/v2/logs/${created.logId}/versions?profileId=${encodeURIComponent(profile.profileId)}`);
+  assert.equal(versions.statusCode, 200, versions.body);
+  const versionRows = versions.json().versions;
+  assert.ok(Array.isArray(versionRows) && versionRows.length >= 1);
+  assert.equal(versionRows[0].date, '2026-12-24');
+  assert.equal(versionRows[0].logDate, '2026-12-24');
+});
+
+test('P2-C 本机代理吊销当前设备后立即锁定分区并清空游标，旧凭据无法继续同步', async () => {
+  const { sessions, portableCaseId } = await freshSpace(['self-device'], 'p2c');
+  const session = sessions[0]!;
+  const profile = await bindProfile(session);
+  await localCreate(profile.profileId, portableCaseId, 'P2-C 自吊销前正文');
+  await env.syncLocal(profile.profileId);
+  const before = await env.localInject('GET', `/api/team-collab/v2/status?profileId=${encodeURIComponent(profile.profileId)}`);
+  assert.equal(before.statusCode, 200, before.body);
+  assert.equal(before.json().status.locked, false);
+
+  const preview = await env.localInject('POST',
+    `/api/team-collab/v2/profiles/${profile.profileId}/devices/${profile.deviceId}/revoke-preview`, {});
+  assert.equal(preview.statusCode, 200, preview.body);
+  const revoked = await env.localInject('POST',
+    `/api/team-collab/v2/profiles/${profile.profileId}/devices/${profile.deviceId}/revoke`, {
+      expectedRevision: preview.json().preview.sessionRevision,
+      reason: '用户确认注销当前设备', previewToken: preview.json().previewToken,
+      operationId: `revoke-self-${randomUUID()}`
+    });
+  assert.equal(revoked.statusCode, 200, revoked.body);
+  assert.equal(revoked.json().revoked, true);
+
+  const status = await env.localInject('GET', `/api/team-collab/v2/status?profileId=${encodeURIComponent(profile.profileId)}`);
+  assert.equal(status.statusCode, 200, status.body);
+  assert.equal(status.json().status.locked, true, 'P2-C：自吊销后本机分区必须立即锁定');
+  const lockedState = getSyncStateV2(getDb(), profile.profileId)!;
+  assert.equal(lockedState.locked, 1);
+  assert.equal(lockedState.applied_cursor, null, 'P2-C：自吊销后必须清空旧游标');
+  assert.equal(lockedState.active_snapshot_id, null, 'P2-C：自吊销后必须清空旧快照绑定');
+  const syncAfter = await env.localInject('POST', '/api/team-collab/v2/sync', { profileId: profile.profileId });
+  assert.notEqual(syncAfter.statusCode, 200, syncAfter.body);
+  assert.ok(['PROFILE_LOCKED', 'DEVICE_REVOKED'].includes(syncAfter.json().code), syncAfter.body);
+});
+
+test('P1-A 真实中央+本机：2,001 行单事务超限返回 410，本机锁定旧游标后重建快照恢复', async () => {
+  const { sessions, portableCaseId, workspaceId } = await freshSpace(['bigtx-device'], 'p1a-real');
+  const session = sessions[0]!;
+  const profile = await bindProfile(session);
+  const initial = await env.syncLocal(profile.profileId);
+  const baseSeq = Number(initial.watermark);
+  const tx = randomUUID();
+  const opId = `real-bigtx-${randomUUID()}`;
+  const logId = `real-bigtx-log-${randomUUID().slice(0, 8)}`;
+  const eventId = randomUUID();
+  const transactionCount = 2001;
+  const seq1 = baseSeq + 1;
+  const lastSeq = baseSeq + transactionCount;
+  const client = await env.centralPool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(`
+      INSERT INTO collab_operations(
+        workspace_id, operation_id, actor_member_uuid, operation_type, target_type, target_id,
+        original_epoch, request_authz_version, request_fingerprint, execution_id, status,
+        receipt, last_seq, completed_at
+      ) VALUES ($1,$2,$3,'work_log','work_log',$4,$5,$6,$7,$8,'committed','{}'::jsonb,$9,now())
+    `, [workspaceId, opId, session.memberUuid, logId, session.epoch, session.authzVersion,
+      '0'.repeat(64), randomUUID(), lastSeq]);
+    const payload = {
+      logId, portableCaseId, caseName: '真实联调合成案', caseNumber: 'REAL-SYN-001',
+      logDate: '2026-12-24', content: 'P1-A 真实 2001 行事务正文', authorMemberUuid: session.memberUuid,
+      revision: 1, deleted: false, audience: 'personal', clientVisible: false, lastSeq: seq1
+    };
+    await client.query(`
+      INSERT INTO collab_events(
+        workspace_id, seq, event_id, transaction_id, transaction_index, transaction_count,
+        operation_id, object_type, object_id, previous_revision, new_revision, action,
+        actor_member_uuid, payload
+      ) VALUES ($1,$2,$3,$4,1,$5,$6,'work_log',$7,NULL,1,'created',$8,$9::jsonb)
+    `, [workspaceId, seq1, eventId, tx, transactionCount, opId, logId, session.memberUuid, JSON.stringify(payload)]);
+    await client.query(`
+      INSERT INTO collab_events(
+        workspace_id, seq, event_id, transaction_id, transaction_index, transaction_count,
+        operation_id, object_type, object_id, action, actor_member_uuid, payload
+      )
+      SELECT $1, $2 + g + 1, gen_random_uuid(), $3, g + 1, $4, $5, 'team_todo', 'hidden-' || g, 'hidden',
+        $6, '{}'::jsonb
+      FROM generate_series(1, $7) g
+    `, [workspaceId, baseSeq, tx, transactionCount, opId, session.memberUuid, transactionCount - 1]);
+    await client.query(`
+      INSERT INTO work_logs(
+        workspace_id, log_id, portable_case_id, case_name, case_number, log_date, content,
+        author_member_uuid, current_revision, deleted, last_seq, client_visible, audience
+      ) VALUES ($1,$2,$3,'真实联调合成案','REAL-SYN-001','2026-12-24','P1-A 真实 2001 行事务正文',$4,1,false,$5,false,'personal')
+    `, [workspaceId, logId, portableCaseId, session.memberUuid, seq1]);
+    await client.query(`
+      INSERT INTO work_log_versions(
+        workspace_id, log_id, revision, event_id, portable_case_id, case_name, case_number,
+        log_date, content, author_member_uuid, operator_member_uuid, deleted
+      ) VALUES ($1,$2,1,$3,$4,'真实联调合成案','REAL-SYN-001','2026-12-24','P1-A 真实 2001 行事务正文',$5,$5,false)
+    `, [workspaceId, logId, eventId, portableCaseId, session.memberUuid]);
+    await client.query(`
+      INSERT INTO log_policy_versions(
+        workspace_id, log_id, revision, event_id, audience, client_visible, classification,
+        policy_revision, writer_member_uuid, actor_member_uuid
+      ) VALUES ($1,$2,1,$3,'personal',false,'internal',1,$4,$4)
+    `, [workspaceId, logId, eventId, session.memberUuid]);
+    await client.query(`
+      UPDATE workspace_heads SET head_seq = $2, durable_seq = $2, updated_at = now() WHERE workspace_id = $1
+    `, [workspaceId, lastSeq]);
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  } finally { client.release(); }
+
+  const resynced = await env.syncLocal(profile.profileId);
+  assert.equal(resynced.rebuilt, true, '中央 410 OVERSIZED_TRANSACTION_REBUILD_SNAPSHOT 必须触发本机重建快照');
+  assert.equal(findProjectedLogV2(getDb(), profile.profileId, logId)?.payload.content, 'P1-A 真实 2001 行事务正文');
+  const status = await env.localInject('GET', `/api/team-collab/v2/status?profileId=${encodeURIComponent(profile.profileId)}`);
+  assert.equal(status.statusCode, 200, status.body);
+  assert.equal(status.json().status.locked, false);
 });

@@ -132,6 +132,7 @@ export class WorkLogV2Simulator {
   dropNextWriteBeforeApply = false;
   ackFailure: 'none' | '410' = 'none';
   eventsFailureOnce410 = false;
+  eventsNoProgressOnce = false;
   failSnapshotContinuationOnce = false;
   operationOverride = new Map<string, Record<string, unknown>>();
   nextSnapshotPageErrorOnce = false;
@@ -367,6 +368,24 @@ export class WorkLogV2Simulator {
       }
       // events
       if (method === 'GET' && path === `/v2/workspaces/${this.workspaceId}/events`) {
+        if (this.eventsNoProgressOnce) {
+          this.eventsNoProgressOnce = false;
+          const query = new URL(req.url ?? '/', 'http://localhost').searchParams;
+          const afterSeq = Number(decodeCursor(query.get('after') ?? '')?.afterSeq ?? 0);
+          const cursorFor = (seq: number) => signedCursor({
+            kind: 'event_cursor', workspaceId: this.workspaceId, memberUuid: this.memberUuid,
+            deviceId, serverInstanceId: this.serverInstanceId,
+            epoch: this.epoch, authzVersion: this.authzVersion, afterSeq: seq, protocolVersion: 2
+          });
+          this.send(res, 200, {
+            workspaceId: this.workspaceId, serverInstanceId: this.serverInstanceId, protocolVersion: 2,
+            epoch: this.epoch, authzVersion: this.authzVersion,
+            fromCursor: query.get('after'), nextCursor: cursorFor(afterSeq),
+            scannedThrough: afterSeq, watermark: this.seq, hasMore: true,
+            validUntil: new Date(Date.now() + 12 * 60 * 60_000).toISOString(), events: []
+          });
+          return;
+        }
         if (this.eventsFailureOnce410) {
           this.eventsFailureOnce410 = false;
           this.error(res, 410, 'CURSOR_EXPIRED', '模拟游标失效');

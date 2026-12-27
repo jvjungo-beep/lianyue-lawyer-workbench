@@ -522,6 +522,9 @@ export async function syncWorkLogProfileV2(
       if (page.scannedThrough < cursorAfterSeq(state.applied_cursor)) {
         throw new WorkLogV2Error('增量游标倒退', 409, 'CURSOR_ROLLBACK');
       }
+      if (page.hasMore && page.scannedThrough <= cursorAfterSeq(state.applied_cursor)) {
+        throw new WorkLogV2Error('中央增量页声明 hasMore=true 但扫描水位未推进，停止同步以避免空转', 409, 'EVENT_PAGE_NO_PROGRESS');
+      }
       assertEventPageShape(page);
       const pageEvents = page.events as unknown as EventEnvelopeLike[];
       let digestAfter = '';

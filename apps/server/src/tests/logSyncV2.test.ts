@@ -240,3 +240,25 @@ test('M2.1 断网保留投影与游标、离线可读；关闭开关或关服务
     void ensureLogLocalSchemaV2;
   } finally { await sim.stop(); }
 });
+
+test('P1-A 本机拒绝 hasMore=true 但 scannedThrough 未推进的增量页并立即停止循环', async () => {
+  const db = await freshDb();
+  const sim = new WorkLogV2Simulator({ serverInstanceId: 'sync-sim-p1a' });
+  sim.seedLog({ logId: 'p1a-log', content: 'P1-A 初始正文' });
+  await sim.start();
+  try {
+    const bound = await bind(db, sim, 'p1a-device');
+    const profileId = bound.profile.profileId;
+    await syncWorkLogProfileV2(db, profileId);
+    sim.seedLog({ logId: 'p1a-new', content: 'P1-A 后续新增' });
+    sim.eventsNoProgressOnce = true;
+    const before = sim.requests.filter((req) => req.path.endsWith('/events')).length;
+    await assert.rejects(
+      () => syncWorkLogProfileV2(db, profileId),
+      (error: any) => error.code === 'EVENT_PAGE_NO_PROGRESS' && error.statusCode === 409
+    );
+    const after = sim.requests.filter((req) => req.path.endsWith('/events')).length;
+    assert.equal(after - before, 1, '不得继续循环空转请求 /events');
+    assert.equal(getWorkLogProfileStatusV2(db, profileId).degraded, true);
+  } finally { await sim.stop(); }
+});
