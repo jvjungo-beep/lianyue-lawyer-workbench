@@ -167,6 +167,13 @@ export function compose(d: Letter) {
     d.date,
   ].join('\n');
 }
+export function composeLocalLetter(d: Letter) {
+  const body = compose(d);
+  if (body.length > LETTER_BODY_LIMIT)
+    throw Error('本机起草后正文共 ' + body.length + ' 字，上限为 ' + LETTER_BODY_LIMIT + ' 字，超出 ' +
+      (body.length - LETTER_BODY_LIMIT) + ' 字。已保留原稿和表单，请缩短内容后重试。');
+  return body;
+}
 export function checkDraftMark(xml: string) {
   const text = xml.replace(/<[^>]+>/g, '').replace(/\s/g, '');
   if (!text.startsWith('内部草稿') || !text.slice(0, 40).includes('不得对外发送'))

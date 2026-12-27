@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { balance, applySuggestion, letterSuggestionIssue, reviewIssues } from './drafting';
+import { balance, applySuggestion, blankLetter, compose, composeLocalLetter, letterSuggestionIssue, reviewIssues } from './drafting';
 test('exact cents and no invalid amounts', () => {
   assert.equal(balance('30000', '10000'), '20000.00');
   assert.equal(balance('0.30', '0.10'), '0.20');
@@ -21,6 +21,22 @@ test('律师函按合并后的正文长度判断是否能接受修订，正好�
   assert.equal(letterSuggestionIssue(exact), '');
   assert.equal(applySuggestion(exact.base, exact).length, 50000);
   assert.equal(letterSuggestionIssue({ ...suggestion, base: suggestion.base.slice(1) }), '');
+});
+test('本机起草按拼接后的完整字数检查，超限不改原稿和表单，缩短后恰好五万字可用', () => {
+  const draft = {
+    ...blankLetter(), sender: '甲', recipient: '乙', total: '100', paid: '0', firm: '合成律所',
+    lawyer: '示例律师', lawyerId: 'a', date: '二〇二六年一月五日', facts: '事'.repeat(30000),
+    body: '手写原稿', protectedLines: ['手写原稿'], confirmed: true,
+  };
+  draft.term = '期'.repeat(50001 - compose(draft).length);
+  assert(draft.term.length < 30000);
+  const before = structuredClone(draft);
+  assert.throws(() => composeLocalLetter(draft), /50001.*50000.*超出 1 字.*保留原稿和表单/);
+  assert.deepEqual(draft, before);
+  assert.throws(() => composeLocalLetter({ ...draft, term: draft.term + '两字' }), /超出 3 字/);
+  const exact = { ...draft, term: draft.term.slice(1) };
+  assert.equal(composeLocalLetter(exact).length, 50000);
+  assert.equal(composeLocalLetter(exact), compose(exact));
 });
 test('missing figures are visible before review', () => {
   assert.ok(reviewIssues('未经确认', '甲', '乙', '100.00', '五个工作日').length);

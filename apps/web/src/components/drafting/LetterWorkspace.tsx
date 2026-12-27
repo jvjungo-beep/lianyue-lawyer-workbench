@@ -21,6 +21,7 @@ import {
   blankLetter,
   balance,
   compose,
+  composeLocalLetter,
   applySuggestion,
   letterSuggestionIssue,
   LETTER_BODY_LIMIT,
@@ -778,7 +779,7 @@ function Editor({
                       className="lw-primary"
                       disabled={!ready}
                       onClick={() => runCompose('本机起草', async () => {
-                        const body = compose(d);
+                        const body = composeLocalLetter(d);
                         remember(body);
                         change({ body });
                         showReview(true);
