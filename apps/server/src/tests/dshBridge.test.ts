@@ -445,3 +445,21 @@ test('direct classify/move 拒绝操作其他案件的 docId', async () => {
     }
   );
 });
+
+test('M6-50 对话工具只接收手填清单，登记身份不得静默丢弃', async () => {
+  const { listDocuments } = await import('../db.js');
+  const count = () => listDocuments(caseId).filter(doc => doc.docType === '证据清单').length;
+  const before = count();
+  for (const identity of [{ docId: '已登记' }, { documentId: '登记件' }, { pageCountOverrideFor: '旧版' }]) {
+    await withMockDirectModel(
+      round => round === 1 ? {
+        tool_calls: [{ index: 0, id: 'evidence_identity', type: 'function', function: {
+          name: 'generate_evidence_list_docx',
+          arguments: JSON.stringify({ entries: [{ ...identity, name: '登记材料', pageCount: 1, purpose: '合成测试' }] })
+        } }]
+      } : { content: '需在工作台重选材料' },
+      async ({ run }) => { await run(); }
+    );
+    assert.equal(count(), before);
+  }
+});

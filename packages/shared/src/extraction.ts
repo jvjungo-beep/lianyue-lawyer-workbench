@@ -67,6 +67,8 @@ export interface ProfileCandidate {
   quote: string;
   /** 引用是否逐字命中原文；false 表示该候选只能人工核对，不得自动写入。 */
   quoteVerified: boolean;
+  /** 原件或登记页已失效。仍可查看或忽略，不参与本次冲突，也不可采纳。 */
+  sourceChanged?: boolean;
   /** 引文所在物理页码（从 1 起；无法定位记 0）。 */
   page: number;
   /** 来源材料（案卷内相对路径或文件名）。 */

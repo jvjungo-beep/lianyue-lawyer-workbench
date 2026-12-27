@@ -35,6 +35,11 @@ import { WORKSPACE_ROOT } from './config.js';
 import { OCR_MANIFEST_REL, runCaseIncrementalOcr, type CaseOcrRunOptions } from './caseOcrService.js';
 import {
   CRIMINAL_REVIEW_ROOT,
+  FrozenSourceChanged,
+  ReviewSourcesUnavailable,
+  readFrozenSource,
+  recordFrozenSourceFailure,
+  verifyReviewSources,
   assertCriminalReviewSourceRefs,
   clearActiveCriminalReviewRun,
   exportCriminalReviewArtifacts,
@@ -329,8 +334,6 @@ function registerMarkdownArtifacts(caseId: string, rootPath: string, run: Crimin
   }
   if (updated) caseEvents.emit('case_update', { caseId, type: 'doc_created', fileName: '刑事阅卷成果' });
 }
-
-class FrozenSourceChanged extends Error {}
 
 function includedReadablePaths(readable: Set<string>, selectedPaths?: string[]): Set<string> {
   if (selectedPaths === undefined) return readable;
@@ -857,21 +860,8 @@ export class CriminalReviewService {
     this.deps.onRunUpdated?.(clone(run));
   }
 
-  private readFrozenSource(rootPath: string, file: CriminalReviewRunFile): Buffer | undefined {
-    if (!file.sha256) throw new Error('冻结文件缺少 SHA');
-    const pdf = readReviewCaseFile(rootPath, file.path);
-    if (sha256(pdf.buffer) !== file.sha256) throw new FrozenSourceChanged('PDF SHA 与冻结快照不一致，需重新预检');
-    if (file.textSource === 'ocr_markdown') {
-      if (!file.ocrPath || !file.ocrSha256) throw new Error('OCR 文本快照不完整');
-      const output = readReviewCaseFile(rootPath, file.ocrPath);
-      if (sha256(output.buffer) !== file.ocrSha256) throw new FrozenSourceChanged('OCR MD 已变化，需重新预检确认关联');
-      return output.buffer;
-    }
-    return undefined;
-  }
-
   private async readSource(rootPath: string, file: CriminalReviewRunFile): Promise<SourceUnit[]> {
-    const ocr = this.readFrozenSource(rootPath, file);
+    const ocr = readFrozenSource(rootPath, file);
     if (ocr) {
       const body = ocrBody(ocr.toString('utf-8'), file.path, file.sha256!);
       if (!body) throw new Error('OCR MD 来源头校验失败');
@@ -909,7 +899,7 @@ export class CriminalReviewService {
       if (save) this.persist(run, rootPath, true);
     };
     try {
-      for (const file of run.files.filter((item) => item.included)) {
+      for (const file of run.files.filter((item) => item.included && !item.sourceInvalidated)) {
         throwIfAborted(signal);
         if (file.state !== 'completed') {
           file.state = 'reading';
@@ -918,7 +908,7 @@ export class CriminalReviewService {
         }
         try {
           if (file.state === 'completed') {
-            this.readFrozenSource(rootPath, file);
+            readFrozenSource(rootPath, file);
             continue;
           }
           const units = await raceWithAbort(this.readSource(rootPath, file), signal);
@@ -929,6 +919,7 @@ export class CriminalReviewService {
             const existing = run.checkpoints.find((checkpoint) => checkpoint.path === file.path && checkpoint.sha256 === file.sha256 && checkpoint.chunkIndex === index + 1 && checkpoint.chunkCount === chunks.length);
             if (existing) continue;
             notify('direct 模型正在登记事实、证据问题与真实出处', file, index + 1, chunks.length, true);
+            readFrozenSource(rootPath, file);
             const response = await model.complete({
               purpose: 'read_chunk',
               signal,
@@ -946,7 +937,7 @@ export class CriminalReviewService {
             throwIfAborted(signal);
             run.modelLabel = response.modelLabel;
             // 保留摘要失配的异常类型，临时读不到文件时仍可续用之前的片段。
-            this.readFrozenSource(rootPath, file);
+            readFrozenSource(rootPath, file);
             const parsed = parseReadResult(response.text, file, run, chunk);
             const checkpoint: CriminalReviewCheckpoint = {
               path: file.path,
@@ -968,29 +959,33 @@ export class CriminalReviewService {
           file.state = 'completed';
           notify('文件阅读完成，检查点已保存', file, undefined, undefined, true);
         } catch (error) {
+          // 模型或解析器等待中也可能换件。失败和取消都先核来源，再保留可用检查点。
+          let failure = error;
+          if (!(error instanceof FrozenSourceChanged)) {
+            try { readFrozenSource(rootPath, file); } catch (sourceError) { failure = sourceError; }
+          }
+          if (failure instanceof FrozenSourceChanged || failure !== error) recordFrozenSourceFailure(run, file, failure);
           if (isAbort(error, signal)) throw error;
           file.state = 'failed';
-          file.reason = errorMessage(error);
-          if (error instanceof FrozenSourceChanged) {
-            file.reason += '，旧检查点已失效，请新建批次';
-            run.checkpoints = run.checkpoints.filter((checkpoint) => checkpoint.path !== file.path);
-            // 旧阶段稿保留历史路径与摘要，不能再作为当前成果，也不能被新稿覆盖。
-            for (const kind of ARTIFACT_KINDS) delete run.generatedFilePaths[kind];
-          }
+          if (!file.reason) file.reason = errorMessage(error);
           notify(`文件阅读失败：${file.reason}`, file, undefined, undefined, true);
         }
       }
       throwIfAborted(signal);
       const completed = run.files.filter((file) => file.included && file.state === 'completed');
       if (!completed.length) {
+        verifyReviewSources(rootPath, run);
         run.status = 'failed';
-        run.error = '没有文件实际完成阅读，不生成四份空成果；请根据失败原因重新预检或续阅';
+        run.error = run.files.some(file => file.sourceInvalidated)
+          ? '冻结文件已换件，旧检查点已失效，请重新预检并新建批次'
+          : '没有文件实际完成阅读，不生成四份空成果；请根据失败原因重新预检或续阅';
         this.persist(run, rootPath, true);
         return;
       }
       notify('正在基于已保存检查点汇总四份 Markdown 成果', undefined, undefined, undefined, true);
       const completedPaths = new Set(completed.map((file) => file.path));
       const conciseCheckpoints = run.checkpoints.filter((checkpoint) => completedPaths.has(checkpoint.path)).map((checkpoint) => ({ ...checkpoint, summary: checkpoint.summary.slice(0, 3000), keyFacts: checkpoint.keyFacts.slice(0, MAX_SYNTHESIS_FACTS) }));
+      verifyReviewSources(rootPath, run);
       const response = await model.complete({
         purpose: 'final_synthesis',
         signal,
@@ -998,6 +993,7 @@ export class CriminalReviewService {
         system: `你是刑事阅卷成果汇总器。只能使用输入检查点，不得读取文件、调用工具或补充无出处事实。四份成果必须披露部分覆盖、未读和失败，不得声称全案已阅。每项关键事实附结构化 sourceRefs（path、locatorType、页码或OCR行号、SHA由服务补齐），每条必须有 quote，且完整 locator+quote 必须逐字段匹配输入检查点，不得同摘录换页或换行段。事实章节 sectionType 为 facts，必须有检查点出处。仅分析意见或确无事项的说明用 analysis，无出处标待核实。只输出 JSON：{"artifacts":[{"kind":"summary|notes|evidence|defense","sections":[{"sectionType":"facts|analysis","heading":"","paragraphs":[""],"sourceRefs":[]}]}]}，四种 kind 各一个。${loadCriminalReviewInstructions()}`,
         user: JSON.stringify({ task: 'CRIMINAL_REVIEW_FINAL_SYNTHESIS', scope: run.scopeSnapshot, files: run.files, checkpoints: conciseCheckpoints })
       });
+      verifyReviewSources(rootPath, run);
       throwIfAborted(signal);
       run.modelLabel = response.modelLabel;
       const failed = run.files.filter((file) => file.included && file.state === 'failed');
@@ -1018,13 +1014,25 @@ export class CriminalReviewService {
         run.status = 'failed';
         run.error = errorMessage(error);
       }
+      let sourceFailure = error instanceof ReviewSourcesUnavailable;
+      if (!sourceFailure) {
+        try { verifyReviewSources(rootPath, run); }
+        catch (issue) {
+          sourceFailure = true;
+          run.error += '；' + errorMessage(issue);
+        }
+      }
+      if (run.files.some(file => file.sourceInvalidated) && (run.status === 'cancelled' || !sourceFailure)) {
+        run.error = (run.status === 'cancelled' ? '已取消' : run.error) + '；换件已作废对应检查点，请重新预检并新建批次';
+      }
       this.progress(run, run.status === 'cancelled' ? '已取消，检查点已保存' : '运行失败，检查点已保存');
-      if (run.files.some((file) => file.included && file.state === 'completed')) {
+      if (!sourceFailure && run.status !== 'cancelled' && run.files.some((file) => file.included && file.state === 'completed')) {
         try {
           exportCriminalReviewArtifacts(rootPath, run, fallbackCriminalReviewArtifactDrafts(run));
           (this.deps.registerArtifacts || registerMarkdownArtifacts)(run.caseId, rootPath, run);
         } catch (exportError) {
           run.error = `${run.error || ''}；阶段性成果写入失败：${errorMessage(exportError)}`;
+          this.progress(run, '阶段性成果写入失败');
         }
       }
       this.persist(run, rootPath, true);
@@ -1081,6 +1089,9 @@ export class CriminalReviewService {
     const run = loadActiveCriminalReviewRun(rootPath, caseId);
     if (!run || (runId && run.runId !== runId)) throw new Error('找不到可续阅的冻结批次');
     if (run.status === 'completed') throw new Error('本冻结批次已完成；如需变化文件请重新预检并新建批次');
+    if (!run.files.some(file => file.included && !file.sourceInvalidated)) {
+      throw new Error('冻结文件已换件，请重新预检并新建批次');
+    }
     if (run.status === 'running') run.status = 'interrupted';
     if (!['cancelled', 'failed', 'interrupted', 'paused'].includes(run.status)) throw new Error(`当前状态不能续阅：${run.status}`);
     const operation = this.createReviewOperation(caseId, run.scopeSnapshot.sourceRelativePaths, onProgress, normalizeCriminalReasoningEffort(reasoningEffort));
@@ -1098,7 +1109,7 @@ export class CriminalReviewService {
       run.artifacts = [];
       run.artifactFiles = {};
       for (const file of run.files) {
-        if (file.included && file.state === 'failed') {
+        if (file.included && !file.sourceInvalidated && file.state === 'failed') {
           file.state = 'pending';
           file.reason = undefined;
         }

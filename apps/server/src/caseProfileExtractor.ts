@@ -8,7 +8,6 @@ import type {
   PartyInfo,
   PartyPosition,
   ProfileCandidate,
-  ProfileConflict,
   ProfileExtractionField,
   ProfileExtractionReport,
   RejectedProfileCandidate
@@ -39,10 +38,8 @@ import {
   isProfileExtractionField,
   listRejectedCandidateValues,
   normalizeCandidateValue,
-  toProfileCandidateView,
-  upsertProfileCandidates,
-  type StoredProfileCandidate,
-  type StoredProfileCandidateView
+  listProfileCandidateViews,
+  upsertProfileCandidates
 } from './profileCandidates.js';
 import { readProfileFieldManualEdits, type ProfileFieldManualEdits } from './profileManualEdits.js';
 
@@ -1023,16 +1020,18 @@ export async function extractCaseProfileFromMaterials(
     }
     const remainingSeeds = [...grouped.values()].flat();
 
-    const seedByTempId = new Map(remainingSeeds.map((seed) => [seed.tempId, seed]));
-    const conflicts = detectConflicts(remainingSeeds.map(seedToCandidate));
+    // 选材上限只管新提取。直写前重核全案待决来源，不能让未入选的旧候选消失。
+    const activePending = () => listProfileCandidateViews(caseId, 'pending').filter(item => !item.sourceChanged);
+    const previous = activePending();
+    const conflicts = detectConflicts([...previous, ...remainingSeeds.map(seedToCandidate)]);
     const conflictFields = new Set(conflicts.map((conflict) => conflict.field));
 
-    const topCourtSeed = pickBestSeed((grouped.get('court') ?? []).filter(seed => !seed.supportIssue));
-    const effectiveCourt = latest.profile.court.trim() || topCourtSeed?.value || '';
     const businessCategoryBlock = blockCaseNumber;
     const directFields = new Set<ProfileExtractionField>();
     const patch: Partial<CaseProfile> = {};
-    for (const field of PROFILE_EXTRACTION_FIELDS) {
+    // 先决定法院能否落档。只有现值或本次可直写值才能用于代字校验。
+    const orderedFields: ProfileExtractionField[] = ['court', ...PROFILE_EXTRACTION_FIELDS.filter(field => field !== 'court')];
+    for (const field of orderedFields) {
       const list = grouped.get(field) ?? [];
       if (!list.length) continue;
       const supported = list.filter(seed => !seed.supportIssue);
@@ -1050,6 +1049,11 @@ export async function extractCaseProfileFromMaterials(
         } else {
           const top = pickBestSeed(supported.length ? supported : list);
           const parsed = parseCaseNumber(top?.value ?? '');
+          const effectiveCourt = latest.profile.court.trim() || patch.court || '';
+          if (!effectiveCourt && (grouped.get('court')?.some(seed => !seed.supportIssue) ||
+              previous.some(item => item.field === 'court' && item.confidence > 0))) {
+            reasons.push('法院尚待确认，案号需人工核对');
+          }
           const validation = validateCaseNumberWithCourt(parsed, effectiveCourt);
           const structurallyValid = Boolean(parsed.year && parsed.courtCode && parsed.caseType && parsed.serial);
           if (!structurallyValid) reasons.push('案号结构不完整，需人工确认');
@@ -1085,7 +1089,6 @@ export async function extractCaseProfileFromMaterials(
     const updatedFields = PROFILE_EXTRACTION_FIELDS.filter((field) => directFields.has(field));
     const deferredSeeds = remainingSeeds.filter((seed) => seed.supportIssue || !directFields.has(seed.field));
 
-    let stored: StoredProfileCandidate[] = [];
     if (deferredSeeds.length) {
       const bySource = new Map(currentMaterials.map(material => [material.source, material]));
       const basisFor = (seed: CandidateSeed) => {
@@ -1093,7 +1096,7 @@ export async function extractCaseProfileFromMaterials(
         const page = material.fromDisk ? undefined : material.pages.find(page => page.pageNumber === seed.page);
         return candidateBasis(material.version!, page?.originalText ?? page?.text, seed.field, latest.profile.ourPosition);
       };
-      stored = upsertProfileCandidates(
+      upsertProfileCandidates(
         caseId,
         deferredSeeds.map((seed) => ({
           basis: basisFor(seed),
@@ -1112,42 +1115,9 @@ export async function extractCaseProfileFromMaterials(
         }))
       );
     }
-    const viewByTempId = new Map<string, StoredProfileCandidateView>();
-    const storedById = new Map<string, StoredProfileCandidateView>();
-    for (const candidate of stored) {
-      const view = toProfileCandidateView(candidate);
-      storedById.set(view.id, view);
-    }
-    for (let index = 0; index < deferredSeeds.length; index += 1) {
-      const storedRow = stored[index];
-      if (!storedRow) continue;
-      const view = storedById.get(storedRow.id) || toProfileCandidateView(storedRow);
-      viewByTempId.set(deferredSeeds[index].tempId, view);
-    }
-    const storedViewsByFieldValue = new Map<string, StoredProfileCandidateView[]>();
-    for (const view of storedById.values()) {
-      const key = `${view.field}|${normalizeCandidateValue(view.value)}`;
-      const bucket = storedViewsByFieldValue.get(key) ?? [];
-      bucket.push(view);
-      storedViewsByFieldValue.set(key, bucket);
-    }
-    const mappedConflicts: ProfileConflict[] = conflicts.map((conflict) => {
-      const mapped: ProfileCandidate[] = [];
-      const seenIds = new Set<string>();
-      for (const candidate of conflict.candidates) {
-        const seed = seedByTempId.get(candidate.id);
-        const view = seed ? viewByTempId.get(seed.tempId) : undefined;
-        const fallback = !view
-          ? (storedViewsByFieldValue.get(`${conflict.field}|${normalizeCandidateValue(candidate.value)}`) || [])
-          : [];
-        for (const item of view ? [view] : fallback) {
-          if (seenIds.has(item.id)) continue;
-          seenIds.add(item.id);
-          mapped.push(item);
-        }
-      }
-      return { ...conflict, candidates: mapped.length ? mapped : conflict.candidates };
-    });
+    // 按落库后的实际 ID 再分组，重提复用的行只出现一次。
+    const pending = activePending();
+    const mappedConflicts = detectConflicts(pending);
 
     const supportingSources: Array<{ field: string; source: string; quote: string }> = [];
     const sourceSeen = new Set<string>();
@@ -1164,7 +1134,7 @@ export async function extractCaseProfileFromMaterials(
     }
 
     const directCount = updatedFields.length;
-    const pendingCount = [...storedById.values()].filter(view => view.status === 'pending').length;
+    const pendingCount = pending.length;
     const message = directCount > 0 && pendingCount > 0
       ? `已根据 ${modelMaterials.length} 份材料补充 ${directCount} 项概况，另有 ${pendingCount} 条候选待确认`
       : directCount > 0
@@ -1182,7 +1152,7 @@ export async function extractCaseProfileFromMaterials(
       message: [message, positionChanged && '我方诉讼地位已变更，请重新提取当事人',
         invalidSources.size && '部分材料已变更或不可用，请核对登记后重新提取'].filter(Boolean).join('。'),
       conflicts: mappedConflicts,
-      candidates: [...storedById.values()],
+      candidates: pending,
       rejected,
       warnings,
       truncated

@@ -373,6 +373,7 @@ test('未完成件续阅遇明确换件清理该件检查点，临时读失败�
     assert.equal(listDocuments(caseId).some(doc => doc.relPath === progress), false);
     if (replace) {
       assert.match(failed.files[0].reason || '', /旧检查点已失效/);
+      await assert.rejects(second.resume(caseId, partial.runId), /重新预检并新建批次/);
       assert.doesNotMatch(fs.readFileSync(path.join(rootPath, progress), 'utf8'), /摘要：已阅/);
     } else {
       fs.renameSync(abs + '.offline', abs);
@@ -383,7 +384,7 @@ test('未完成件续阅遇明确换件清理该件检查点，临时读失败�
   }
 });
 
-for (const changed of ['PDF', 'OCR MD']) {
+for (const changed of ['PDF', 'OCR MD', 'PDF异常', 'OCR MD异常']) {
   test(`续阅第二片调用中${changed}变化只清本件旧摘要并同步过程登记`, async () => {
     const { rootPath, profile: { caseId } } = virtualCase('合成分片换件' + changed);
     const source = '卷宗/笔录.pdf';
@@ -402,7 +403,11 @@ for (const changed of ['PDF', 'OCR MD']) {
         if (!resuming && request.purpose === 'final_synthesis') throw new Error('合成汇总中断');
         if (JSON.parse(request.user).chunk === 2) {
           if (!resuming) throw new Error('合成第二片中断');
-          fs.appendFileSync(changed === 'PDF' ? pdf : md, '已换件');
+          fs.appendFileSync(changed.startsWith('PDF') ? pdf : md, '已换件');
+          if (changed.endsWith('异常')) {
+            log.push(request);
+            throw new Error('换件同时中断');
+          }
         }
         return base.complete(request);
       } }
@@ -421,7 +426,7 @@ for (const changed of ['PDF', 'OCR MD']) {
     assert.deepEqual(current.checkpoints, otherCheckpoints);
     const failed = current.files.find(file => file.path === source)!;
     assert.equal(failed.state, 'failed');
-    assert.ok(failed.reason?.includes(changed));
+    assert.ok(failed.reason?.includes(changed.replace('异常', '')));
     assert.match(failed.reason!, /旧检查点已失效/);
     for (const key of ['progress', 'inventory']) {
       const rel = current.generatedFilePaths[key];
@@ -596,4 +601,91 @@ test('服务重启遗留 running 标 interrupted，续阅沿用原冻结批次',
   const completed = await waitForRun(service, profile.caseId, (candidate) => candidate.status === 'completed');
   assert.equal(completed.runId, run.runId);
   assert.equal(completed.artifacts.length, 4);
+});
+
+test('M6-48 汇总等待、异常和取消均核对冻结件，旧稿不发布，其他检查点可续用', async () => {
+  for (const mode of ['success', 'throw', 'cancel', 'missing', 'ocr']) {
+    const { rootPath, profile: { caseId } } = virtualCase('合成汇总' + mode);
+    const source = '卷/笔录.pdf';
+    const other = '卷/另件.pdf';
+    let changed = writePdf(rootPath, source);
+    writePdf(rootPath, other);
+    if (mode === 'ocr') {
+      const ocr = await runCaseIncrementalOcr(caseId, { folderRelPath: '卷', selectedPaths: [source] }, {
+        parsePdf: async () => ({ markdown: '被告人于某日到案。'.repeat(10), pageCount: 1 })
+      });
+      changed = path.join(rootPath, ocr.summary.entries.find(e => e.sourceRelPath === source)!.outputRelPath);
+    }
+    const parseNativePdf = nativeParser(new Set(mode === 'ocr' ? ['笔录.pdf'] : []));
+    const base = immediateModel();
+    let entered!: () => void;
+    const waiting = new Promise<void>(resolve => { entered = resolve; });
+    const service = new CriminalReviewService({
+      parseNativePdf, model: { async complete(request) {
+        if (request.purpose === 'final_synthesis') {
+          if (mode === 'missing') fs.renameSync(changed, changed + '.offline');
+          else fs.appendFileSync(changed, '换件');
+          if (mode === 'throw') throw new Error('汇总故障');
+          if (mode === 'cancel') {
+            entered();
+            await new Promise<void>((_, reject) => request.signal.addEventListener('abort', () => reject(new Error('已取消'))));
+          }
+        }
+        return base.complete(request);
+      } }
+    });
+    const started = (await service.start(caseId, { sourceRelativePaths: [source, other] })).run!;
+    const read = (name: string) => fs.readFileSync(path.join(rootPath, started.outputDir, name), 'utf8');
+    const frozen = read('source-sha.json');
+    if (mode === 'cancel') {
+      await waiting;
+      await service.cancel(caseId);
+    }
+    await waitForRun(service, caseId, () => !service.hasActiveOperation(caseId));
+    const next = new CriminalReviewService({ parseNativePdf, model: base });
+    const current = next.status(caseId).run!;
+    assert.equal(current.status, mode === 'cancel' ? 'cancelled' : 'failed', mode);
+    assert.equal(current.progress.completed, 1);
+    assert.equal(current.completedAt, undefined);
+    assert.equal(current.checkpoints.length, mode === 'missing' ? 2 : 1);
+    assert.ok(current.checkpoints.some(item => item.path === other));
+    assert.deepEqual(current.artifacts, []);
+    assert.deepEqual(current.artifactFiles, {});
+    assert.equal(allFiles(path.join(rootPath, started.outputDir)).filter(file => file.endsWith('.md')).length, 2);
+    assert.equal(listDocuments(caseId).filter(item => item.relPath.startsWith(started.outputDir)).length, 0);
+    assert.equal(read('source-sha.json'), frozen);
+    if (mode === 'missing') fs.renameSync(changed + '.offline', changed);
+    await next.resume(caseId, current.runId);
+    const finished = await waitForRun(next, caseId, r => r.status === 'completed');
+    assert.equal(finished.checkpoints.length, current.checkpoints.length);
+    assert.equal(finished.artifacts.length, 4);
+    for (const artifact of finished.artifacts) {
+      const bytes = fs.readFileSync(path.join(rootPath, artifact.relPath));
+      assert.equal(sha256(bytes), artifact.sha256);
+      assert.equal(listDocuments(caseId).find(doc => doc.relPath === artifact.relPath)?.sha256, artifact.sha256);
+      if (mode !== 'missing') assert.doesNotMatch(bytes.toString(), /原文摘录：.*换件|笔录\.pdf`｜SHA256/);
+    }
+  }
+});
+
+test('M6-48 备用稿独立发布入口在落盘前复核文件，保留历史四稿', async () => {
+  const { rootPath, profile: { caseId } } = virtualCase('备用稿重核');
+  const source = '卷/笔录.pdf';
+  const pdf = writePdf(rootPath, source);
+  const service = new CriminalReviewService({ parseNativePdf: nativeParser(), model: immediateModel() });
+  await service.start(caseId, { sourceRelativePaths: [source] });
+  const run = await waitForRun(service, caseId, item => item.status === 'completed');
+  const before = run.artifacts.slice();
+  const drafts = fallbackCriminalReviewArtifactDrafts(run);
+  fs.appendFileSync(pdf, '已替换');
+  assert.throws(() => exportCriminalReviewArtifacts(rootPath, run, drafts), /核对失败/);
+  assert.deepEqual(run.artifacts, []);
+  assert.deepEqual(run.checkpoints, []);
+  assert.deepEqual(run.artifactFiles, {});
+  assert.equal(before.length, 4);
+  for (const old of before) {
+    assert.equal(run.generatedFilePaths[old.kind], undefined);
+    assert.equal(sha256(fs.readFileSync(path.join(rootPath, old.relPath))), old.sha256);
+    assert.equal(listDocuments(caseId).find(doc => doc.relPath === old.relPath)?.sha256, old.sha256);
+  }
 });

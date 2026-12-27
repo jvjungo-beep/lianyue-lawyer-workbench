@@ -1,12 +1,11 @@
-import { createHash } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { type CaseDocument } from '@litigation/shared';
 import { getCaseRow, listDocuments } from '../db.js';
 import { caseEvents } from '../caseManager.js';
-import { openSafeCaseReadStream } from '../caseFiles.js';
+import { EvidenceRegistrationError } from '../modules/caseAnalysis/evidenceRegistration.js';
 import { getCaseOcrStatus, runCaseIncrementalOcr } from '../caseOcrService.js';
-import { generateEvidenceListDocx, type EvidenceListEntry } from '../docxExporter.js';
-import { OUR_EVIDENCE_FOLDER, buildEvidenceListEntries, isEvidenceFolderOrChild, normalizeEvidenceListEntries } from '../evidenceListRules.js';
+import { exportEvidenceList } from '../docxExporter.js';
+import { OUR_EVIDENCE_FOLDER, buildEvidenceListEntries, isEvidenceFolderOrChild, type EvidenceListEntryInput } from '../evidenceListRules.js';
 import { extractCaseProfileFromMaterials } from '../caseProfileExtractor.js';
 import { syncLedgerFiles } from '../ledgerService.js';
 import type { ProfileCandidate, ProfileConflict } from '@litigation/shared';
@@ -344,56 +343,37 @@ export function registerCaseAnalysisRoutes(app: FastifyInstance): void {
     if (!caseRow) return reply.code(404).send({ error: '案件不存在' });
     const body = (req.body || {}) as {
       title?: string;
-      entries?: Array<Partial<EvidenceListEntry>>;
+      entries?: EvidenceListEntryInput[];
       documentIds?: string[];
     };
+    if ((body.entries !== undefined && !Array.isArray(body.entries)) ||
+        (body.documentIds !== undefined && !Array.isArray(body.documentIds))) {
+      return reply.code(400).send({ error: '证据条目和登记件选择必须为数组' });
+    }
     const caseDocs = listDocuments(req.params.caseId);
     const byId = new Map(caseDocs.map(doc => [doc.id, doc]));
     const selected = body.documentIds ? [...new Set(body.documentIds)].map(id => byId.get(id)) : null;
     if (selected?.some((d) => !d)) return reply.code(400).send({ error: '所选材料与当前案件不匹配' });
     // 编号/来源/页数/证明目的/原始路径统一由 evidenceListRules 产出（与 evidence-list 技能同一套规则）；
-    // 手工条目（前端或对话工具传入）也先归一，服务端不再保留第二套机械拼接逻辑。
+    // 保留原始手填输入，待按登记版本解析缺省页数与明确覆盖后再归一。
     const sourceDocs = selected
       ? selected.filter((d): d is CaseDocument => !!d)
       : caseDocs.filter((d) => isEvidenceFolderOrChild(d.folderPath, OUR_EVIDENCE_FOLDER));
     const entries =
-      body.entries && body.entries.length > 0 ? normalizeEvidenceListEntries(body.entries) : buildEvidenceListEntries(sourceDocs);
+      body.entries && body.entries.length > 0 ? body.entries : buildEvidenceListEntries(sourceDocs);
     if (entries.length === 0) {
       return reply.code(400).send({ error: '本案尚无我方证据材料可列入清单。默认只收录我方证据目录中已登记的文件，请先登记或重新选择材料' });
     }
-    // 只核对本次清单中的登记件，手填条目及未选中的历史登记不阻塞出件。
-    for (const entry of entries) {
-      if (!entry.docId) continue;
-      const registered = byId.get(entry.docId);
-      const registeredPath = registered?.relPath.replace(/\\/g, '/');
-      if (!registered || !registeredPath || (entry.relPath && registeredPath !== entry.relPath)) {
-        return reply.code(400).send({ error: '证据条目与本案登记路径不匹配，请重新选择材料' });
-      }
-      try {
-        const stream = openSafeCaseReadStream(caseRow.rootPath, registeredPath);
-        const digest = createHash('sha256');
-        for await (const chunk of stream) digest.update(chunk);
-        if (stream.bytesRead !== registered.sizeBytes || digest.digest('hex') !== registered.sha256) {
-          return reply.code(409).send({
-            error: `登记文件内容已变化：${registeredPath}。请重新登记该文件或重新选择有效材料。`
-          });
-        }
-      } catch {
-        return reply.code(409).send({
-          error: `登记文件已失效或不可用：${registeredPath}。默认仅按已登记材料生成，请恢复原文件或按新路径登记后重新选择有效材料。`
-        });
-      }
+    try {
+      const result = await exportEvidenceList({
+        caseId: req.params.caseId, rootPath: caseRow.rootPath, profile: caseRow.profile, title: body.title, entries
+      });
+      caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'doc_created', docId: result.document.id });
+      return result;
+    } catch (error) {
+      if (!(error instanceof EvidenceRegistrationError)) throw error;
+      return reply.code(error.status).send({ error: error.message, currentRegistration: error.currentRegistration });
     }
-
-    const created = await generateEvidenceListDocx({
-      caseId: req.params.caseId,
-      rootPath: caseRow.rootPath,
-      profile: caseRow.profile,
-      title: body.title,
-      entries
-    });
-    caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'doc_created', docId: created.id });
-    return { document: created, entries };
   });
 
 

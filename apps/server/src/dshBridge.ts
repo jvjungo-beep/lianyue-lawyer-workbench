@@ -1158,6 +1158,13 @@ async function runDirectDeepSeekLoop(params: {
           toolResultObj = result;
           summary = `已生成 ${result.files.length} 份委托手续 Word`;
         } else if (tc.name === 'generate_evidence_list_docx') {
+          // 此工具只获准生成手填明细，不能把登记身份丢掉后按手填出件。
+          const rejectRegistration = (input: Record<string, unknown>) => {
+            if (['docId', 'documentId', 'documentIds', 'pageCountOverrideFor'].some(key => key in input)) {
+              throw new Error('对话工具仅支持手填清单，登记件请在工作台选择并核对页数');
+            }
+          };
+          rejectRegistration(parsedArgs);
           if (parsedArgs.entries !== undefined && !Array.isArray(parsedArgs.entries)) {
             throw new Error('entries 必须为数组');
           }
@@ -1167,6 +1174,7 @@ async function runDirectDeepSeekLoop(params: {
               throw new Error(`第 ${idx + 1} 条证据项必须为对象`);
             }
             const record = item as Record<string, unknown>;
+            rejectRegistration(record);
             const name = typeof record.name === 'string' ? record.name.trim() : '';
             const purpose = typeof record.purpose === 'string' ? record.purpose.trim() : '';
             if (!name || !purpose) throw new Error(`第 ${idx + 1} 条证据项缺少 name 或 purpose`);

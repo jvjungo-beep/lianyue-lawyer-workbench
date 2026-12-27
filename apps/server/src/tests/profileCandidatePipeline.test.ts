@@ -694,3 +694,44 @@ test('本地抽取链路不发起任何外部网络请求（C1 零外呼守卫�
   }
   assert.equal(calls, 0);
 });
+
+test('M6-46 四份新通知不挤掉有效旧候选，未决法院不为案号背书', async () => {
+  for (const state of ['conflict', 'same', 'stale', 'rejected', 'low']) {
+    const { profile: { caseId }, rootPath } = createNewCase({ caseName: '合成跨批法院' + state });
+    const a = '北京市合成甲区人民法院';
+    const b = '上海市合成乙区人民法院';
+    const number = '（2026）沪0115民初123号';
+    const add = async (rel: string, text: string) => {
+      writeMaterial(rootPath, rel, '民事受理通知书。' + text);
+      await registerCaseFile(caseId, rel, { previewOnly: true });
+    };
+    const old = '99受理通知书.txt';
+    await add(old, state === 'same' || state === 'low' ? b : a);
+    const classifier = async ({ materials }: { materials: string }) => {
+      const court = materials.includes(a) ? a : b;
+      return extraction({ court, confidence: materials.includes(number) && state !== 'low' ? 0.96 : 0.3,
+        evidence: [{ field: 'court', quote: court }] });
+    };
+    const first = await extractCaseProfileFromMaterials(caseId, classifier);
+    const id = first.candidates[0].id;
+    if (state === 'stale') writeMaterial(rootPath, old, '已换件');
+    if (state === 'rejected') rejectProfileCandidate(caseId, id);
+    for (let i = 1; i <= 4; i++) await add(`1${i}受理通知书.txt`, b + '。本案案号：' + number);
+    const second = await extractCaseProfileFromMaterials(caseId, classifier);
+    if (state === 'conflict' || state === 'low') {
+      assert.equal(second.profile.court, '', state);
+      assert.equal(second.profile.caseNumber, '', state);
+      assert.match(second.candidates.find(item => item.field === 'caseNumber')?.reason ?? '', /法院尚待确认/);
+      const ids = second.candidates.filter(item => item.field === 'court').map(item => item.id);
+      assert.ok(ids.includes(id));
+      assert.equal(new Set(ids).size, 5);
+      if (state === 'conflict') assert.deepEqual(new Set(second.conflicts[0].candidates.map(item => item.id)), new Set(ids));
+      else assert.deepEqual(second.conflicts, []);
+    } else {
+      assert.equal(second.profile.court, b, state);
+      assert.equal(second.profile.caseNumber, '(2026)沪0115民初123号', state);
+      assert.deepEqual(second.conflicts, []);
+      if (state === 'stale') assert.equal(listProfileCandidateViews(caseId).find(item => item.id === id)?.sourceChanged, true);
+    }
+  }
+});

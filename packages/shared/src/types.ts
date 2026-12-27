@@ -1700,6 +1700,8 @@ export interface CriminalReviewRunFile {
   preflightStatus: 'readable' | 'needsOcr' | 'unsupported' | 'failed' | 'excluded';
   included: boolean;
   state: CriminalReviewRunFileState;
+  /** 已确认与本批冻结摘要不符，不能在原批次重试。 */
+  sourceInvalidated?: boolean;
   textSource?: CriminalReviewTextSource;
   ocrPath?: string;
   ocrSha256?: string;
