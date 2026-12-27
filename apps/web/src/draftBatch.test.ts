@@ -207,7 +207,8 @@ test('姓名括注的独立地址不随批量复用写入目标，保留来源�
   const source = doc('来源', ['原告：【姓名】，金额：【金额】元。', '案号：【案号】']);
   const target = doc('目标', ['原告：【姓名】，送达地址：【送达地址】。', '案号：【案号】']);
   target.values[1] = '甲街';
-  for (const raw of ['甲（送达地址：乙街）', '甲(送达地址:乙街)', '甲（住址：乙街）']) {
+  for (const raw of ['甲（送达地址：乙街）', '甲(送达地址:乙街)', '甲（住址：乙街）',
+    '甲（曾用名：乙）（送达地址：乙街）', '甲(曾用名:乙)(送达地址:乙街)', '甲（曾用名：乙）(住所地:乙街)']) {
     source.values = [raw, '100', '同案'];
     const result = share([source, target], 0);
     assert.deepEqual(result[0].values, [raw, '100', '同案']);

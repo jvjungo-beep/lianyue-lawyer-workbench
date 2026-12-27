@@ -30,7 +30,8 @@ export function isPartyNameLabel(label: string) {
 export function nameFieldConflict(fields: Field[], index: number, value: string) {
   const field = fields[index];
   if (!isPartyNameLabel(field.label) && field.label !== field.role + '姓名') return '';
-  for (const [, text] of value.matchAll(/(?:^|[\s，,。；;、])([^\s，,。；;、：:]+)\s*[：:]/g)) {
+  // 首个冒号可能属于“曾用名”等其他说明，下一组括注仍可独立引出字段。
+  for (const [, text] of value.matchAll(/(?:^|[\s，,。；;、（(])([^\s，,。；;、：:]+)\s*[：:]/g)) {
     const detail = text.split(/[（(]/).at(-1)!;
     if (identityDetail.test(detail)) return detail;
     // 同段栏名本身也可能含括号（如“金额（元）”），按完整标签核对。

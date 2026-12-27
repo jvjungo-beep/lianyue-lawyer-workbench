@@ -50,11 +50,15 @@ test('只拦截括号内明确标注的独立身份或同段栏位，保留公�
     ['甲(送达地址:乙街)', '送达地址'],
     ['甲（华南）公司（送达地址 ： 乙街）', '送达地址'],
     ['甲（金额：100元）', '金额'],
+    ['甲（曾用名：乙）（送达地址：乙街）', '送达地址'],
+    ['甲(曾用名:乙)(住所地:乙街)', '住所地'],
+    ['甲（曾用名：乙）(说明:华南)（电话：123）', '电话'],
   ]) {
     assert.equal(nameFieldConflict(fields, 0, raw), label);
     assert.equal(confirmedFieldKey(fields, 0, {}, raw), '');
   }
-  for (const name of ['甲（华南）公司', '甲(华南)有限公司', '甲（地址咨询）公司', '甲（说明：华南）公司']) {
+  for (const name of ['甲（华南）公司', '甲(华南)有限公司', '甲（地址咨询）公司', '甲（说明：华南）公司',
+    '甲（曾用名：乙）（华南）公司', '甲（曾用名：乙）(说明:华南)公司']) {
     assert.equal(nameFieldConflict(fields, 0, name), '');
     assert.equal(confirmedFieldKey(fields, 0, {}, name), '原告/姓名');
   }
@@ -62,7 +66,7 @@ test('只拦截括号内明确标注的独立身份或同段栏位，保留公�
   const raw = '甲（住所地：示例街）';
   assert.equal(confirmedFieldKey(pure, 0, { 0: [raw] }, raw), '');
   const amount = fieldsFor(['原告：【姓名】，金额：【金额（元）】']);
-  for (const value of ['甲，金额（元）：100', '甲（金额（元）：100）'])
+  for (const value of ['甲，金额（元）：100', '甲（金额（元）：100）', '甲（曾用名：乙）（金额（元）：100）'])
     assert.equal(nameFieldConflict(amount, 0, value), '金额（元）');
 });
 test('证据提取失败保留旧候选、勾选和理由，成功空结果可以明确清空', () => {
