@@ -28,6 +28,9 @@ test('出件前按案件字段核对，仅写本次变动的值并保留当事�
   assert.deepEqual(plan(latest, { court: '乙法院' }), { conflicts: [], patch: { court: '乙法院' } });
   assert.deepEqual(plan({ ...latest, court: '乙法院' }, { court: '乙法院' }), { conflicts: [], patch: {} });
   assert.deepEqual(plan(latest, { ourPartyName: '甲；丙' }).patch, { ourParties: [updatedParty, { name: '丙', aliases: [] }] });
+  assert.deepEqual(plan(latest, { ourPartyName: '改名' }), { conflicts: ['委托方'], patch: {} });
+  assert.deepEqual(plan({ ...base, opponentParties: [{ name: '乙', aliases: [], roleLabel: '答辩人' }] },
+    { court: '新法院', oppPartyName: '新对方' }), { conflicts: ['对方当事人'], patch: {} });
   assert.deepEqual(plan({ ...base, attorney: '' }, { attorney: '' }), { conflicts: [], patch: {} });
   for (const change of [
     { court: '丙法院' }, { attorney: '丙律师' }, { businessCategory: 'criminal' as const },
@@ -80,6 +83,9 @@ test('未编辑的展示名单按原行核对，机构标点不拆行，同文�
   const regrouped = form.ourPartyName.split('、').map((name) => ({ name, aliases: [] }));
   assert.deepEqual(planIntakeProfileSync(base, { ...latest, ourParties: regrouped }, form), { conflicts: ['委托方'], patch: {} });
   assert.deepEqual(planIntakeProfileSync(base, latest, { ...form, ourPartyName: second.name + '；合成丁' }), {
+    conflicts: ['委托方'], patch: {}
+  });
+  assert.deepEqual(planIntakeProfileSync(base, base, { ...form, ourPartyName: second.name + '；合成丁' }), {
     conflicts: [], patch: { ourParties: [second, { name: '合成丁', aliases: [] }] }
   });
 });

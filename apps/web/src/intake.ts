@@ -84,13 +84,19 @@ export function planIntakeProfileSync(base: IntakeProfile, latest: IntakeProfile
   for (const field of ['ourParties', 'opponentParties'] as const) {
     const clients = field === 'ourParties';
     const desired = parseIntakePartyNames(clients ? form.ourPartyName : form.oppPartyName, base[field]);
-    if (!needsWrite(clients ? '委托方' : '对方当事人', names(base[field]), names(latest[field]), JSON.stringify(desired))) continue;
+    const label = clients ? '委托方' : '对方当事人';
+    if (!needsWrite(label, names(base[field]), names(latest[field]), JSON.stringify(desired))) continue;
     // 增减名单时，保留仍在名单内的同名当事人在最新资料中的别名与身份。
-    const remaining = [...latest[field]];
+    const remaining = latest[field].map((party, index) => ({ party, original: base[field][index] }));
     patch[field] = desired.map((name) => {
-      const index = remaining.findIndex((party) => party.name.trim() === name);
-      return index < 0 ? { name, aliases: [] } : remaining.splice(index, 1)[0];
+      const index = remaining.findIndex(({ party }) => party.name.trim() === name);
+      return index < 0 ? { name, aliases: [] } : remaining.splice(index, 1)[0].party;
     });
+    // 此时两份名单的姓名与次序一致。只有将被更名或移除的原行会丢失另窗修改的身份资料。
+    if (remaining.some(({ party, original }) => party.roleLabel !== original.roleLabel ||
+      JSON.stringify(party.aliases) !== JSON.stringify(original.aliases))) {
+      conflicts.push(label);
+    }
   }
   return { conflicts, patch: conflicts.length ? {} : patch };
 }
