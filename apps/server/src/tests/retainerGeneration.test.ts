@@ -341,7 +341,13 @@ test('第一件登记后原目录被移走，第二件停止投递，回滚索�
     }
     check();
   };
-  assert.throws(() => registerGeneratedDocs(target, { success: true, files }), /无法确认全部回滚.*第一件.*目录已变更/);
+  assert.throws(() => registerGeneratedDocs(target, { success: true, files }), (error) => {
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /无法确认全部回滚.*第一件.*目录已变更/);
+    assert.match(error.message, /原案.*残留.*第一件/);
+    assert.match(error.message, /不要按旧路径清理/);
+    return true;
+  });
   assert.deepEqual(listDocuments(caseId), []);
   assert.deepEqual(fs.readdirSync(dir), []);
   assert.deepEqual(fs.readdirSync(dir + '-moved'), ['第一件.docx']);

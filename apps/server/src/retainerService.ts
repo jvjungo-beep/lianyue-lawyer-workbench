@@ -457,7 +457,7 @@ export function registerGeneratedDocs(target: RetainerTarget, result: GenerateJs
       if (code === 'CASE_DIRECTORY_CONFLICT' || code === 'CASE_NOT_FOUND' || code === 'IMMUTABLE_PUBLISH_UNCERTAIN') {
         // 此时可能只写了隐藏文件，也可能已经建立正式链接。两者都不能按旧路径推断或清理。
         uncertainCode = code;
-        rollbackErrors.push(`请人工核对原案保存位置是否残留“${path.basename(error.target)}”或对应的隐藏临时文件`);
+        rollbackErrors.push(`可能残留“${path.basename(error.target)}”或对应的隐藏临时文件`);
       } else {
         attemptedFiles.push({ file: error.target });
       }
@@ -485,7 +485,7 @@ export function registerGeneratedDocs(target: RetainerTarget, result: GenerateJs
           fs.unlinkSync(stable);
         });
       } catch (rollbackError) {
-        rollbackErrors.push(`文件 ${file}: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`);
+        rollbackErrors.push(`文件“${path.basename(file)}”：${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`);
       }
     }
     const message = error instanceof Error ? error.message : String(error);
@@ -493,7 +493,7 @@ export function registerGeneratedDocs(target: RetainerTarget, result: GenerateJs
       throw Object.assign(new Error('委托手续保存失败，本批新增文件与索引已回滚：' + message), error);
     }
     if (rollbackErrors.length) {
-      const failure = new Error(`委托手续保存失败，无法确认全部回滚。请先核对保存目录“${targetDirAbs}”。${rollbackErrors.join('。')}。原始错误：${message}`);
+      const failure = new Error(`委托手续保存失败，无法确认全部回滚。请先核对保存目录“${targetDirAbs}”的归属，到原案实际位置检查残留文件，不要按旧路径清理。${rollbackErrors.join('。')}。原始错误：${message}`);
       if (uncertainCode) throw Object.assign(failure, { statusCode: 409, code: uncertainCode });
       throw failure;
     }
