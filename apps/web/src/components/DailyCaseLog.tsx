@@ -384,7 +384,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
       const saved = resolved.items.filter((item) => item.status === 'logged').length;
       const waiting = resolved.items.length - saved;
       setMessage(resolved.mode === 'manual'
-        ? '已保留原文，请选择要归入的案件，或勾选未委托记入团队待办。'
+        ? '已保留原文，请选择要归入的案件，或勾选未委托记入团队任务。'
         : [saved && `已归档 ${saved} 条`, waiting && `${waiting} 条需选择案件或勾选未委托`].filter(Boolean).join('，'));
     } else {
       setMessage('原操作已确认，已重新读取每日记录。');
@@ -625,7 +625,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
       applyBatch(await api.assignDailyCaseLog(unengaged
         ? { batchId, itemId, unengaged: true, operationId }
         : { batchId, itemId, caseId, operationId }));
-      setMessage(unengaged ? '已记为未委托事项，并计入团队待办。' : '已归入所选案件。');
+      setMessage(unengaged ? '已记为未委托事项，并计入团队任务。' : '已归入所选案件。');
     } catch (err) {
       setError(`归档失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -847,7 +847,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
                 {suggested.size > 0 && <p className="mt-1 text-slate-500">候选案件：{item.candidates.map((candidate) => candidate.caseName).join('、')}</p>}
                 {cancelTarget?.itemId === item.id && (
                   <div className="mt-2 rounded-md border border-rose-200 bg-white p-2.5" aria-label="撤销确认">
-                    <p className="text-[11px] leading-5 text-slate-600">确定撤销这条待归口记录吗？原文会追加回上方编辑框；已保存的案件日志和团队待办不受影响。</p>
+                    <p className="text-[11px] leading-5 text-slate-600">确定撤销这条待归口记录吗？原文会追加回上方编辑框；已保存的案件日志和团队任务不受影响。</p>
                     <div className="mt-2 flex gap-2">
                       <button
                         type="button"
@@ -877,11 +877,11 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
                     disabled={working}
                     onChange={(event) => setUnengagedItems((current) => ({ ...current, [item.id]: event.target.checked }))}
                   />
-                  未委托事项（不归入案件，记入团队待办）
+                  未委托事项（不归入案件，记入团队任务）
                 </label>
                 <div className="mt-2 flex items-start gap-2">
                   {unengagedItems[item.id] === true
-                    ? <p className="min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-3 py-2 text-[11px] text-slate-500">不归入案件；保存后出现在团队待办面板你的分栏，可办结、可改派。</p>
+                    ? <p className="min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-3 py-2 text-[11px] text-slate-500">不归入案件；保存后出现在团队任务面板你的分栏，可办结、可改派。</p>
                     : <div className="min-w-0 flex-1"><SearchableCaseSelect cases={ordered} value={chosenCases[item.id] || ''} onChange={(value) => setChosenCases((current) => ({ ...current, [item.id]: value }))} /></div>}
                   <button
                     type="button"
@@ -889,7 +889,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
                     onClick={() => void assign(batch.id, item.id)}
                     className="btn-secondary shrink-0 cursor-pointer px-3 py-2 disabled:opacity-50"
                   >
-                    {unengagedItems[item.id] === true ? '记入待办' : '归入此案'}
+                    {unengagedItems[item.id] === true ? '记入任务' : '归入此案'}
                   </button>
                 </div>
               </div>
@@ -1010,7 +1010,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
             {suggested.size > 0 && <p className="mt-1 text-slate-500">候选案件：{item.candidates.map((candidate) => candidate.caseName).join('、')}</p>}
             {cancelTarget?.itemId === item.id && (
               <div className="mt-2 rounded-md border border-rose-200 bg-white p-2.5" aria-label="撤销确认">
-                <p className="text-[11px] leading-5 text-slate-600">确定撤销这条待归口记录吗？原文会追加回上方编辑框；已保存的案件日志和团队待办不受影响。</p>
+                <p className="text-[11px] leading-5 text-slate-600">确定撤销这条待归口记录吗？原文会追加回上方编辑框；已保存的案件日志和团队任务不受影响。</p>
                 <div className="mt-2 flex gap-2">
                   <button
                     type="button"
@@ -1040,11 +1040,11 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
                 disabled={working}
                 onChange={(event) => setUnengagedItems((current) => ({ ...current, [item.id]: event.target.checked }))}
               />
-              未委托事项（不归入案件，记入团队待办）
+              未委托事项（不归入案件，记入团队任务）
             </label>
             <div className="mt-2 flex items-start gap-2">
               {unengagedItems[item.id] === true
-                ? <p className="min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-3 py-2 text-[11px] text-slate-500">不归入案件；保存后出现在团队待办面板你的分栏，可办结、可改派。</p>
+                ? <p className="min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-3 py-2 text-[11px] text-slate-500">不归入案件；保存后出现在团队任务面板你的分栏，可办结、可改派。</p>
                 : <div className="min-w-0 flex-1"><SearchableCaseSelect cases={ordered} value={chosenCases[item.id] || ''} onChange={(value) => setChosenCases((current) => ({ ...current, [item.id]: value }))} /></div>}
               <button
                 type="button"
@@ -1052,7 +1052,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
                 onClick={() => void assign(batch.id, item.id)}
                 className="btn-secondary shrink-0 cursor-pointer px-3 py-2 disabled:opacity-50"
               >
-                {unengagedItems[item.id] === true ? '记入待办' : '归入此案'}
+                {unengagedItems[item.id] === true ? '记入任务' : '归入此案'}
               </button>
             </div>
           </div>

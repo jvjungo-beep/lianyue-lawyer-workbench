@@ -398,10 +398,10 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                 type="button"
                 onClick={onOpenTeamTodos}
                 className="btn-secondary flex h-8 items-center gap-1.5 rounded-lg px-3 text-[12.5px] font-medium cursor-pointer"
-                title="打开团队待办、历史回复与人员分栏"
+                title="打开团队任务、历史回复与人员分栏"
               >
                 <ClipboardList className="h-3.5 w-3.5 text-[#a61e3c]" />
-                团队待办
+                团队任务
                 {teamTodoSummary && (
                   <span className="rounded-full bg-[#f9edf0] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#9f1e3a]">
                     {teamTodoSummary}

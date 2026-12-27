@@ -144,6 +144,33 @@ export function hasTeamTodoConflict(item: TeamTodoItem, localConflictIds?: Reado
   return item.status === 'conflict' || Boolean(localConflictIds?.has(item.todoId));
 }
 
+export const ACTING_COMPLETE_CONFIRM_MESSAGE = '你不是当前负责人，将代为办结该任务。';
+
+/** 非当前负责人代为办结前必须二次轻确认；负责人本人直接办结。 */
+export function isActingForOtherAssignee(item: TeamTodoItem, operatorPersonKey: string): boolean {
+  return Boolean(operatorPersonKey)
+    && item.active
+    && item.status === 'pending'
+    && item.assignee !== operatorPersonKey;
+}
+
+export function getTeamTodoCompleteActionLabel(item: TeamTodoItem, operatorPersonKey: string): string {
+  return isActingForOtherAssignee(item, operatorPersonKey) ? '代为办结' : '完成待办';
+}
+
+/** 排期卡与详情共用的接手/核对徽标文案。 */
+export function getTeamTodoTakeoverBadgeLabel(
+  item: TeamTodoItem,
+  localConflictIds?: ReadonlySet<string>
+): string {
+  if (hasTeamTodoConflict(item, localConflictIds)) return '待核对';
+  const takeover = getTeamTodoTakeoverState(item);
+  if (takeover === 'accepted') return '已接手';
+  if (takeover === 'pending') return '待接手';
+  if (takeover === 'unassigned') return '待分配';
+  return getTeamTodoStatusLabel(item, localConflictIds);
+}
+
 export function getTeamTodoDisplayStatus(
   item: TeamTodoItem,
   localConflictIds?: ReadonlySet<string>
@@ -172,7 +199,7 @@ export function getTeamTodoStatusLabel(
 }
 
 export function getTeamTodoSourceLabel(item: TeamTodoItem): string {
-  return item.source === 'wechat' ? '微信' : item.source === 'workbench' ? '工作台' : item.source;
+  return item.source === 'wechat' ? '微信' : item.source === 'workbench' ? '派活' : item.source;
 }
 
 export function isTeamTodoCurrent(item: TeamTodoItem, localConflictIds?: ReadonlySet<string>): boolean {

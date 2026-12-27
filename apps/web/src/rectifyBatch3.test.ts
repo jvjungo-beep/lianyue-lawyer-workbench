@@ -71,7 +71,8 @@ test('R09 设置/案页/待办详情展示核对状态、授权截止、设备�
   assert.match(caseLog, /设备版本：/);
   const panel = fs.readFileSync(new URL('./components/TeamTodoPanel.tsx', import.meta.url), 'utf8');
   assert.match(panel, /接手确认/);
-  assert.match(panel, /只有当前受派人可确认；接手只推进指派版本，不办结，改派后需重新确认/);
+  assert.match(panel, /你是当前负责人；确认接手只确认收到任务，不办结，改派后需重新确认/);
+  assert.match(panel, /等待 \{teamTodoMemberName\(members, selectedTodo\.assignee\)\} 接手，可改派给其他负责人/);
   assert.match(panel, /canAcceptTeamTodo/);
   assert.match(panel, /type: 'accepted'/);
 });

@@ -9,6 +9,7 @@ import {
   getTeamTodoBaseStatusEventId,
   getTeamTodoDisplayStatus,
   getTeamTodoSourceLabel,
+  getTeamTodoTakeoverBadgeLabel,
   groupTeamTodosByAssignee,
   hasTeamTodoDirectoryDegradation,
   reuseTeamTodoEventOperation,
@@ -239,4 +240,13 @@ test('P1-06 共享别名不再取首个成员，显示待核对而非静默归�
   assert.match(teamTodoMemberName(shared, '张律'), /同名待核对/);
   assert.equal(teamTodoMemberName(shared, 'p1'), '张律师');
   assert.equal(teamTodoMemberName(members, '李律师'), '李律师');
+});
+
+test('UX7 派活来源替代低价值“工作台”，接手徽标与冲突核对统一', () => {
+  assert.equal(getTeamTodoSourceLabel(todo('workbench-src', { source: 'workbench' })), '派活');
+  assert.equal(getTeamTodoTakeoverBadgeLabel(todo('pending-badge')), '待接手');
+  assert.equal(getTeamTodoTakeoverBadgeLabel(todo('accepted-badge', {
+    events: [{ eventId: 'e1', type: 'accepted', operator: 'p1', operationId: 'op1', createdAt: '2026-12-01T09:00:00.000Z' }]
+  })), '已接手');
+  assert.equal(getTeamTodoTakeoverBadgeLabel(todo('conflict-badge'), new Set(['conflict-badge'])), '待核对');
 });

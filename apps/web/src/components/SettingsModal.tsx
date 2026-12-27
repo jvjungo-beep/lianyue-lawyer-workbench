@@ -192,7 +192,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
 
   const menu = [
     { key: 'author', label: '我的署名', hint: '工作日志登记身份' },
-    { key: 'teamTodos', label: '团队待办', hint: '目录、记录人与微信绑定' },
+    { key: 'teamTodos', label: '团队任务', hint: '目录、操作人与微信绑定' },
     { key: 'teamCollab', label: '云端协作', hint: '阿里云地址与个人 Key' },
     { key: 'models', label: '模型与密钥', hint: 'API Key、模型与隐私' },
     { key: 'retainer', label: '委托手续档案', hint: '律师名册与常用信息' },
