@@ -21,6 +21,7 @@ const PROSE_RE = new RegExp(String.raw`(?:查封|冻结|扣押|保全)[^\n。；
 const PROCEDURAL_DEADLINE_RE = /补交|补正|补充提交|补缴|补件|(?:提交|递交).{0,12}(?:材料|申请书)|保全(?:申请材料|申请书|材料|担保(?:函|书|材料)|保险保函)|(?:申请|材料).{0,8}(?:递交|提交)期限/;
 const PRESERVATION_RELEASED_RE = /解除|解封|撤销|已到期|期满失效/;
 const PRINTED_DATE = new RegExp(DATE);
+const PRINTED_END = new RegExp(String.raw`至\s*${DATE}`);
 const IMPLEMENTED_ON = new RegExp(String.raw`^(?:已经|已|现)?于${DATE}`);
 
 function toIsoDate(year: string, month: string, day: string): string | null {
@@ -109,8 +110,10 @@ function continuesCourtAction(tail: string, next: string, afterComma: boolean) {
 }
 
 function openRequest(value: string) {
+  // 只看末次请求是否已有所请求的措施。日期、受词、冒号都不能代替该动作。
   // “撤回保全申请”末尾的申请是名词，不支配后面法院的动作。
-  return /(?:(?<!保全)申请|请求|要求|提请|拟请)(?:如下)?[：:]?$/.test(value.replace(/\s/g, ''));
+  const parts = measureAction(value).split(/(?<!保全)申请|请求|要求|提请|拟请/);
+  return parts.length > 1 && !/查封|冻结|扣押|保全/.test(parts.at(-1)!);
 }
 
 function headingCourt(text: string) {
@@ -238,24 +241,25 @@ function splitPreservationClauses(text: string): string[] {
   for (let index = 1; index < tokens.length; index += 2) {
     const separator = tokens[index];
     const next = tokens[index + 1] || '';
-    const hasDate = PRINTED_DATE.test(current);
     const awaiting = !PROCEDURAL_DEADLINE_RE.test(current) && requestsMeasure(current);
-    // “请求某院依法冻结”中的法院是受词。“申请保全，某院已冻结”中法院是新主语。
     const measure = beginsMeasure(next);
-    const issued = measure && !!courtSubject(next) && !(awaiting && openRequest(current));
+    const actor = courtSubject(next);
+    // 请求中的法院是受词。独立实施或另起的裁定才切断请求，不能因申请书上写了日期而切断。
+    const ruling = !!actor && /^(?:已|现|依法)?(?:裁定|决定)(?:如下)?[：:]?$/.test(actor.predicate);
+    const independent = ruling || (measure && (!!actor || /^(?:另行|同时|并|另)?(?:裁定|决定|已)/.test(next.trim())));
+    // “提出申请，某院已冻结”中有明确实施事实，即使前文没列出申请的具体措施。
+    const issued = independent && (actor?.predicate.startsWith('已') || !openRequest(current));
     let separate: boolean;
     if (separator.includes('\n')) {
-      // 冒号后的措施、分项清单仍可共用前面的请求，明确的法院动作另起。
-      const parallel = /^(?:并|另|同时|[一二三四五六七八九十\d]+[、.])/.test(next.trim());
-      separate = !awaiting || issued || (hasDate && !parallel);
+      separate = !awaiting || issued;
     } else {
-      // 只在后段出现新的动作时拆逗号，排除「查封期限/期间/到期/止」等同一动作的说明。
+      // 只有明确截止日可帮助划分前后两项，材料中其他日期不表示本项已结束。
+      const ended = PRINTED_END.test(current);
       const action = /查封|冻结|扣押|保全/.test(next);
-      const newObject = hasDate && /至/.test(current) && action && Boolean(classifyProperty(next));
-      const courtAction = issued || /^(?:另行|同时|并|另)?(?:裁定|决定|已)/.test(next.trim());
-      const newRequest = requestsMeasure(next) && (action || hasDate);
-      const followingSubmission = hasDate && PROCEDURAL_DEADLINE_RE.test(next);
-      separate = newRequest || followingSubmission || ((newObject || measure) && (!awaiting || courtAction));
+      const newObject = ended && action && Boolean(classifyProperty(next));
+      const newRequest = requestsMeasure(next) && (action || ended);
+      const followingSubmission = ended && PROCEDURAL_DEADLINE_RE.test(next);
+      separate = newRequest || followingSubmission || (awaiting ? issued : newObject || measure);
     }
     if (separate) {
       if (current.trim()) result.push(current.trim());
