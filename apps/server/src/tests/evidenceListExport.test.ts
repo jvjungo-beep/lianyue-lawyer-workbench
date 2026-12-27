@@ -72,7 +72,7 @@ function seedCaseWithDocuments(caseName: string, docs: SeedDoc[]) {
       ext: path.extname(doc.fileName).toLowerCase(),
       mimeType: 'application/octet-stream',
       sizeBytes: fs.statSync(absPath).size,
-      sha256: crypto.createHash('sha256').update(relPath).digest('hex'),
+      sha256: crypto.createHash('sha256').update(fs.readFileSync(absPath)).digest('hex'),
       pageCount: doc.pageCount ?? 1,
       parseStatus: 'ready',
       docType: doc.docType,
@@ -380,6 +380,42 @@ test('本案没有我方证据材料时返回 400，不生成空清单', async (
   assert.equal(response.statusCode, 400);
   assert.match(response.json().error as string, /尚无我方证据材料/);
   assert.match(response.json().error, /已登记/);
+});
+
+test('清单只核验本次登记件的实际大小和摘要，原路径等长替换同样须重新登记', async () => {
+  const { caseId, rootPath, ids } = seedCaseWithDocuments('合成清单换件', [
+    { folderPath: OUR_EVIDENCE_FOLDER, fileName: '甲收据.txt', pageCount: 1 },
+    { folderPath: OUR_EVIDENCE_FOLDER + '-备查', fileName: '乙回单.txt', pageCount: 2 }
+  ]);
+  const original = listDocuments(caseId).find(doc => doc.id === ids[0])!;
+  const absPath = path.join(rootPath, original.relPath);
+  const before = fs.readFileSync(absPath, 'utf8');
+  const sameLength = before.replace('甲', '丙');
+  assert.equal(Buffer.byteLength(sameLength), original.sizeBytes);
+  for (const bytes of [sameLength, before + '补充页']) {
+    fs.writeFileSync(absPath, bytes);
+    for (const payload of [{}, { documentIds: [ids[0]] }, { entries: [{ docId: ids[0], name: '甲收据' }] }]) {
+      const denied = await exportEvidenceList(caseId, payload);
+      assert.equal(denied.statusCode, 409, denied.body);
+      assert.match(denied.json().error, /甲收据.*重新登记.*重新选择/);
+    }
+    assert.equal(listDocuments(caseId).length, 2);
+  }
+  const selected = await exportEvidenceList(caseId, { documentIds: [ids[1]] });
+  assert.equal(selected.statusCode, 200, selected.body);
+  assert.equal(selected.json().entries[0].pageCount, 2);
+  const manual = await exportEvidenceList(caseId, { entries: [{ name: '手填证明' }] });
+  assert.equal(manual.statusCode, 200, manual.body);
+  const bytes = fs.readFileSync(absPath);
+  upsertDocument({ ...original, pageCount: 3, sizeBytes: bytes.length,
+    sha256: crypto.createHash('sha256').update(bytes).digest('hex') });
+  const fresh = await exportEvidenceList(caseId, {});
+  assert.equal(fresh.statusCode, 200, fresh.body);
+  const { document: doc, entries } = fresh.json();
+  assert.equal(entries[0].pageCount, 3);
+  for (const text of [await readDocxText(path.join(rootPath, doc.relPath)), getDocumentPages(doc.id)[0].text]) {
+    assert.match(text, /甲收据[\s\S]*3/);
+  }
 });
 
 test('移动登记件后只拦截涉及旧路径的清单，重选、手填和恢复原件后均可出件', async () => {

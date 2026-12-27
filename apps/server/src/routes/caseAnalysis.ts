@@ -1,8 +1,9 @@
+import { createHash } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { type CaseDocument } from '@litigation/shared';
 import { getCaseRow, listDocuments } from '../db.js';
 import { caseEvents } from '../caseManager.js';
-import { inspectSafeCasePath } from '../caseFiles.js';
+import { openSafeCaseReadStream } from '../caseFiles.js';
 import { getCaseOcrStatus, runCaseIncrementalOcr } from '../caseOcrService.js';
 import { generateEvidenceListDocx, type EvidenceListEntry } from '../docxExporter.js';
 import { OUR_EVIDENCE_FOLDER, buildEvidenceListEntries, isEvidenceFolderOrChild, normalizeEvidenceListEntries } from '../evidenceListRules.js';
@@ -363,12 +364,20 @@ export function registerCaseAnalysisRoutes(app: FastifyInstance): void {
     // 只核对本次清单中的登记件，手填条目及未选中的历史登记不阻塞出件。
     for (const entry of entries) {
       if (!entry.docId) continue;
-      const registeredPath = byId.get(entry.docId)?.relPath.replace(/\\/g, '/');
-      if (!registeredPath || (entry.relPath && registeredPath !== entry.relPath)) {
+      const registered = byId.get(entry.docId);
+      const registeredPath = registered?.relPath.replace(/\\/g, '/');
+      if (!registered || !registeredPath || (entry.relPath && registeredPath !== entry.relPath)) {
         return reply.code(400).send({ error: '证据条目与本案登记路径不匹配，请重新选择材料' });
       }
       try {
-        inspectSafeCasePath(caseRow.rootPath, registeredPath, 'file');
+        const stream = openSafeCaseReadStream(caseRow.rootPath, registeredPath);
+        const digest = createHash('sha256');
+        for await (const chunk of stream) digest.update(chunk);
+        if (stream.bytesRead !== registered.sizeBytes || digest.digest('hex') !== registered.sha256) {
+          return reply.code(409).send({
+            error: `登记文件内容已变化：${registeredPath}。请重新登记该文件或重新选择有效材料。`
+          });
+        }
       } catch {
         return reply.code(409).send({
           error: `登记文件已失效或不可用：${registeredPath}。默认仅按已登记材料生成，请恢复原文件或按新路径登记后重新选择有效材料。`
