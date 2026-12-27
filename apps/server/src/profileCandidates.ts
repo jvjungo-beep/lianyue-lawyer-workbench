@@ -12,7 +12,7 @@ import {
 } from '@litigation/shared';
 import { getCaseRow, getDb, getDocument, withDocumentTransaction } from './db.js';
 import { normalizeQuoteText } from './extraction/quoteVerify.js';
-import { candidateBasis, profileSourceVersion, type CandidateBasis, type ProfileSourceSnapshot } from './modules/caseAnalysis/profileSource.js';
+import { candidateBasis, MAX_PROFILE_DISK_BYTES, profileSourceVersion, type CandidateBasis, type ProfileSourceSnapshot } from './modules/caseAnalysis/profileSource.js';
 import { updateCaseProfile } from './caseManager.js';
 import { sourceLabel } from './modules/caseAnalysis/sourceLabel.js';
 import {
@@ -378,11 +378,12 @@ function candidateSourceIssue(candidate: StoredProfileCandidate, cache?: SourceC
   if (sourceKind === 'document_text' && doc?.parseStatus !== 'ready') return changed;
   const relPath = source || doc?.relPath || '';
   const key = relPath.normalize('NFC');
-  // 共享限额内的实件，登记是否相符逐条判断。
-  const disk = legacyDisk ? 'text' : cache?.diskPaths?.get(key);
-  const version = cache?.files.has(key) ? cache.files.get(key)
+  // 超出补读上限的登记件只能按登记大小核实，不与同路径补读共享结果。
+  const cacheKey = !legacyDisk && doc && doc.sizeBytes > MAX_PROFILE_DISK_BYTES ? `${doc.id}\0${key}` : key;
+  const disk = legacyDisk ? 'text' : cache?.diskPaths?.get(cacheKey);
+  const version = cache?.files.has(cacheKey) ? cache.files.get(cacheKey)
     : profileSourceVersion(row.rootPath, relPath, disk ? undefined : doc, cache ? basis : undefined, disk === 'text');
-  cache?.files.set(key, version);
+  cache?.files.set(cacheKey, version);
   if (!version || (doc && (sourcePath(doc.relPath) !== key || doc.sha256 !== version.sha))) return changed;
   const registeredPage = doc && pageNumber > 0 && sourceKind !== 'disk_preview'
     ? getDb().prepare('SELECT text FROM document_pages WHERE case_id = ? AND doc_id = ? AND page_number = ?')

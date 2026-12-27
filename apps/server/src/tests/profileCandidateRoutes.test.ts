@@ -313,6 +313,28 @@ async function checkDiskBeforeRegistration(versioned: boolean) {
 test('同路径先补读后登记，登记失效不遮蔽仍可核实的旧磁盘来源', () => checkDiskBeforeRegistration(false));
 test('新版补读件恢复原字节，后登记的同大小文件失效不影响原候选', () => checkDiskBeforeRegistration(true));
 
+test('同路径补读超限时，仍按登记件核实当前大件', async () => {
+  const { profile: { caseId }, rootPath } = createCase('合成补读后登记大件');
+  const source = '受理通知书.txt';
+  const court = '甲区人民法院';
+  upsertProfileCandidates(caseId, [{
+    field: 'court', value: court, quote: court, page: 1, source, sourceKind: 'disk_preview', confidence: 0.3
+  }]);
+  const causeOfAction = '运输合同纠纷';
+  fs.writeFileSync(path.join(rootPath, source), court + '。案由：' + causeOfAction + '\n' + ' '.repeat(20 * 1024 * 1024));
+  await registerCaseFile(caseId, source, { previewOnly: true });
+  await extractCaseProfileFromMaterials(caseId, async () => ({
+    causeOfAction, confidence: 0.3, evidence: [{ field: 'causeOfAction', quote: causeOfAction }]
+  }));
+  const base = `/api/cases/${caseId}/profile-candidates`;
+  const [disk, registered] = (await app.inject({ method: 'GET', url: base + '?status=pending', headers: UI_HEADERS })).json().candidates;
+  assert.equal(disk.quoteVerified, false);
+  assert.equal(registered.field, 'causeOfAction');
+  assert.equal(registered.quoteVerified, true);
+  const response = await app.inject({ method: 'POST', url: `${base}/${registered.id}/accept`, headers: UI_HEADERS, payload: {} });
+  assert.equal(response.json().profile.causeOfAction, causeOfAction);
+});
+
 test('候选回读区分已知行段、无范围旧行段和文档结构，不把段序作为页码', async () => {
   const { profile: { caseId } } = createCase('虚构来源定位');
   const base = { field: 'court', value: '虚构法院', page: 2, confidence: 0.2 };
