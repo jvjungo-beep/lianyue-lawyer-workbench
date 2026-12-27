@@ -118,6 +118,46 @@ test('separate withdrawal, counterclaim and pre-action applications', () => {
   assert.equal(kindOf('申请书（申请诉讼财产保全用）'), 'preserve');
   assert.equal(kindOf('申请书（诉前或者仲裁前申请财产保全用）'), 'other');
 });
+
+test('M7-21 逐栏后注与嵌套案别决定概况依赖，含单稿、混合批次和紧邻本案', async () => {
+  const old = { caseId: '合成', court: '旧院', caseNumber: '旧号' } as CaseProfile;
+  const other = item('other', '外案', 'other'), mixed = item('other', '混合', 'mixed');
+  const foreign = [
+    '【案号】（案号系另案） / 【法院全称】（即原审法院）',
+    '【案号】(即另案案号(已结))，法院：【法院全称】（法院全称系原审）',
+    '（【案号】）（（案 号：系 另 案））',
+    '【法院全称】即原审法院（全称）',
+    '【案号】（案号系另案，法院：【法院全称】）',
+    '【案号】（已结）（系另案）',
+    '【案号】（即原审法院案号）',
+  ];
+  let calls = 0;
+  const read = async (id: string) => ({ lines: id === other.id ? foreign : [
+    '【案号】（即另案案号）及法院：【法院全称】',
+    '【案号】（即原审法院（全称）：【法院全称】）',
+    '【法院全称】（另案案号：【案号】）',
+    '另案（法院：【法院全称】，案号：【案号】（案号系本案））',
+    '【案号】（已结）（即另案案号）及【法院全称】',
+    '【案号】（案号（已结）系另案）及【法院全称】',
+    '【法院全称】即原审法院 / 本案案号：【案号】',
+    '【案号】系另案案号/【法院全称】',
+  ] });
+  const unavailable = async () => { calls++; throw Error('503'); };
+  const pure = await readDraftInputs([other], old, read, unavailable);
+  assert.equal(calls, 0);
+  assert.equal(pure.profile, old);
+  for (const line of foreign) {
+    assert(fieldsFor([line], old).every(f => !f.caseField && !f.value && !f.reuseKey && f.reuseNote), line);
+  }
+  const group = await readDraftInputs([other, mixed], old, read, async () => {
+    calls++;
+    return { profile: { ...old, court: '新院', caseNumber: '新号' } };
+  });
+  assert.equal(calls, 1);
+  assert.deepEqual(batchDoc(mixed, group.templates[1].lines, group.profile).values,
+    ['', '新院', '新号', '', '新院', '', '', '新号',
+      '', '新院', '', '新院', '', '新号', '', '新院']);
+});
 test('判型只采用服务端确认的 Item.docType，不被文件名覆盖', () => {
   assert.equal(docTypeOf(item('preserve', '任意自定义名称.docx')), 'preserve');
   assert.equal(docTypeOf(item('withdraw', '申请书（申请诉讼财产保全用）')), 'withdraw');

@@ -34,7 +34,7 @@ export function batchDoc(item: Item, lines: string[], current: Parameters<typeof
   return { item, lines, values: fieldsFor(lines, current).map((f) => f.value), parties: {}, checked: false };
 }
 function entries(doc: BatchDoc, fields = fieldsFor(doc.lines)) {
-  return fields.flatMap(({ row, label, role, reuseKey }, index) => {
+  return fields.flatMap(({ row, label, role, reuseKey, reuseNote }, index) => {
     const line = doc.lines[row],
       whole = doc.parties[row];
     if (whole && fields.findIndex((f) => f.row === row) !== index) return [];
@@ -53,6 +53,7 @@ function entries(doc: BatchDoc, fields = fieldsFor(doc.lines)) {
         title,
         key,
         value,
+        reuseNote,
         conflict,
         identity,
         label: money ? label : role,

@@ -69,39 +69,50 @@ export function styleKind(item: Pick<Item, 'id' | 'name' | 'docType'>): string {
   return recognized === '未分类' ? `template:${item.id}` : recognized;
 }
 
-// 判断紧随槽位的括注首项。内层的“（全称）”不结束首项，首项有自己的槽位则不倒推。
-function describesSlot(note: string, label: string) {
-  const field = /^(法院|案号)/.exec(note)?.[1];
-  if (field && !label.startsWith(field)) return false;
-  let depth = 0;
-  for (const ch of note) {
-    if (ch === '【') return false;
-    if (depth === 0 && /[；;。，,）)]/.test(ch)) break;
-    if (ch === '（' || ch === '(') depth++;
-    if (ch === '）' || ch === ')') depth--;
+const otherCase = /原审|一审|二审|另案|他案|前案|原案|关联案|其他案/;
+
+// 只读相邻括注的首项。自己的槽位、不同栏名均说明它在引出下一栏，不能倒推。
+function caseAfterSlot(after: string, label: string): boolean | undefined {
+  const text = after.replace(/\s/g, '').replace(/^[）)]+/, '');
+  let start = 0;
+  while (start < text.length) {
+    const grouped = /[（(]/.test(text[start]);
+    if (!grouped && !/^(?:即|为|是|系|属于)/.test(text.slice(start))) break;
+    const begin = grouped ? start + 1 : start;
+    let depth = 0, end = begin;
+    for (; end < text.length; end++) {
+      const ch = text[end];
+      if (ch === '【') return;
+      if (!depth && (/[；;。，,）)／/]/.test(ch) || (!grouped && /[及与和、]/.test(ch)))) break;
+      if (ch === '（' || ch === '(') depth++;
+      if (ch === '）' || ch === ')') depth--;
+    }
+    const note = text.slice(begin, end)
+      .replace(/[（(][^（）()]*[）)]/g, part => otherCase.test(part) || /本案|当前案/.test(part) ? part : '')
+      .replace(/[（()）]/g, '');
+    const fields = note.match(/案号|法院/g);
+    if (fields && !fields.some(field => label.startsWith(field))) return;
+    const description = note.replace(/^(?:注|说明)[：:]?/, '')
+      .replace(/^(?:该|此)?(?:案号|法院全称|法院|姓名|名称)[：:]?/, '')
+      .replace(/^(?:即为|即是|即指|属于|即|为|是|系|属|指)[：:]?/, '');
+    const explicit = /^(?:本案|当前案)/.exec(description);
+    if (otherCase.exec(description.slice(explicit?.[0].length ?? 0))?.index === 0) return false;
+    if (explicit) return true;
+    if (!grouped || !/[）)]/.test(text[end])) break;
+    start = end + 1;
   }
-  return true;
 }
 
 /** 只识别槽位所属的明确语境。同一行可以分别有本案和另案字段。 */
 function currentCaseSlot(before: string, after: string, label: string) {
-  const otherCase = /原审|一审|二审|另案|他案|前案|原案|关联案|其他案/;
-  const suffix = after.match(/^\s*[）)]?\s*(?:([（(])\s*[为是系]?|[为是系])\s*(本案|当前案)?\s*/);
-  if (suffix) {
-    const note = after.slice(suffix[0].length);
-    const other = otherCase.exec(note);
-    const foreign = other?.index === 0;
-    if (foreign || suffix[2]) {
-      const description = foreign ? note.slice(other[0].length) : note;
-      if (!suffix[1] || describesSlot(description, label)) return !foreign;
-    }
-  }
+  const suffix = caseAfterSlot(after, label);
+  if (suffix !== undefined) return suffix;
 
   // “另案（…）”只限定新组，“原审案号：（【案号】）”的限定则属于外组。
   const prefix = before.replace(/\s/g, '').replace(/【[^【】]*】/g, '【】');
   const scopes: { outer: boolean; suffix: boolean; hasSlot: boolean }[] = [];
   let current = true, afterSlot = false, outer = true;
-  for (const part of prefix.split(/([（()）；;。，,]|【】)/)) {
+  for (const part of prefix.split(/([（()）；;。，,／/]|【】)/)) {
     if (!part) continue;
     if (part === '（' || part === '(') {
       scopes.push({ outer, suffix: afterSlot, hasSlot: false });
@@ -111,12 +122,17 @@ function currentCaseSlot(before: string, after: string, label: string) {
         const parent = scopes.at(-1);
         if (parent) parent.hasSlot = true;
         current = parent ? group.outer : true;
-      } else if (group?.suffix) current = group.outer;
+      } else if (group?.suffix) {
+        // 连续的无槽括注仍属于前栏。离开注记时恢复原作用域。
+        current = outer = group.outer;
+        afterSlot = true;
+        continue;
+      }
       // 无槽的栏名说明（如“（原审）法院”）仍限定紧随其后的字段。
     } else if (part === '【】') {
       const group = scopes.at(-1);
       if (group) group.hasSlot = true;
-    } else if (/[；;。，,]/.test(part)) {
+    } else if (/[；;。，,／/]/.test(part)) {
       if (!scopes.length) current = true;
     } else {
       const previous = current;
@@ -166,7 +182,8 @@ export function fieldsFor(lines: string[], profile?: { caseNumber: string; court
                 ? role + '姓名'
                 : '待填写');
       const currentCase = currentCaseSlot(before, after, label);
-      const caseField = (label === '案号' || label === '法院全称') && currentCase;
+      const profileLabel = label === '案号' || label === '法院全称';
+      const caseField = profileLabel && currentCase;
       let value = caseField ? (label === '法院全称' ? profile?.court : profile?.caseNumber) : '';
       if (label === '案号' && before.endsWith('（') && after.startsWith('）'))
         value = value?.replace(/^（(.+)）$/, '$1');
@@ -174,7 +191,8 @@ export function fieldsFor(lines: string[], profile?: { caseNumber: string; court
       const partyField = currentCase && role &&
         (/^(姓名|名称|姓名或名称)$/.test(label) || hint === '住所地' || hint === role + '姓名');
       const reuseKey = caseField ? label : partyField ? role + '/' + hint : '';
-      return { row, label: hint, value: value || '', role, reuseKey, caseField };
+      const reuseNote = !currentCase && (profileLabel || role) ? '有其他案件或审级限定，请逐栏核对，不复用本案信息。' : '';
+      return { row, label: hint, value: value || '', role, reuseKey, reuseNote, caseField };
     });
   });
   for (const field of fields) {

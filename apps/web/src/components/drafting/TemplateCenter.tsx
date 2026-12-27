@@ -589,6 +589,9 @@ export function Fill({
           </div>
           <div ref={sheet} className="tc-sheet">
             <small>按原文填写 · 表格按单元格顺序显示 · 最终版式请看 Word</small>
+            {Array.from(new Set(fields.map(f => f.reuseNote).filter(Boolean))).map(note => (
+              <small key={note}>第 {fields.flatMap((f, i) => f.reuseNote === note ? [i + 1] : []).join('、')} 项{note}</small>
+            ))}
             {lines.map((line, row) => {
               const role = wholeRole(row);
               const wholeParties = role ? parties[row] : undefined;

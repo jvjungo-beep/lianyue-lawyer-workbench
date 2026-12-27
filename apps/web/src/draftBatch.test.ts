@@ -119,6 +119,18 @@ test('原审和另案字段不作为本案补填的来源或目标', () => {
   assert.deepEqual(share([a, c], 0)[1].values, ['本案号', '', '本院']);
 });
 
+test('M7-21 后置异案栏双向禁用分享，独立本案和手填仍保留', () => {
+  const local = doc('本案', ['【案号】', '【法院全称】', '原告：【姓名】']);
+  local.values = ['本号', '本院', '甲'];
+  const foreign = doc('另案', ['【案号】（案号系另案）', '【法院全称】（即原审法院）', '原告：【姓名】（即另案）']);
+  assert.deepEqual(share([local, foreign], 0)[1].values, ['', '', '']);
+  foreign.values = ['外号', '外院', '外人'];
+  assert.deepEqual(share([foreign, doc('空', local.lines)], 0)[1].values, ['', '', '']);
+  const mixed = doc('混合', [...foreign.lines, '本案案号：【案号】', '法院：【法院全称】']);
+  mixed.values[1] = '手写院';
+  assert.deepEqual(share([local, mixed], 0)[1].values, ['', '手写院', '', '本号', '本院']);
+});
+
 test('制表符隔开“被”字的完整身份只与同一角色分享姓名', () => {
   for (const role of ['申请人', '上诉人']) {
     const other = doc('另一方', [role + '：【姓名】']);
