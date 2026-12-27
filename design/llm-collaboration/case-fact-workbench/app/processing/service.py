@@ -5,6 +5,8 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
+import tempfile
 import threading
 import time
 from datetime import date
@@ -153,13 +155,30 @@ _CHINESE_PAGES = re.compile(
     rf"(?:第|^)\s*({_PAGE_TOKEN}(?:\s*(?:页\s*)?{_PAGE_SEPARATOR}\s*第?\s*{_PAGE_TOKEN})*)"
     rf"(?:\s*/\s*{_PAGE_TOKEN})?\s*页", re.M
 )
-_LABELLED_PAGES = re.compile(
-    rf"(?<![A-Za-z0-9])(?:p(?:age)?\.?|页码)\s*:?\s*"
-    # 括注前仍是页号。后接“号”“年”的数字属于编号或日期，空格不改变其含义。
-    rf"(\d+(?:\s*{_PAGE_SEPARATOR}\s*\d+(?!\s*[号年])"
-    rf"(?=$|[\s、,。;；()（）页]|{_PAGE_SEPARATOR}))*)(?![A-Za-z0-9])",
-    re.I,
+_PAGE_LABEL = r"(?:p(?:age)?\.?|页码)\s*:?\s*"
+_LABELLED_PAGES = re.compile(rf"(?<![A-Za-z0-9]){_PAGE_LABEL}(\d+)(?![A-Za-z0-9])", re.I)
+_PAGE_TAIL = re.compile(
+    rf"\s*(?:页\s*)?({_PAGE_SEPARATOR})\s*(第|{_PAGE_LABEL})?\s*({_PAGE_TOKEN})", re.I
 )
+
+
+def _page_expression(position, match):
+    """逐项消费连续页号，不让末项后的标点或说明使匹配退回首项。"""
+    end = match.end()
+    while True:
+        tail = _PAGE_TAIL.match(position, end)
+        if not tail:
+            break
+        separator, label, number = tail.groups()
+        if separator in "、,及和" and (not label or label == "第"):
+            # 并列符之后明确另起的日期、编号或金额说明不属于页号。
+            suffix = position[tail.end():]
+            if re.match(r"\s*(?:[号年月日段条款项元]|[万千]元)", suffix):
+                break
+            if len(number) == 4 and re.match(r"\s*([-./])\s*\d{1,2}\s*\1\s*\d{1,2}(?!\d)", suffix):
+                break
+        end = tail.end()
+    return match[1] + position[match.end():end], end
 
 
 def _citation_page(key, record, pages, material_names):
@@ -209,14 +228,15 @@ def _citation_page(key, record, pages, material_names):
     last_page_end = 0
     for pattern in (_CHINESE_PAGES, _LABELLED_PAGES):
         for match in pattern.finditer(position):
-            if re.search(r"[~—–至到-]", match[1]):
+            expression, end = _page_expression(position, match)
+            if re.search(r"[~—–至到-]", expression):
                 raise _CitationMismatch("来源 %s 标注页码无法唯一核实" % key)
-            for token in re.findall(_PAGE_TOKEN, match[1]):
+            for token in re.findall(_PAGE_TOKEN, expression):
                 page_no = _citation_page_number(token)
                 if not page_no:
                     raise _CitationMismatch("来源 %s 标注页码无法唯一核实" % key)
                 numbers.add(page_no)
-            last_page_end = max(last_page_end, match.end())
+            last_page_end = max(last_page_end, end)
     if mention:
         # 本件和页码后的连续说明须连同另件名命中引文。另件后再标页码时该区间为空。
         item, before = mention
@@ -235,24 +255,35 @@ def _citation_page(key, record, pages, material_names):
     return page, locator
 
 
-def _missing_event_year(time_text, records):
-    years = re.findall(r"(?<![0-9])([0-9]{4})\s*年", time_text)
-    for match in re.finditer(
-        r"(?:(?<![\w./-])|(?<=[于自从在至到]))"
-        r"([0-9]{4})\s*([-./])\s*([0-9]{1,2})\s*\2\s*([0-9]{1,2})"
-        r"(?![-./]\d)(?=$|\W|T\d{1,2}:|[起至到前后]|凌晨|清晨|早上|上午|中午|下午|晚上|夜间)", time_text,
-    ):
-        year, _, month, day = match.groups()
-        try:
-            date(int(year), int(month), int(day))
-        except ValueError:
+_NUMERIC_DAY = re.compile(r"(\d{4})\s*([-./])\s*(\d{1,2})\s*\2\s*(\d{1,2})")
+_DATE_PAIR = re.compile(r"(\d{4}[-./]\d{1,2}[-./]\d{1,2})-(?=\d{4}[-./]\d{1,2}[-./]\d{1,2})")
+
+
+def _calendar_day(year, month, day):
+    try:
+        return date(int(year), int(month), int(day))
+    except ValueError:
+        return None
+
+
+def _explicit_years(text):
+    # 中文叙述可以直接贴着日期。只排除明确的编号上下文，区间两端各自核年。
+    text = _DATE_PAIR.sub(r"\1至", text)
+    yield from re.findall(r"(?<!\d)(\d{4})\s*年", text)
+    for match in _NUMERIC_DAY.finditer(text):
+        before, after = text[:match.start()], text[match.end():]
+        if re.search(r"(?:[A-Za-z0-9_./-]|(?:编号|案号|单号|文号|序号|流水号)\s*[:：]?\s*)$", before):
             continue
-        years.append(year)
-    for year in years:
-        if not any(re.search(r"(?<![0-9])" + year + r"\s*(?:年|[-/.])",
-                             r["quote"] + " " + r["locator"]) for r in records):
-            return year
-    return None
+        if re.match(r"(?!T\d{1,2}:)(?:[A-Za-z0-9_]|[-./]\d)", after):
+            continue
+        year, _, month, day = match.groups()
+        if _calendar_day(year, month, day):
+            yield year
+
+
+def _missing_event_year(time_text, records):
+    cited = {year for record in records for year in _explicit_years(record["quote"])}
+    return next((year for year in _explicit_years(time_text) if year not in cited), None)
 
 
 def _validate_fragment(fragment, pages, material_names):
@@ -277,8 +308,8 @@ def _validate_fragment(fragment, pages, material_names):
             raise FragmentValidationError("MODEL_SCHEMA_ERROR", "来源 %s 缺少定位" % key)
         cited[key] = []
         for record in records:
-            _, locator = _citation_page(key, record, pages, material_names)
-            cited[key].append({"quote": record["quote"], "locator": locator})
+            _citation_page(key, record, pages, material_names)
+            cited[key].append(record)
 
     for key, person in people.items():
         if not _valid_text(key) or not isinstance(person, dict):
@@ -356,25 +387,31 @@ def _namespace_fragment(fragment, prefix):
     return result
 
 
+_DAY_PERIOD = r"(?:凌晨|清晨|早上|上午|中午|下午|傍晚|晚上|晚|夜间)"
+_SINGLE_CLOCK = re.compile(
+    rf"(?:(?<=日)\s*|\s+|T|(?={_DAY_PERIOD}))(?:{_DAY_PERIOD}\s*)?"
+    r"(?:[01]?\d|2[0-3])(?:\s*[:：]\s*[0-5]\d|\s*[时点](?:\s*[0-5]?\d\s*分)?)$"
+)
+
+
+def _event_day(value):
+    # 仅去掉一个明确时刻。日期或时刻区间、相对时间、无效日期均不选取其中一天。
+    value = _SINGLE_CLOCK.sub("", value.strip())
+    match = re.fullmatch(r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日", value)
+    if match:
+        return _calendar_day(*match.groups())
+    match = _NUMERIC_DAY.fullmatch(value)
+    if match:
+        return _calendar_day(match[1], match[3], match[4])
+    return None
+
+
 def _sort_dated_events(events):
     """只在有完整日历日期的原位置间稳定排序，保留其余时间描述和位置。"""
     indices, dated = [], []
-    clock = r"(?:[01]?[0-9]|2[0-3])(?:\s*[:：]\s*[0-5][0-9]|\s*时(?:\s*[0-5]?[0-9]\s*分)?)"
     for index, event in enumerate(events):
-        value = event["time"].strip()
-        # 单个明确时分仅用于辨认日期，不作为同日排序依据。
-        value = re.sub(r"(?:(?<=日)\s*|\s+|T)" + clock + r"$", "", value)
-        match = re.fullmatch(r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日", value)
-        if match:
-            year, month, day = match.groups()
-        else:
-            match = re.fullmatch(r"(\d{4})\s*([-./])\s*(\d{1,2})\s*\2\s*(\d{1,2})", value)
-            if not match:
-                continue
-            year, _, month, day = match.groups()
-        try:
-            when = date(int(year), int(month), int(day))
-        except ValueError:
+        when = _event_day(event["time"])
+        if when is None:
             continue
         indices.append(index)
         dated.append((when, event))
@@ -775,6 +812,25 @@ class ProcessingService(object):
             if key not in volatile
         }
 
+    @staticmethod
+    def _model_material(entry, pages):
+        return {
+            "material_id": entry.get("material_id"),
+            "name": entry.get("name"),
+            "file_version": entry.get("file_version"),
+            "content_digest": entry.get("content_digest"),
+            "page_count": len(pages),
+            "pages": [
+                {
+                    "page_no": page.get("page_no"),
+                    "text": page.get("text", ""),
+                    "preview_url": page.get("preview_url", ""),
+                    "source_version": page.get("source_version"),
+                }
+                for page in pages
+            ],
+        }
+
     def _model_semantic_request(
         self, case_id, material_id, entry, pages, case_meta
     ):
@@ -790,24 +846,7 @@ class ProcessingService(object):
             "prompt_version": config["prompt_version"],
             "model_profile_version": config["model_profile_version"],
             "case": case_meta,
-            "materials": [
-                {
-                    "material_id": entry.get("material_id"),
-                    "name": entry.get("name"),
-                    "file_version": entry.get("file_version"),
-                    "content_digest": entry.get("content_digest"),
-                    "page_count": len(pages),
-                    "pages": [
-                        {
-                            "page_no": page.get("page_no"),
-                            "text": page.get("text", ""),
-                            "preview_url": page.get("preview_url", ""),
-                            "source_version": page.get("source_version"),
-                        }
-                        for page in pages
-                    ],
-                }
-            ],
+            "materials": [self._model_material(entry, pages)],
             "source_digest": source_digest,
             "idempotency_key": idempotency_key,
             "output_contract": {
@@ -850,30 +889,42 @@ class ProcessingService(object):
         return int(row["total"] or 0)
 
     @staticmethod
-    def _cached_citation_error(task, material_names):
-        """按当次冻结请求复查旧响应，只有明确的定位或年份错误才重算。"""
+    def _frozen_request(task):
+        request = _json_loads(task["request_json"], {})
+        for field in ("job_id", "unit_id", "model_task_id"):
+            if request.pop(field) != task[field]:
+                raise ValueError("模型请求归属不一致")
+        if (request["case_id"] != task["case_id"]
+                or request["idempotency_key"] != task["idempotency_key"]
+                or _sha256_json(request) != task["request_digest"]):
+            raise ValueError("模型请求与冻结摘要不一致")
+        materials = request["materials"]
+        if len(materials) != 1 or materials[0]["material_id"] != task["material_id"]:
+            raise ValueError("模型请求与材料不一致")
+        return request
+
+    @classmethod
+    def _cached_citation_error(cls, task, material_names):
+        """只复用能在原请求逐页核验的响应，避免连续重试选中同一坏件。"""
         try:
-            materials = _json_loads(task["request_json"], {})["materials"]
-            if not isinstance(materials, list) or len(materials) != 1:
-                return False
-            name, pages = materials[0]["name"], materials[0]["pages"]
-            if not name or not pages or not all(isinstance(page.get("page_no"), int)
-                                               and isinstance(page.get("text"), str) for page in pages):
-                return False
+            material = cls._frozen_request(task)["materials"][0]
+            name, pages = material["name"], material["pages"]
+            if not name or not pages or len(pages) != material["page_count"]:
+                return True
+            if not all(page["page_no"] == i and isinstance(page["text"], str)
+                       for i, page in enumerate(pages, 1)):
+                return True
             _validate_fragment(_json_loads(task["response_json"], {}),
                                [dict(page, name=name) for page in pages], material_names)
-        except _CitationMismatch:
+        except (KeyError, IndexError, TypeError, AttributeError, ValueError):
             return True
-        except (KeyError, IndexError, TypeError, AttributeError, FragmentValidationError):
-            # 缺少可核验的原请求或另有结构、出处问题时，仍交原有校验路径处理。
-            return False
         return False
 
     def _reusable_model_response_tx(
         self, connection, case_id, idempotency_key, request_digest, material_names
     ):
         row = connection.execute(
-            "SELECT model_task_id, request_json, response_json, response_digest FROM model_tasks WHERE case_id = ? "
+            "SELECT * FROM model_tasks WHERE case_id = ? "
             "AND idempotency_key = ? AND COALESCE(request_digest, '') = ? "
             "AND state IN ('completed', 'reused') "
             "AND response_json IS NOT NULL ORDER BY rowid DESC LIMIT 1",
@@ -882,6 +933,25 @@ class ProcessingService(object):
         if row is not None and not self._cached_citation_error(row, material_names):
             return row
         return None
+
+    @staticmethod
+    def _checkpoint_task_tx(connection, unit):
+        checkpoint = _json_loads(unit["checkpoint_json"], {})
+        task_id = checkpoint.get("model_task_id") if isinstance(checkpoint, dict) else None
+        return connection.execute(
+            "SELECT * FROM model_tasks WHERE job_id = ? AND unit_id = ? AND model_task_id = ? "
+            "AND material_id = ? AND state IN ('completed', 'reused')",
+            (unit["job_id"], unit["unit_id"], task_id, unit["material_id"]),
+        ).fetchone()
+
+    def _invalid_checkpoint_units_tx(self, connection, units, snapshot):
+        names = {item.get("name") for item in _json_loads(snapshot["manifest_json"], []) or []}
+        for unit in units:
+            if unit["kind"] != "model" or unit["state"] not in ("completed", "reused"):
+                continue
+            task = self._checkpoint_task_tx(connection, unit)
+            if task is None or self._cached_citation_error(task, names):
+                yield unit
 
     def _resolve_model_unit_identity_tx(
         self, connection, job, material_id, prepare_checkpoint=None
@@ -1246,6 +1316,21 @@ class ProcessingService(object):
 
                             if not ready:
                                 continue
+
+                            if kind == "build":
+                                # 升级可能恰好发生在单件完成与组表之间。先隔离失效单元，
+                                # 让独立好件照常出表，坏件留给显式重试并沿用原有预算。
+                                snapshot = connection.execute(
+                                    "SELECT manifest_json FROM snapshots WHERE snapshot_id = ?",
+                                    (job["snapshot_id"],),
+                                ).fetchone()
+                                if snapshot:
+                                    for bad in self._invalid_checkpoint_units_tx(connection, units, snapshot):
+                                        connection.execute(
+                                            "UPDATE units SET state = 'failed', error_code = 'CITATION_ERROR', "
+                                            "error_message = ?, updated_at = ? WHERE unit_id = ?",
+                                            ("旧响应无法按冻结请求核实出处，请重试", utc_now(), bad["unit_id"]),
+                                        )
 
                             if kind == "model":
                                 prepare_checkpoint = (
@@ -1819,108 +1904,86 @@ class ProcessingService(object):
             "revision": None,
         }
 
-    def _execute_build(self, claimed):
-        unit = claimed["unit"]
-        job = claimed["job"]
-        with self.storage.reader() as connection:
-            units = [
-                dict(row)
-                for row in connection.execute(
-                    "SELECT * FROM units WHERE job_id = ? ORDER BY seq",
-                    (job["job_id"],),
-                ).fetchall()
-            ]
-        prepared_by_material = {}
-        material_names = {}
-        for item in self._snapshot_entries(claimed):
-            material_names[item.get("material_id")] = item.get("name")
-        for item in units:
-            if item["kind"] != "prepare" or item["state"] not in ("completed", "reused"):
-                continue
-            checkpoint = _json_loads(item["checkpoint_json"], {}) or {}
-            pages = checkpoint.get("pages") or []
-            if not pages:
-                continue
-            material_id = item["material_id"]
-            cleaned = []
-            for page in pages:
-                cleaned.append(
-                    {
-                        "material_id": material_id,
-                        "name": page.get("name") or material_names.get(material_id),
-                        "page_no": page.get("page_no"),
-                        "text": page.get("text", ""),
-                        "preview_url": page.get("preview_url", ""),
-                        "source_version": page.get("source_version"),
-                    }
-                )
-            prepared_by_material[material_id] = cleaned
+    @staticmethod
+    def _frozen_pages(entry, checkpoint):
+        pages = checkpoint["pages"]
+        if (not pages or len(pages) != entry["page_count"]
+                or any(checkpoint[key] != entry[key] for key in ("material_id", "file_version", "content_digest"))
+                or _page_text_digest(pages) != checkpoint["page_text_digest"]):
+            raise _CitationMismatch("材料准备检查点与冻结依据不一致")
+        for number, page in enumerate(pages, 1):
+            _check_snapshot_page(entry, number, page)
+            if (page["material_id"] != entry["material_id"] or page["page_no"] != number
+                    or page["name"] != entry["name"] or not isinstance(page["text"], str)):
+                raise _CitationMismatch("材料页身份或页序与冻结依据不一致")
+        return pages
 
+    def _assemble_frozen_tx(self, connection, job, snapshot, units):
+        """组表与复核均按本任务原检查点取件。禁止改取最后一条响应、磁盘稿或现件。"""
+        entries = _json_loads(snapshot["manifest_json"])
+        if (snapshot["case_id"] != job["case_id"] or snapshot["snapshot_id"] != job["snapshot_id"]
+                or not entries or self._materials_digest(entries) != snapshot["manifest_digest"]):
+            raise _CitationMismatch("冻结材料清单缺失或与任务不符")
+        manifest = {item["material_id"]: item for item in entries}
+        names = {item["name"] for item in entries}
+        prepared = {u["material_id"]: u for u in units
+                    if u["kind"] == "prepare" and u["state"] in ("completed", "reused")}
+        prepared_by_material = {}
         merged = {"sources": {}, "people": {}, "events": []}
         key_materials = {}
-        successful_models = 0
         for item in units:
             if item["kind"] != "model" or item["state"] not in ("completed", "reused"):
                 continue
-            with self.storage.reader() as connection:
-                task = connection.execute(
-                    "SELECT * FROM model_tasks WHERE unit_id = ? ORDER BY rowid DESC LIMIT 1",
-                    (item["unit_id"],),
-                ).fetchone()
-            if task is None:
-                continue
-            fragment = _json_loads(task["response_json"], None)
-            if not isinstance(fragment, dict):
-                continue
-            prefix = "U%s_" % item["seq"]
-            namespaced = _namespace_fragment(fragment, prefix)
+            material_id = item["material_id"]
+            entry = manifest[material_id]
+            pages = self._frozen_pages(entry, _json_loads(prepared[material_id]["checkpoint_json"]))
+            task = self._checkpoint_task_tx(connection, item)
+            if task is None or task["case_id"] != job["case_id"]:
+                raise _CitationMismatch("原模型任务缺失或与材料不符")
+            request = self._frozen_request(task)
+            checkpoint = _json_loads(item["checkpoint_json"])
+            if (any(checkpoint[k] != task[k] for k in ("request_digest", "response_digest", "idempotency_key"))
+                    or request["source_digest"] != checkpoint["source_digest"]
+                    or request["materials"][0] != self._model_material(entry, pages)):
+                raise _CitationMismatch("模型请求与冻结材料页不一致")
+            fragment = _json_loads(task["response_json"])
+            _validate_fragment(fragment, pages, names)
+            prepared_by_material[material_id] = pages
+            namespaced = _namespace_fragment(fragment, "U%s_" % item["seq"])
             merged["sources"].update(namespaced["sources"])
             merged["people"].update(namespaced["people"])
             merged["events"].extend(namespaced["events"])
             for key in namespaced["sources"]:
-                key_materials[key] = item["material_id"]
-            successful_models += 1
+                key_materials[key] = material_id
 
-        if successful_models == 0:
-            return {
-                "ok": False,
-                "error_code": "NO_VALID_MODEL_OUTPUT",
-                "error_message": "没有可用的模型草稿，未生成无事实结果",
-                "checkpoint": None,
-                "model_task": None,
-                "cache": None,
-                "revision": None,
-            }
+        if not prepared_by_material:
+            raise FragmentValidationError("NO_VALID_MODEL_OUTPUT", "没有可用的模型草稿，未生成无事实结果")
         _sort_dated_events(merged["events"])
-        duplicate_person_notes = _duplicate_person_notes(merged)
+        resolved = _resolve_sources(merged, prepared_by_material, key_materials, names)
+        people, events = _build_structured(merged, resolved)
+        text = "\n".join(page["text"] for mid in manifest for page in prepared_by_material.get(mid, []))
+        return merged, {"people": people, "events": events}, text
 
+    def _execute_build(self, claimed):
+        job = claimed["job"]
         try:
-            resolved = _resolve_sources(merged, prepared_by_material, key_materials, material_names.values())
-            people, events = _build_structured(merged, resolved)
-        except FragmentValidationError as error:
+            with self.storage.reader() as connection:
+                units = connection.execute(
+                    "SELECT * FROM units WHERE job_id = ? ORDER BY seq", (job["job_id"],)
+                ).fetchall()
+                merged, structured, combined_text = self._assemble_frozen_tx(
+                    connection, job, claimed["snapshot"], units
+                )
+        except (ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
             return {
                 "ok": False,
-                "error_code": error.code,
-                "error_message": error.message,
+                "error_code": getattr(error, "code", "CITATION_ERROR"),
+                "error_message": getattr(error, "message", "冻结依据不完整，请核对原件并同步变更"),
                 "checkpoint": None,
                 "model_task": None,
                 "cache": None,
                 "revision": None,
             }
-
-        ordered_material_ids = []
-        for item in self._snapshot_entries(claimed):
-            material_id = item.get("material_id")
-            if material_id in prepared_by_material and material_id not in ordered_material_ids:
-                ordered_material_ids.append(material_id)
-        for material_id in prepared_by_material:
-            if material_id not in ordered_material_ids:
-                ordered_material_ids.append(material_id)
-        text_parts = []
-        for material_id in ordered_material_ids:
-            for page in prepared_by_material[material_id]:
-                text_parts.append(page.get("text", ""))
-        combined_text = "\n".join(text_parts)
 
         revision_id = self._allocate_id("REV")
         artifact_dir = self.artifacts_dir / job["job_id"] / revision_id
@@ -1962,21 +2025,20 @@ class ProcessingService(object):
                 notes.append(
                     "材料 %s 处理失败：%s"
                     % (
-                        item.get("material_id") or item["unit_id"],
-                        item.get("error_message") or item.get("error_code") or "失败",
+                        item["material_id"] or item["unit_id"],
+                        item["error_message"] or item["error_code"] or "失败",
                     )
                 )
-        notes.extend(duplicate_person_notes)
+        notes.extend(_duplicate_person_notes(merged))
         notes.append("批次候选，等待人工复核")
-        structured = {"people": people, "events": events}
         checkpoint = {
             "revision_id": revision_id,
             "draft_path": skill_result["draft_path"],
             "markdown_path": skill_result["markdown_path"],
             "check_path": skill_result["check_path"],
             "check_stdout": skill_result.get("check_stdout"),
-            "people_count": len(people),
-            "events_count": len(events),
+            "people_count": len(structured["people"]),
+            "events_count": len(structured["events"]),
         }
         revision = {
             "revision_id": revision_id,
@@ -1988,7 +2050,9 @@ class ProcessingService(object):
             "structured": structured,
             "notes": notes,
             "markdown": skill_result["markdown"],
-            "check_result": skill_result["check_result"],
+            "check_result": dict(skill_result["check_result"], review_digest=_sha256_json(
+                [merged, structured, skill_result["markdown"]]
+            )),
             "draft_path": skill_result["draft_path"],
             "markdown_path": skill_result["markdown_path"],
             "check_path": skill_result["check_path"],
@@ -2767,23 +2831,8 @@ class ProcessingService(object):
                 decision["code"] = "job_not_retryable"
                 decision["message"] = "任务仍有运行中单元，不能重试"
                 return decision
-            if any(u["kind"] == "build" and u["error_code"] in ("SKILL_BUILD_FAILED", "CITATION_ERROR")
-                   for u in retryable):
-                # 旧失败任务只有汇总报错。用当次检查点定位，不能误取同件的其他响应。
-                material_names = {item.get("name") for item in _json_loads(snapshot["manifest_json"], []) or []}
-                for unit in units:
-                    if unit["kind"] != "model" or unit["state"] not in ("completed", "reused"):
-                        continue
-                    checkpoint = _json_loads(unit["checkpoint_json"], {})
-                    if not isinstance(checkpoint, dict) or not checkpoint.get("model_task_id"):
-                        continue
-                    task = connection.execute(
-                        "SELECT request_json, response_json FROM model_tasks "
-                        "WHERE unit_id = ? AND model_task_id = ?",
-                        (unit["unit_id"], checkpoint.get("model_task_id")),
-                    ).fetchone()
-                    if task is not None and self._cached_citation_error(task, material_names):
-                        retryable.append(unit)
+            # 即使原来已经产出部分候选，另件失败后的重试也不能带入旧规则放行的坏件。
+            retryable.extend(self._invalid_checkpoint_units_tx(connection, units, snapshot))
             decision["retry_unit_ids"] = [u["unit_id"] for u in retryable]
             max_attempts = int(self.max_model_attempts_per_unit)
             exhausted_attempts = []
@@ -3431,6 +3480,20 @@ class ProcessingService(object):
                     job = self._latest_job_for_snapshot(
                         connection, latest_snapshot["snapshot_id"]
                     )
+                    # completed 重试仍为空操作。仅显式同步时给有问题的同材料候选另开快照，
+                    # 不回填旧依据，不覆盖旧修订，也不影响有效候选或已封存稿的去重。
+                    if (trigger_type == "sync" and job and entries
+                            and job["state"] in ("completed", "partial_failed")
+                            and latest_snapshot["state"] == "closed"):
+                        candidate = self._find_revision_row(connection, case_id, "latest")
+                        if (candidate and candidate["status"] == "candidate" and not candidate["sealed"]
+                                and candidate["job_id"] == job["job_id"]
+                                and self._candidate_problem_tx(connection, candidate)):
+                            snapshot_id, _ = self._create_snapshot_and_job_tx(
+                                connection, case_id, case, binding, entries, digest, trigger_type="sync"
+                            )
+                            latest_snapshot = self._latest_snapshot_row(connection, case_id)
+                            job = self._latest_job_for_snapshot(connection, snapshot_id)
                     if job is None and entries:
                         job_id = Storage.next_id(connection, "JOB")
                         now = utc_now()
@@ -4098,6 +4161,49 @@ class ProcessingService(object):
             "created_at": row["created_at"],
         }
 
+    def _candidate_problem_tx(self, connection, row):
+        """核对数据库中待确认的原稿，不更新修订，不从现件或可改动的产物路径补证。"""
+        job = connection.execute(
+            "SELECT * FROM jobs WHERE job_id = ? AND case_id = ? AND snapshot_id = ?",
+            (row["job_id"], row["case_id"], row["snapshot_id"]),
+        ).fetchone()
+        snapshot = connection.execute(
+            "SELECT * FROM snapshots WHERE snapshot_id = ?", (row["snapshot_id"],)
+        ).fetchone()
+        if job is None or snapshot is None:
+            return "候选的原任务或材料快照缺失"
+        units = connection.execute(
+            "SELECT * FROM units WHERE job_id = ? ORDER BY seq", (row["job_id"],)
+        ).fetchall()
+        try:
+            build = next((u for u in units if u["kind"] == "build"), None)
+            result = _json_loads(row["check_result_json"], {})
+            if (not build or build["state"] != "completed"
+                    or _json_loads(build["checkpoint_json"], {}).get("revision_id") != row["revision_id"]
+                    or result.get("passed") is not True):
+                return "候选与组表检查点不一致"
+            draft, structured, text = self._assemble_frozen_tx(connection, job, snapshot, units)
+            if _canonical(structured) != _canonical(_json_loads(row["structured_json"])):
+                return "人物关系或大事记内容、出处、顺序与冻结依据不一致"
+            if "review_digest" in result:
+                if result["review_digest"] != _sha256_json([draft, structured, row["markdown"]]):
+                    return "候选正文与已校验的两表不一致"
+            else:
+                # 旧版没有正文摘要。仅在隔离临时目录复算，逐字一致才允许确认原修订。
+                with tempfile.TemporaryDirectory(prefix="review-", dir=self.data_dir) as scratch:
+                    rebuilt = self.skill_runner.run_build(draft, text, scratch)
+                    if rebuilt["markdown"] != row["markdown"]:
+                        return "旧候选正文与按冻结依据复算的两表不一致"
+        except FragmentValidationError as error:
+            return error.message
+        except (KeyError, TypeError, ValueError, AttributeError, IndexError):
+            return "冻结的材料页、请求或响应缺失或不一致"
+        except (SkillValidationError, OSError, subprocess.TimeoutExpired) as error:
+            raise ProcessingConflict(
+                "revision_check_unavailable", "无法复核旧候选，请检查本机两表脚本及存储后重试"
+            ) from error
+        return None
+
     def review_revision(
         self, revision_id, reviewer, confirmation, actor=None, actor_source=None
     ):
@@ -4136,6 +4242,12 @@ class ProcessingService(object):
                 if row["status"] != "candidate":
                     raise ProcessingConflict(
                         "revision_not_candidate", "当前修订不是候选，不能复核"
+                    )
+                problem = self._candidate_problem_tx(connection, row)
+                if problem:
+                    raise ProcessingConflict(
+                        "revision_rebuild_required",
+                        problem + "。请核对原材料，点击“同步变更”生成新候选并重新复核。",
                     )
                 now = utc_now()
                 cursor = connection.execute(

@@ -1,7 +1,15 @@
 """仅用合成回答核验净额采用口径。"""
+import tempfile
 import unittest
+from decimal import Decimal
+from pathlib import Path
 
-from build_evidence_bundle import _field_binding_amount_errors
+from test_v19_intake_interaction import amount_value, intake_data, question
+
+from build_evidence_bundle import (
+    _field_binding_amount_errors, _field_binding_question_errors, _intake_clarification_gate,
+    _load_json, _numeric_amount,
+)
 
 
 def amount_errors(field="amount.claimed", *, net=80, adopted=80, kind="net_outstanding",
@@ -37,3 +45,47 @@ class NetAmountTests(unittest.TestCase):
         self.assertEqual(amount_errors(kind="gross_due"), [])
         self.assertEqual(amount_errors(status="ambiguous"), [])
         self.assertTrue(amount_errors(expression="100-19.996", result=80.008))
+
+    def test_exact_decimal_boundaries_in_question_and_continue_gate(self):
+        for base in (50, 80):
+            for sign in (-1, 1):
+                for delta, accepted in (("0.0049", True), ("0.005", True), ("0.0051", False), ("0.008", False)):
+                    offset = sign * Decimal(delta)
+                    edge = base + offset
+                    middle = str(base + offset / 2)
+                    # 分别只让一对差值达到边界。首项始终正确，第二项必须单独复算。
+                    for check, computed, declared, net, adopted, paid in (
+                        ("expression 与 result", edge, base, middle, middle, 100 - base),
+                        ("与 adopted_amount", middle, middle, edge, base, 100 - edge),
+                        ("所有 calculation_results", edge, middle, base, base, 100 - base),
+                        ("gross_due", base, base, base, base, 100 - edge),
+                    ):
+                        with self.subTest(base=base, sign=sign, delta=delta, check=check):
+                            value = amount_value()
+                            value.update(gross_due="0.01万元", historical_paid=str(paid),
+                                         net_outstanding=str(net), adopted_amount=str(adopted),
+                                         calculation_results=[
+                                             dict(expression=str(middle), result=middle, source_refs=["M-A1"]),
+                                             dict(expression=f"90+10-{100 - Decimal(computed)}", result=str(declared),
+                                                  source_refs=["M-A2"]),
+                                         ])
+                            item = question("Q1", category="金额", entity_ref="合成",
+                                            field_key="amount.claimed", text="本次金额采用哪一口径？",
+                                            raw_response=f"采用净额{adopted}元", normalized_value=value)
+                            errors, status = _field_binding_question_errors(
+                                item, category="金额", choice="provided", seen_question_ids=set(),
+                                binding_statuses={}, field_history={}, registered_source_ids={"M-A1", "M-A2"})
+                            blockers, issues = _intake_clarification_gate(intake_data([[item]]))
+                            self.assertEqual((status, issues), ("resolved", []))
+                            for messages in (errors, blockers):
+                                self.assertEqual(len(messages), int(not accepted), messages)
+                                if not accepted:
+                                    self.assertIn(check, messages[0])
+
+    def test_json_decimal_input_does_not_round_onto_the_boundary(self):
+        with tempfile.TemporaryDirectory() as root:
+            manifest = Path(root) / "synthetic.json"
+            manifest.write_text('{"amount":50.0050000000000001}', encoding="utf-8")
+            self.assertEqual(_numeric_amount(_load_json(manifest)["amount"]), Decimal("50.0050000000000001"))
+        self.assertEqual(_numeric_amount("0.050005千元"), Decimal("50.005"))
+        self.assertTrue(amount_errors(expression="80.00500000000000000000000000001", result="80.004"))

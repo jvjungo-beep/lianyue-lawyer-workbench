@@ -71,7 +71,8 @@ class Tables(unittest.TestCase):
     def test_numeric_event_year_uses_the_same_cited_year_rule(self):
         event = self.data["events"][0]
         for time in ("2025-06-01", "2025/6/1", "2025.6.1", "2025-06-01 09:00",
-                     "于2025-06-01", "2025-06-01上午", "2025/6/1至2026/6/1", "自2026.6.1到2025.6.1下午"):
+                     "约2025-06-01晚", "截至2025/6/1当天", "2025.6.1发生", "2025-06-01日",
+                     "2026-06-01—2025-06-01", "2026-06-01-2025-06-01", "于2025-06-01", "2025-06-01上午", "2025/6/1至2026/6/1", "自2026.6.1到2025.6.1下午"):
             event["time"] = time
             with self.subTest(time=time), self.assertRaisesRegex(ValueError, "2025 年依据"):
                 render_records(self.data, self.text)
@@ -84,7 +85,15 @@ class Tables(unittest.TestCase):
             self.data["sources"]["A"], {"locator": "2025/6/1 收据", "quote": "另一出处"},
         ]
         event["time"] = "2025-06-01"
-        self.assertIn(event["time"], render_records(self.data))
+        event["detail"] += "。模型推测为2025年"
+        with self.assertRaisesRegex(ValueError, "2025 年依据"):
+            render_records(self.data)
+        with self.assertRaisesRegex(ValueError, "2025 年依据"):
+            render_records(self.data, self.text + "另一出处")
+        self.data["sources"]["A"][1]["quote"] = "另一出处记载2025/6/1当天"
+        with self.assertRaisesRegex(ValueError, "引文未命中"):
+            render_records(self.data, self.text)
+        self.assertIn(event["time"], render_records(self.data, self.text + "另一出处记载2025/6/1当天"))
 
     def test_spaced_year_still_requires_matching_source_and_exact_quote(self):
         event = self.data["events"][0]

@@ -60,24 +60,35 @@ def validate_report_text(text):
     return sizes
 
 
-def _missing_event_year(time_text, records):
-    years = re.findall(r"(?<![0-9])([0-9]{4})\s*年", time_text)
-    for match in re.finditer(
-        r"(?:(?<![\w./-])|(?<=[于自从在至到]))"
-        r"([0-9]{4})\s*([-./])\s*([0-9]{1,2})\s*\2\s*([0-9]{1,2})"
-        r"(?![-./]\d)(?=$|\W|T\d{1,2}:|[起至到前后]|凌晨|清晨|早上|上午|中午|下午|晚上|夜间)", time_text,
-    ):
-        year, _, month, day = match.groups()
-        try:
-            date(int(year), int(month), int(day))
-        except ValueError:
+_NUMERIC_DAY = re.compile(r"(\d{4})\s*([-./])\s*(\d{1,2})\s*\2\s*(\d{1,2})")
+_DATE_PAIR = re.compile(r"(\d{4}[-./]\d{1,2}[-./]\d{1,2})-(?=\d{4}[-./]\d{1,2}[-./]\d{1,2})")
+
+
+def _calendar_day(year, month, day):
+    try:
+        return date(int(year), int(month), int(day))
+    except ValueError:
+        return None
+
+
+def _explicit_years(text):
+    # 中文叙述可以直接贴着日期。只排除明确的编号上下文，区间两端各自核年。
+    text = _DATE_PAIR.sub(r"\1至", text)
+    yield from re.findall(r"(?<!\d)(\d{4})\s*年", text)
+    for match in _NUMERIC_DAY.finditer(text):
+        before, after = text[:match.start()], text[match.end():]
+        if re.search(r"(?:[A-Za-z0-9_./-]|(?:编号|案号|单号|文号|序号|流水号)\s*[:：]?\s*)$", before):
             continue
-        years.append(year)
-    for year in years:
-        if not any(re.search(r"(?<![0-9])" + year + r"\s*(?:年|[-/.])",
-                             r["quote"] + " " + r["locator"]) for r in records):
-            return year
-    return None
+        if re.match(r"(?!T\d{1,2}:)(?:[A-Za-z0-9_]|[-./]\d)", after):
+            continue
+        year, _, month, day = match.groups()
+        if _calendar_day(year, month, day):
+            yield year
+
+
+def _missing_event_year(time_text, records):
+    cited = {year for record in records for year in _explicit_years(record["quote"])}
+    return next((year for year in _explicit_years(time_text) if year not in cited), None)
 
 
 def render_records(data, text=None):
