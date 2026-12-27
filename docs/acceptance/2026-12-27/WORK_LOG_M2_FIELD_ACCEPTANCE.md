@@ -72,6 +72,16 @@ Antigravity v0.183 REQUEST_CHANGES 整改后新增：
 - 全量结果：`pnpm test:all` 合计 **1,497 项**（服务端 947、前端 341、协作 62、MCP 5、vendor 141、执行计算 1），module7 PASS；`pnpm build` 通过。
 - 仍未测/缺环境：真实双设备与 100 笔延迟采集、真实桌面 1366×768/1440×900 与真实 Word/JPG 目检、真实异机 PostgreSQL 主备与故障切换演练、真实受信 IdP；V2 `.lhb` 新格式打包与到期处置、中央 KMS/钥匙串仍未实施，均不得宣称通过。
 
-## 四、证据记录空白表
+## 五、v0.185 审计整改补充证据（真实中央+本机集成）
+
+Antigravity v0.184 REQUEST_CHANGES 复审整改后新增：
+
+- 中央隔离 PostgreSQL 回归：`CT/logSyncV2.test.ts` **10 / 10 通过**（P0-A REPRO_1A 水位落后内部→对客零泄密、REPRO_1B 分页并发删除 verify 200 + 增量 410、P1-A 2,001 行超限 410 `OVERSIZED_TRANSACTION_REBUILD_SNAPSHOT`）；`CT/logPolicyV2.test.ts` **9 / 9 通过**（P2-B 已删列表跨拒绝条目补齐 limit 与最后扫描行令牌）。
+- 真实中央+本机与守卫回归：`ST/logRealCentralV2.test.ts` **11 / 11 通过**（含 P1-B 伪造 Origin/Referer 无法取得会话/CSRF、无法删除/吊销，P1-A 真实 2,001 行 410 后本机重建，P1-C versions `logDate→date`，P2-C 自吊销锁定清游标）；`ST/logGuardsV2.test.ts` **5 / 5 通过**（含 P1-B 预览凭证跨会话拒绝、P2-A 补图坚果云目的地拒绝）；`ST/logSyncV2.test.ts` **6 / 6**（含 P1-A 零进展拒绝并停止循环）；`ST/dshBridge.test.ts` **10 / 10**（含子进程环境剥离工作台票据/Cookie/CSRF）。
+- 前端：`W` **341 / 341 通过**（P1-C 导出按钮启用条件与 `X-Litigation-CSRF-Token` 断言）。
+- 全量结果：`pnpm build` 通过；`pnpm test:all` 合计 **1,506 项**（服务端 952、前端 341、协作 66、MCP 5、vendor 141、执行计算 1），module7 PASS。
+- 仍未测/缺环境：真实桌面启动器一次性票据人工目检与 1366×768/1440×900 键鼠/Word/JPG 目检、真实 dsh 子进程回环访问现场抓包/渗透、真实双设备与 100 笔延迟采集、真实异机 PostgreSQL 主备与故障切换、真实受信 IdP；V2 `.lhb` 新格式打包与到期处置、中央 KMS/钥匙串仍未实施，均不得宣称通过。
+
+## 六、证据记录空白表
 
 见同目录 `WORK_LOG_M2_FIELD_ACCEPTANCE_BLANK.csv`。真实双机/桌面/灾备/人员验收由验收人现场填写环境、版本、操作者、次数、失败、修复与复测证据。

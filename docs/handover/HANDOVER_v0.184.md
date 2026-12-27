@@ -1,5 +1,7 @@
 # v0.184　按 Antigravity 审计整改：P0×4 + P1×8 + P2×5（安全通道、同步一致性、权限与旧入口收口）
 
+> **v0.185 复审整改更正**：Antigravity 复审 v0.184 指出 `GET /api/workbench/session` 仅凭可伪造 Origin/Referer 下发全局令牌、`authorizeLog` 未按水印固定对象且 `client_report` 硬编码 `clientVisible:true`、`/events` 首笔超限事务零进展等残留问题。以上 P0-A/P1-A/B/C/P2-A/B/C/D 已在 [HANDOVER_v0.185.md](HANDOVER_v0.185.md) 整改并补真实中央+本机及隔离 PostgreSQL 回归；本文件保留为 v0.184 当时状态记录。
+
 2026-12-27 · 基线 v0.183（`ae819d1`） · 审计报告：`/Users/jujun/orca/projects/Home/.agent-loop/harness-log-system/04-antigravity-audit-v0.183.md`（VERDICT: REQUEST_CHANGES）
 
 ## 背景与思路

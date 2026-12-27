@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.184`**（按 Antigravity 审计整改 v0.183：P0×4 + P1×8 + P2×5，真实中央+本机集成验证） · 累计迭代：**184 个版本**（`v0.1` → `v0.184`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.185`**（按 Antigravity 复审整改 v0.184：P0-A + P1-A/B/C + P2-A/B/C/D，启动票据 Cookie/CSRF 与快照安全边界） · 累计迭代：**185 个版本**（`v0.1` → `v0.185`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.185` | 2026-12-27 | 按 Antigravity 复审整改 v0.184 的 1 P0 + 3 P1 + 4 P2：水印固定对象/策略授权与 client_report 零泄密、/events 进度不变式与 2,001 行超限 410、桌面一次性启动票据换 HttpOnly+SameSite=Strict Cookie 与页面级 CSRF、预览凭证会话绑定、dsh 子进程环境剥离、纯 V2 导出按钮、历史版本 logDate→date、已删列表循环补齐、自吊销锁定清游标；服务端 952、前端 341、协作 66、MCP 5、vendor 141、执行计算 1 全通过（1,506 项），module7 PASS。 | [HANDOVER_v0.185.md](docs/handover/HANDOVER_v0.185.md) |
 | `v0.184` | 2026-12-27 | 按 Antigravity 审计整改 v0.183 的 4 P0 + 8 P1 + 5 P2：工作台会话/CSRF 与交互预览凭证隔离、设备吊销真实客户端流程、不可变事件/版本快照与 verify、删除后 410 重建、隐藏尾事件/1000 行边界/同步探针/恢复权限/旧入口守卫/已删列表分页/前端三方对照，补真实中央+本机集成测试；服务端 947、前端 341、协作 62、MCP 5 全通过（1,497 项含 vendor 与执行计算），module7 PASS。 | [HANDOVER_v0.184.md](docs/handover/HANDOVER_v0.184.md) |
 | `v0.183` | 2026-12-27 | 工作日志体系第一阶段垂直切片（M0–M2 + M5.2）：中央 V2 身份/设备/持久化围栏/权限审计、个人空间快照增量与回执、本机加密分区与出箱重连、三方对照编辑器与默认不对客、V2 导出与旧入口封闭、Agent/MCP 边界；`personalSync/teamLogs/caseChannels/importEnabled` 默认全部关闭并支持按工作区灰度。服务端 934、前端 341、协作 58、MCP 5 全通过（1,480 项含 vendor 与执行计算），module7 PASS。 | [HANDOVER_v0.183.md](docs/handover/HANDOVER_v0.183.md) |
 | `v0.182` | 2026-12-27 | 按复审整改 Spec 完成批次 0–4：微信逐件发送/回执找回、扫描歧义零写、日志草稿/删除/回退校验、暂存与命令草稿、总控预演全批指纹、生成与档案同步分离、合同转正逐件白名单与断点恢复、未委托日志回退、备份盘点/选包验包、团队接手与降级隔离、长材料范围、识别尝试持久化、署名/设置分离、律师函保存核对、模板检索与留版上限、任务中心回查、正式归档与重开。服务端 910、前端 334、协作 29、MCP 4 全通过。 | [HANDOVER_v0.182.md](docs/handover/HANDOVER_v0.182.md) |
