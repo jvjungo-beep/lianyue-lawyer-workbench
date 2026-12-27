@@ -163,6 +163,10 @@ interface ReadModelResult {
 }
 
 const DEFAULT_MAX_CHUNK_CHARS = 28_000;
+const MAX_REFS_PER_FACT = 30;
+const MAX_SYNTHESIS_FACTS = 25;
+// 保持原有单个检查点送汇总的引文总量上限，不以截断个别引文实现。
+const MAX_SYNTHESIS_QUOTE_CHARS = MAX_SYNTHESIS_FACTS * MAX_REFS_PER_FACT * 500;
 const ARTIFACT_KINDS: CriminalReviewArtifactKind[] = ['summary', 'notes', 'evidence', 'defense'];
 
 function clone<T>(value: T): T {
@@ -416,14 +420,14 @@ function chunkSourceUnits(units: SourceUnit[], maxChars: number): SourceChunk[] 
 
 function normalizeRefs(rawRefs: Array<Record<string, unknown>>, file: CriminalReviewRunFile): CriminalReviewSourceRef[] {
   if (!file.sha256) throw new Error('冻结文件缺少 SHA');
-  return rawRefs.slice(0, 30).map((raw) => {
+  return rawRefs.slice(0, MAX_REFS_PER_FACT).map((raw) => {
     if (raw.path !== file.path) throw new Error(`模型返回了当前文件之外的出处：${String(raw.path)}`);
     if (raw.sha256 !== undefined && raw.sha256 !== file.sha256) throw new Error(`模型出处 SHA 与冻结快照不符：${file.path}`);
     if (raw.docId !== undefined && raw.docId !== file.docId) throw new Error(`模型出处 docId 与本案文件不符：${file.path}`);
     const locatorType = raw.locatorType === 'physical_page' ? 'physical_page' : raw.locatorType === 'line_range' ? 'line_range' : null;
     if (!locatorType) throw new Error('模型出处缺少有效 locatorType');
-    const quote = typeof raw.quote === 'string' ? raw.quote.trim().slice(0, 500) : '';
-    if (!quote) throw new Error(`模型出处缺少与具体 SourceUnit 绑定的原文 quote：${file.path}`);
+    const quote = typeof raw.quote === 'string' ? raw.quote : '';
+    if (!quote.trim()) throw new Error(`模型出处缺少与具体 SourceUnit 绑定的原文 quote：${file.path}`);
     return {
       path: file.path,
       docId: file.docId,
@@ -481,6 +485,11 @@ function parseReadResult(raw: string, file: CriminalReviewRunFile, run: Criminal
     }
     return { text, sourceRefs: refs };
   });
+  const synthesisQuoteChars = keyFacts.slice(0, MAX_SYNTHESIS_FACTS)
+    .flatMap((fact) => fact.sourceRefs).reduce((sum, ref) => sum + ref.quote!.length, 0);
+  if (synthesisQuoteChars > MAX_SYNTHESIS_QUOTE_CHARS) {
+    throw new Error(`片段完整引文总量超过汇总上限 ${MAX_SYNTHESIS_QUOTE_CHARS} 字符，请精简摘录后重试：${file.path}`);
+  }
   const allRefs = keyFacts.flatMap((fact) => fact.sourceRefs);
   assertCriminalReviewSourceRefs(allRefs, run, { allowedPaths: new Set([file.path]) });
   const allowedLocators = new Set(chunk.units.map((unit) => unit.locatorType === 'physical_page' ? `physical_page:${unit.pageNumber}` : `line_range:${unit.startLine}-${unit.endLine}`));
@@ -968,7 +977,7 @@ export class CriminalReviewService {
       }
       notify('正在基于已保存检查点汇总四份 Markdown 成果', undefined, undefined, undefined, true);
       const completedPaths = new Set(completed.map((file) => file.path));
-      const conciseCheckpoints = run.checkpoints.filter((checkpoint) => completedPaths.has(checkpoint.path)).map((checkpoint) => ({ ...checkpoint, summary: checkpoint.summary.slice(0, 3000), keyFacts: checkpoint.keyFacts.slice(0, 25) }));
+      const conciseCheckpoints = run.checkpoints.filter((checkpoint) => completedPaths.has(checkpoint.path)).map((checkpoint) => ({ ...checkpoint, summary: checkpoint.summary.slice(0, 3000), keyFacts: checkpoint.keyFacts.slice(0, MAX_SYNTHESIS_FACTS) }));
       const response = await model.complete({
         purpose: 'final_synthesis',
         signal,

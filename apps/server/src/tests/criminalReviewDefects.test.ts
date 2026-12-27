@@ -77,12 +77,12 @@ async function waitFor(run: () => CriminalReviewRunRecord | null, predicate: (ru
   throw new Error(`等待状态超时：${JSON.stringify(run())}`);
 }
 
-async function runDraft(name: string, reply: (request: CriminalReviewModelRequest) => string) {
+async function runDraft(name: string, reply: (request: CriminalReviewModelRequest) => string, text = longText('同页另一摘录')) {
   const f = fixture(name);
   const svc = service({
     parseNativePdf: async () => ({
       pageCount: 1, parseMethod: 'native_pdf',
-      pages: [{ pageNumber: 1, text: longText('同页另一摘录'), locatorType: 'physical_page' }]
+      pages: [{ pageNumber: 1, text, locatorType: 'physical_page' }]
     }),
     model: { complete: async request => ({ modelLabel: 'mock', text: reply(request) }) }
   });
@@ -158,6 +158,57 @@ test('否定事实标题只允许复述无事项检查点的分析，不能掩�
       assert.doesNotMatch(summary, /虚拟甲已签收回单/);
     }
   }
+});
+
+test('超过五百字的引文在原片段和汇总检查点都须核对完整尾句', async () => {
+  const prefix = '合成材料。'.repeat(100);
+  const actual = prefix + '甲收到了蓝色包裹。';
+  const changed = prefix + '甲未收到蓝色包裹。';
+  for (const stage of ['read_chunk', 'final_synthesis']) {
+    const { run, summary } = await runDraft('虚拟长摘录' + stage, request => {
+      if (request.purpose === 'read_chunk') return readResponse(request, {}, stage === 'read_chunk' ? changed : actual);
+      return finalResponse(request, ref => { ref.quote = changed; });
+    }, actual);
+    assert.equal(run.status, 'failed');
+    assert.ok(!summary.includes('甲未收到'));
+    if (stage === 'read_chunk') {
+      assert.match(run.files[0].reason || '', /具体 SourceUnit/);
+      assert.equal(run.checkpoints.length, 0);
+    } else {
+      assert.match(run.error || '', /完整 locator\+quote/);
+      assert.equal(run.checkpoints[0].keyFacts[0].sourceRefs[0].quote, actual);
+      assert.ok(summary.includes(actual));
+    }
+  }
+  const { run, summary } = await runDraft('虚拟同页长摘录', request => {
+    if (request.purpose === 'read_chunk') {
+      const result = JSON.parse(readResponse(request, {}, actual));
+      const refs = result.keyFacts[0].sourceRefs;
+      refs.push({ ...refs[0], quote: changed });
+      return JSON.stringify(result);
+    }
+    const refs = JSON.parse(request.user).checkpoints[0].keyFacts[0].sourceRefs;
+    const result = JSON.parse(finalResponse(request));
+    for (const artifact of result.artifacts) artifact.sections[0].sourceRefs = [...refs, refs[0]];
+    return JSON.stringify(result);
+  }, actual + changed);
+  assert.equal(run.status, 'completed');
+  assert.deepEqual(run.checkpoints[0].keyFacts[0].sourceRefs.map(ref => ref.quote), [actual, changed]);
+  assert.equal(summary.split(actual).length, 2);
+  assert.equal(summary.split(changed).length, 2);
+});
+
+test('重复长引文超过检查点原汇总总量时明确退回，不发起汇总', async () => {
+  const quote = '虚拟长引文。'.repeat(2200);
+  const { run } = await runDraft('虚拟长摘录总量', request => {
+    assert.equal(request.purpose, 'read_chunk');
+    const result = JSON.parse(readResponse(request, {}, quote));
+    result.keyFacts[0].sourceRefs = Array(30).fill(result.keyFacts[0].sourceRefs[0]);
+    return JSON.stringify(result);
+  }, quote);
+  assert.equal(run.status, 'failed');
+  assert.match(run.files[0].reason || '', /完整引文总量超过汇总上限/);
+  assert.equal(run.checkpoints.length, 0);
 });
 
 test('同页不同摘录都保留，重复引用仅写一次，独立分析不借用其他段落出处', async () => {
