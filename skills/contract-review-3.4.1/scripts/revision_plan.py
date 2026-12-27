@@ -36,8 +36,16 @@ _DATE_VALUE = re.compile(r'(?:\d{4}[-./]\d{1,2}[-./]\d{1,2}|'
 _FIELD_VALUE = re.compile(r'(?:[^。．.！？；;，,、：:（）()\n]|[（(][^（）()\n]*[）)])+')
 _FIELD_GAP = re.compile(r'[＿_—\-\s。．.；;，,、]*')
 _ORGANISATION = re.compile(r'(?:公司|企业|事务所|合作社|中心|协会|银行|商行|集团|工厂|学校|医院)$')
-_SIGNER_NAME = re.compile(r'(?:[\u3400-\u9fff]{2,4}|[\u3400-\u9fff]{1,8}(?:[·•][\u3400-\u9fff]{1,8})+'
+_SHORT_NAME = r'[\u3400-\u9fff]{2,4}'
+_SIGNER_NAME = re.compile(r'(?:' + _SHORT_NAME + r'|[\u3400-\u9fff]{1,8}(?:[·•][\u3400-\u9fff]{1,8})+'
                           r"|[A-Za-z][A-Za-z'-]*|[甲乙某])")
+_SIGNER_TITLE = r'(?:' + _REPRESENTATIVE + r'|签字人|签名人|签约人)'
+_DECLARATION = re.compile(
+    r'(?P<party>' + _PARTY_SIGNATURE + r')?'
+    r'(?:的?(?:(?:指定|委托|授权)的?)?' + _SIGNER_TITLE + r'(?:姓名)?(?:为|系|是|[:：])'
+    r'(?P<name>' + _SHORT_NAME + r')'
+    r'|(?:指定|委托|授权)(?P<appointee>' + _SHORT_NAME + r')(?:为|作为|担任)其?' + _SIGNER_TITLE + r')'
+    r'(?=[。．.，,、；;！？\t\n]|$)')
 _FINAL_DATE = re.compile(_DATE_VALUE.pattern + r'$')
 # The seal can end a condition rather than label a signer: "(签字)即…",
 # "(盖章)才…". Identify the relation to the following predicate independently
@@ -57,7 +65,18 @@ _CONTACT = re.compile(r'^\s*(?:联系人|联系电话|电话|电子邮箱|通讯
 _UNCLASSIFIED_FIELD = re.compile(r'^\s*[^:：。！？；;\n]{1,12}[:：][^。！？；;\n]*$')
 
 
-def _field_value(label, raw):
+def _signer_context(blocks):
+    """Carry explicit appointments from visible source paragraphs into the signing area."""
+    known = frozenset()
+    for block in blocks:
+        text = re.sub(r'[ 　]+', '', block['text'])
+        declared = {(m['party'], m['name'] or m['appointee']) for m in _DECLARATION.finditer(text)}
+        if declared:
+            known = known | declared
+        yield known
+
+
+def _field_value(label, raw, signers):
     """Validate the entire space between labels, including empty signature lines."""
     value = raw.strip().strip('＿_—-。．.；;，,、').strip()
     # A bare date can close the last filled signature field.
@@ -73,6 +92,12 @@ def _field_value(label, raw):
     # Validate an unlabelled value as a whole. Spacing distinguishes neither
     # a person's name from a company nor a field from a substantive clause.
     compact = re.sub(r'\s+', '', value)
+    # A declared name can itself begin with a modal or temporal marker.
+    # Match the entire value, never a substring of an obligation. If both
+    # the appointment and field specify a party they must agree.
+    party = re.match(_PARTY_SIGNATURE, label.group())
+    if any(name == compact and (not party or not owner or party[0] == owner) for owner, name in signers):
+        return True
     if _CLAUSE_AFTER_SEAL.match(compact):
         return False
     if _ORGANISATION.search(compact):
@@ -80,7 +105,7 @@ def _field_value(label, raw):
     return bool(_SIGNER_NAME.fullmatch(compact) and not _PREDICATE_PREFIX.match(compact))
 
 
-def _signing_fields(text, *, require_seal=False, include_details=False):
+def _signing_fields(text, signers, *, require_seal=False, include_details=False):
     """Consume a complete sequence of fields in source order, regardless of which comes first."""
     for boundary in _FIELD_BOUNDARY.finditer(text):
         pos = boundary.end()
@@ -102,7 +127,7 @@ def _signing_fields(text, *, require_seal=False, include_details=False):
                 # following "乙方（盖章）后应…" as a name.
                 following = _FIELD.search(text, label.end())
                 end = following.start() if following else len(text)
-                if not _field_value(label, text[label.end():end]):
+                if not _field_value(label, text[label.end():end], signers):
                     break
                 kinds.add(label.lastgroup)
                 pos = end
@@ -114,13 +139,13 @@ def _signing_fields(text, *, require_seal=False, include_details=False):
     return None
 
 
-def _signature_match(text, *, include_details=False):
+def _signature_match(text, signers, *, include_details=False):
     candidates = []
     for pattern in _SIGNATURE_PATTERNS:
         candidate = pattern.search(text)
         if candidate:
             candidates.append(candidate)
-    fields = _signing_fields(text, include_details=include_details)
+    fields = _signing_fields(text, signers, include_details=include_details)
     if fields:
         candidates.append(fields)
     return min(candidates, key=lambda item: item.start()) if candidates else None
@@ -144,16 +169,17 @@ def find_append_anchor(blocks):
     # Explicit transitions end the main body even when attachments follow.
     end = next((i for i, b in enumerate(blocks)
                 if any(p.search(b['text']) for p in _SECTION_TRANSITIONS)), len(blocks) - 1)
+    signers = list(_signer_context(blocks[:end + 1]))
     candidate = None
     for index in range(end, -1, -1):
         text = blocks[index]['text']
-        match = _signature_match(text, include_details=candidate is not None)
+        match = _signature_match(text, signers[index], include_details=candidate is not None)
         if not match and _CONTACT.match(text):
             continue
         if not match and candidate is None:
             # A short date, place or representative row extends a neighbouring
             # signature area but does not by itself establish one.
-            detail = _signing_fields(text, include_details=True)
+            detail = _signing_fields(text, signers[index], include_details=True)
             if detail and not text[:_cue_start(text, detail)].strip():
                 continue
         if not match:
@@ -161,11 +187,13 @@ def find_append_anchor(blocks):
             # labels in the preamble. A broken signing area is ambiguous.
             if blocks[index].get('in_table'):
                 table = blocks[index]['block_id'].split('/', 2)[1]
-                if any(b['block_id'].startswith(f'body/{table}/') and _signing_fields(b['text'], require_seal=True)
-                       for b in blocks[:index]):
+                if any(b['block_id'].startswith(f'body/{table}/')
+                       and _signing_fields(b['text'], signers[i], require_seal=True)
+                       for i, b in enumerate(blocks[:index])):
                     raise ValueError('签署表格与正文混排，不能确定追加位置，请核对签署区')
             if ((candidate is not None or _UNCLASSIFIED_FIELD.match(text))
-                    and any(_signing_fields(b['text'], require_seal=True) for b in blocks[:index])):
+                    and any(_signing_fields(b['text'], signers[i], require_seal=True)
+                            for i, b in enumerate(blocks[:index]))):
                 raise ValueError('签署区与正文交错，不能确定追加位置，请核对签署区')
             break
         offset = _cue_start(text, match)
