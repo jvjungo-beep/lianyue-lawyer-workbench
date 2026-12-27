@@ -38,7 +38,8 @@ function entries(doc: BatchDoc, fields = fieldsFor(doc.lines)) {
     const line = doc.lines[row],
       whole = doc.parties[row];
     if (whole && fields.findIndex((f) => f.row === row) !== index) return [];
-    const identity = !!role && (!!whole || isPartyNameLabel(label));
+    const inferredName = !!role && label === role + '姓名';
+    const identity = !!role && (!!whole || inferredName || isPartyNameLabel(label));
     const money =
       /金额|数额|价款|本金|欠款|标的额/.test(label) ||
       (/【[^】]*】\s*元/.test(line) && fields.filter((f) => f.row === row).length === 1);
@@ -46,7 +47,8 @@ function entries(doc: BatchDoc, fields = fieldsFor(doc.lines)) {
     if (!identity && !money && !/案号|法院/.test(label)) return [];
     const value = (whole ? whole.join('、') : doc.values[index]).trim();
     const conflict = !whole && nameFieldConflict(fields, index, value);
-    const key = whole || money || conflict ? '' : reuseKey;
+    // 空白占位按角色参加人数核对，仍不扩大批量分享的标签范围。
+    const key = whole || inferredName || money || conflict ? '' : reuseKey;
     return [
       {
         index,

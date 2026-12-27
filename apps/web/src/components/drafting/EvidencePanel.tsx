@@ -13,13 +13,12 @@ import {
   type Source,
   type Hit,
 } from '../../templateEvidence';
-import { templateLimitIssue, type fieldsFor } from '../../templateCenter';
+import { confirmedSourceMatches, sourceScopeMatches, templateLimitIssue, type ConfirmedSource, type fieldsFor } from '../../templateCenter';
 
 import { categories, category } from '../../evidenceReview';
 import { EvidenceReview } from './EvidenceReview';
 type Input = { kind?: string; name: string; docId?: string; file?: File; selected: boolean; autoListed?: boolean };
-type Saved = Omit<Hit, 'source' | 'index'> & { key: string; docId: string; text: string };
-export type Memory = { scope: string; entries: Saved[] };
+export type Memory = { scope: string; entries: ConfirmedSource[] };
 type Props = {
   styles: string[];
   name: string;
@@ -223,32 +222,43 @@ export function EvidencePanel({
     const requestSources = review.sources;
     run(async () => {
       const result = await draftingApi.assist('fields', text, '');
-      const found = evidence(result.text, requestSources, labels);
+      const found = evidence(result.text, requestSources, labels, fields, i => !!identity(i))
+        .filter(hit => sourceScopeMatches(fields[hit.index], requestSources[hit.source].text, hit));
       dispatch({ type: 'extract/succeeded', materialKey: requestMaterialKey, hits: found });
       reviewed(true);
-      notify('通过原文匹配 ' + found.length + ' 项。请核对身份、案号和语境，未匹配内容已排除。');
+      notify('通过原文匹配 ' + found.length + ' 项。异案或角色不符的内容请手工核对。姓名含独立栏位时仅可整段核对，其他情况请逐栏填写。');
     }, () => dispatch({ type: 'extract/failed' }));
   }
   function reuse() {
     run(async () => {
       const next: Source[] = [],
         rows: Hit[] = [];
+      const fresh = new Map<string, string | undefined>();
+      const valid: { old: ConfirmedSource; index: number }[] = [];
       for (const old of memory.entries) {
-        if (!old.key || memory.entries.some(e => e.key === old.key && e.value !== old.value)) continue;
-        const i = fields.findIndex(f => f.reuseKey === old.key);
-        if (i < 0 || fields.filter(f => f.reuseKey === old.key).length !== 1 || nameFieldConflict(fields, i, old.value))
-          continue;
-        const r = await draftingApi.source(scope, old.docId);
-        if (r.text !== old.text) continue;
-        const source = next.push({ docId: old.docId, text: r.text, name: old.location }) - 1;
-        rows.push({ ...old, index: i, source });
+        if (!old.key || !scope || memory.scope !== scope) continue;
+        const index = fields.findIndex(f => f.reuseKey === old.key);
+        if (index < 0 || parties[fields[index].row]) continue;
+        if (!fresh.has(old.docId)) {
+          const source = await draftingApi.source(scope, old.docId).catch(() => undefined);
+          fresh.set(old.docId, source?.text);
+        }
+        const text = fresh.get(old.docId);
+        if (text && confirmedSourceMatches(old, text, fields, index)) valid.push({ old, index });
+      }
+      for (const { old, index } of valid) {
+        if (valid.some(e => e.index === index && e.old.value !== old.value)) continue;
+        const source = next.push({ docId: old.docId, text: old.text, name: old.location }) - 1;
+        rows.push({ index, source, value: old.value, quote: old.quote, location: old.location });
       }
       const materialKey = evidenceMaterialKey(next);
       dispatch({ type: 'materials/changed', materialKey, sources: next });
       dispatch({ type: 'extract/succeeded', materialKey, hits: rows });
       failedFiles([]);
       reviewed(true);
-      notify('重新核对已登记文字后找到 ' + rows.length + ' 项。已跳过角色不符、材料变化或姓名中含其他栏位的内容。');
+      notify('重新核对已登记文字后找到 ' + rows.length + ' 项。' +
+        (rows.length < memory.entries.length
+          ? '已跳过来源不可核、角色或案别不符、多人或内容冲突的项目。请重新选择材料并提取核对。' : ''));
     });
   }
   function fill() {
@@ -286,7 +296,8 @@ export function EvidencePanel({
         s.docId &&
         memory.scope === scope &&
         reuseKey &&
-        !memory.entries.some((e) => e.key === reuseKey && e.value === h.value && e.text === s.text)
+        !memory.entries.some((e) => e.key === reuseKey && e.docId === s.docId && e.value === h.value &&
+          e.text === s.text && e.quote === h.quote && confirmedSourceMatches(e, s.text, fields, h.index))
       ) {
         memory.entries.push({
           key: reuseKey,
@@ -295,6 +306,7 @@ export function EvidencePanel({
           value: h.value,
           quote: h.quote,
           location: h.location,
+          origin: { lines, index: h.index },
         });
       }
     }

@@ -6,7 +6,7 @@ import {
 } from '@litigation/shared';
 import type { Item } from './api/templateCenter';
 import { category } from './personalStyle';
-import { isPartyNameLabel, roleBefore } from './templateEvidence';
+import { confirmedFieldKey, isPartyNameLabel, joinsPartyNames, roleBefore, type Hit } from './templateEvidence';
 
 /** @deprecated 新组件应使用 docTypeOf(item)，名称推断仅保留给尚未接线的旧组件。 */
 export function kindOf(name: string) {
@@ -77,7 +77,7 @@ function caseAfterSlot(after: string, label: string): boolean | undefined {
   let start = 0;
   while (start < text.length) {
     const grouped = /[（(]/.test(text[start]);
-    if (!grouped && !/^(?:即|为|是|系|属于)/.test(text.slice(start))) break;
+    if (!grouped && !/^(?:案号|法院全称|法院)?(?:即|为|是|系|属于)/.test(text.slice(start))) break;
     const begin = grouped ? start + 1 : start;
     let depth = 0, end = begin;
     for (; end < text.length; end++) {
@@ -110,6 +110,9 @@ function currentCaseSlot(before: string, after: string, label: string) {
 
   // “另案（…）”只限定新组，“原审案号：（【案号】）”的限定则属于外组。
   const prefix = before.replace(/\s/g, '').replace(/【[^【】]*】/g, '【】');
+  // 两栏中间的裸限定（如“【案号】（原审）法院：…”）归属不明，两栏均待核。
+  const between = /【】[（(]([^（）()]*)[）)](?:法院全称|法院|案号)[：:]?$/.exec(prefix);
+  if (between && otherCase.exec(between[1])?.[0] === between[1]) return false;
   const scopes: { outer: boolean; suffix: boolean; hasSlot: boolean }[] = [];
   let current = true, afterSlot = false, outer = true;
   for (const part of prefix.split(/([（()）；;。，,／/]|【】)/)) {
@@ -155,18 +158,22 @@ function currentCaseSlot(before: string, after: string, label: string) {
 export function fieldsFor(lines: string[], profile?: { caseNumber: string; court: string } | null) {
   const roleCounts = new Map<string, number>();
   const fields = lines.flatMap((line, row) => {
-    let previousNameRole = '';
+    let previousNameRole = '', previousEnd = 0, previousCurrent = true;
     const wholeRole = draftingWholePartyRole(line);
     return [...line.matchAll(/【[^【】\n]*】/g)].map((m) => {
       const label = m[0].slice(1, -1).trim();
       const after = line.slice(m.index! + m[0].length);
       const before = line.slice(0, m.index);
-      // 仅允许明确的主体类型短注夹在并列名称之间，代理人等其他说明仍隔断角色继承。
-      const isName = isPartyNameLabel(label);
-      const parallel = isName && /】\s*(?:[（(]\s*(?:自然人|法人|非法人组织)\s*[）)]\s*)?[、，,和与及]\s*$/.test(before);
-      const partyRole = roleBefore(line, m.index) || (parallel ? previousNameRole : '');
+      const isName = isPartyNameLabel(label) || (!label && !/^[年月日]/.test(after));
+      const directRole = roleBefore(line, m.index);
+      const parallel = isName && previousNameRole && joinsPartyNames(line.slice(previousEnd, m.index), directRole, label);
+      const partyRole = directRole || (parallel ? previousNameRole : '');
+      // 并列姓名之间的逗号是人员分隔，不能单独恢复本案作用域。
+      const currentCase: boolean = (!parallel || previousCurrent) && currentCaseSlot(before, after, label);
       previousNameRole = isName ? partyRole : '';
-      if (partyRole) roleCounts.set(partyRole, (roleCounts.get(partyRole) || 0) + 1);
+      previousEnd = m.index + m[0].length;
+      previousCurrent = currentCase;
+      if (currentCase && partyRole) roleCounts.set(partyRole, (roleCounts.get(partyRole) || 0) + 1);
       // 住所仅在明确的单主体身份段内继承角色，代理人等后续姓名不得继承行首角色。
       const role = partyRole || (label === '住所地' ? wholeRole : '');
       const proseHint = /(事实与理由|事实|理由|依据|经过|请求事项|事项|财产线索|财产|说明)[：:]\s*$/.exec(before)?.[1];
@@ -181,7 +188,6 @@ export function fieldsFor(lines: string[], profile?: { caseNumber: string; court
               : role
                 ? role + '姓名'
                 : '待填写');
-      const currentCase = currentCaseSlot(before, after, label);
       const profileLabel = label === '案号' || label === '法院全称';
       const caseField = profileLabel && currentCase;
       let value = caseField ? (label === '法院全称' ? profile?.court : profile?.caseNumber) : '';
@@ -192,11 +198,54 @@ export function fieldsFor(lines: string[], profile?: { caseNumber: string; court
         (/^(姓名|名称|姓名或名称)$/.test(label) || hint === '住所地' || hint === role + '姓名');
       const reuseKey = caseField ? label : partyField ? role + '/' + hint : '';
       const reuseNote = !currentCase && (profileLabel || role) ? '有其他案件或审级限定，请逐栏核对，不复用本案信息。' : '';
-      return { row, label: hint, value: value || '', role, reuseKey, reuseNote, caseField };
+      return { row, label: hint, value: value || '', role, reuseKey, reuseNote, caseField, currentCase };
     });
   });
   for (const field of fields) {
-    if (field.role && roleCounts.get(field.role) !== 1) field.reuseKey = '';
+    if (field.role && roleCounts.get(field.role) !== 1) {
+      field.reuseKey = '';
+      if (!field.reuseNote) field.reuseNote = '有同角色的多个主体栏，请逐人核对，不按单人复用。';
+    }
   }
   return fields;
+}
+
+// 仅保存在当前模板中心会话。重读时用原模板和栏位重新判断，不能只相信旧的复用键。
+export type ConfirmedSource = Omit<Hit, 'source' | 'index'> & {
+  key: string;
+  docId: string;
+  text: string;
+  origin?: { lines: string[]; index: number };
+};
+
+/** 材料中的明确异案限定与模板同样处理。不能据“另案”二字断定两份材料是同一案。 */
+export function sourceScopeMatches(
+  field: ReturnType<typeof fieldsFor>[number] | undefined,
+  text: string,
+  { quote, value }: Pick<Hit, 'quote' | 'value'>,
+) {
+  if (!field || (!field.role && field.label !== '案号' && field.label !== '法院全称')) return true;
+  if (!field.currentCase || !quote.includes(value) || !text.includes(quote)) return false;
+  const offset = text.indexOf(quote) + quote.indexOf(value);
+  return currentCaseSlot(text.slice(0, offset), text.slice(offset + value.length), field.label);
+}
+
+export function confirmedSourceMatches(old: ConfirmedSource, text: string, target: ReturnType<typeof fieldsFor>, index: number) {
+  const { origin, key, value, quote } = old;
+  if (!key || !value || !quote?.includes(value) || old.text !== text || !text.includes(quote)) return false;
+  if (!target[index] || confirmedFieldKey(target, index, {}, value) !== key) return false;
+  if (!sourceScopeMatches(target[index], text, old)) return false;
+  const offset = text.indexOf(quote) + quote.indexOf(value);
+  const sourceRole = roleBefore(text, offset);
+  const { role, label } = target[index];
+  if (role && sourceRole && sourceRole !== role) return false;
+  if (origin) {
+    const fields = fieldsFor(origin.lines);
+    return !!fields[origin.index] && confirmedFieldKey(fields, origin.index, {}, value) === key;
+  }
+  // 旧会话没有原模板坐标，仅采信原文中唯一且直接标明的角色或案号、法院栏。
+  if (text.indexOf(quote) !== text.lastIndexOf(quote) || quote.indexOf(value) !== quote.lastIndexOf(value)) return false;
+  const before = text.slice(0, offset);
+  if (role) return sourceRole === role && isPartyNameLabel(label);
+  return label === '案号' ? /案号\s*[：:]\s*$/.test(before) : /法院(?:全称)?\s*[：:]\s*$/.test(before);
 }

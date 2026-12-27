@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fieldsFor, kindOf, docTypeOf, readDraftInputs, styleKind, templateLimitIssue } from './templateCenter';
+import { confirmedSourceMatches, fieldsFor, kindOf, docTypeOf, readDraftInputs, styleKind, templateLimitIssue } from './templateCenter';
 import { batchDoc } from './draftBatch';
 import type { CaseProfile } from '@litigation/shared';
 import type { Item } from './api/templateCenter';
@@ -119,6 +119,30 @@ test('separate withdrawal, counterclaim and pre-action applications', () => {
   assert.equal(kindOf('申请书（诉前或者仲裁前申请财产保全用）'), 'other');
 });
 
+test('M7-21 至 24 旧来源先核对原文与原栏，再匹配目标角色、案别、人数和独立标签', () => {
+  const target = fieldsFor(['申请人：【姓名】，住所地：【住所地】，部门：【部门】']);
+  const source = {
+    docId: '旧', key: '申请人/姓名', text: '申请人：甲', quote: '申请人：甲', value: '甲', location: '旧',
+  };
+  assert(confirmedSourceMatches(source, source.text, target, 0));
+  assert(!confirmedSourceMatches(source, '申请人：乙', target, 0));
+  for (const text of ['甲', '被\n申请人：甲', '另案：申请人：甲', '申请人：甲（即另案）', '申请人：甲，申请人：甲']) {
+    assert(!confirmedSourceMatches({ ...source, text, quote: '甲' }, text, target, 0), text);
+  }
+  const good = { lines: ['申请人：【姓名】'], index: 0 };
+  assert(confirmedSourceMatches({ ...source, origin: good }, source.text, target, 0));
+  for (const lines of [['被\n申请人：【姓名】'], ['申请人：【姓名】以及【单位名称】'], ['申请人：【姓名】（即另案）']]) {
+    assert(!confirmedSourceMatches({ ...source, origin: { lines, index: 0 } }, source.text, target, 0));
+    assert(!confirmedSourceMatches({ ...source, origin: good }, source.text, fieldsFor(lines), 0));
+  }
+  for (const value of ['甲（曾用名：丙）住所地：乙街', '甲（住 所 地：乙街）', '甲（部 门：乙）']) {
+    const text = '申请人：' + value;
+    assert(!confirmedSourceMatches({ ...source, value, text, quote: text, origin: good }, text, target, 0));
+  }
+  const foreign = '另案：申请人：甲';
+  assert(!confirmedSourceMatches({ ...source, text: foreign, origin: good }, foreign, target, 0));
+});
+
 test('M7-21 逐栏后注与嵌套案别决定概况依赖，含单稿、混合批次和紧邻本案', async () => {
   const old = { caseId: '合成', court: '旧院', caseNumber: '旧号' } as CaseProfile;
   const other = item('other', '外案', 'other'), mixed = item('other', '混合', 'mixed');
@@ -130,6 +154,8 @@ test('M7-21 逐栏后注与嵌套案别决定概况依赖，含单稿、混合�
     '【案号】（案号系另案，法院：【法院全称】）',
     '【案号】（已结）（系另案）',
     '【案号】（即原审法院案号）',
+    '【案号】案号系另案',
+    '【案号】（原审）法院：【法院全称】',
   ];
   let calls = 0;
   const read = async (id: string) => ({ lines: id === other.id ? foreign : [

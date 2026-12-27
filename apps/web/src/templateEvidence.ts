@@ -3,8 +3,25 @@ import { DRAFTING_PARTY_ROLES, DRAFTING_PARTY_ROLE_PATTERN, draftingRoleText, dr
 export type Source = { name: string; text: string; docId?: string };
 export type Hit = { index: number; value: string; quote: string; location: string; source: number };
 export const TEMPLATE_PARTY_ROLES = DRAFTING_PARTY_ROLES;
-const leadingRole = new RegExp('^(' + DRAFTING_PARTY_ROLE_PATTERN + ')\\s*[：:]\\s*【');
-const adjacentRole = new RegExp('(' + DRAFTING_PARTY_ROLE_PATTERN + ')\\s*[：:]\\s*$');
+const partyNote = String.raw`(?:[（(]\s*(?:自然人|法人|非法人组织)\s*[）)]\s*)?`;
+const nameLabels = '姓名|名称|姓名或名称|姓名或者名称|单位名称|主体全称|主体名称';
+const nameLabel = new RegExp('^(?:' + nameLabels + ')$');
+const labelPrefix = '(?:(' + nameLabels + ')\\s*[：:]\\s*)?';
+const roleHead = '(' + DRAFTING_PARTY_ROLE_PATTERN + ')\\s*' + partyNote + '[：:]\\s*' + partyNote + labelPrefix;
+const leadingRole = new RegExp('^' + roleHead + '【');
+const adjacentRole = new RegExp(roleHead + '$');
+const connector = '(?:[、，,]?(?:以及|及|与|和)|[、，,])';
+const afterParty = new RegExp('】' + partyNote + connector + '?' + partyNote + '$');
+const parallelName = new RegExp('^' + partyNote + '(?:' + connector + '|[；;／/])' + partyNote + labelPrefix + '$');
+
+// 只检查两个相邻占位之间的连接词和身份短注，代理人、一般说明和独立栏位均会中断。
+export function joinsPartyNames(between: string, nextRole: string, label: string) {
+  const gap = nextRole ? between.replace(adjacentRole, '') : between;
+  if (nextRole && /[；;／/]/.test(gap)) return false;
+  // 仅两个连续名称栏时，斜线等也不能证明首人是唯一主体。保留两栏供核对。
+  const match = parallelName.exec(gap.replace(/\s/g, '').replace(/[（(](?:本案|当前案)[）)]/g, ''));
+  return !!match && (!match[1] || match[1] === label);
+}
 export function roleAt(line: string) {
   return draftingRoleText(leadingRole.exec(line)?.[1] ?? '');
 }
@@ -14,8 +31,10 @@ export function roleBefore(line: string, offset: number) {
   const before = line.slice(0, offset);
   // 先匹配完整角色再检查左侧边界，不能在“被”后的软换行处退回匹配另一方。
   const match = adjacentRole.exec(before);
-  if (!match || (match.index && !/(?:[\s，,。；;、：:]|】(?:及|与|和)?)$/.test(before.slice(0, match.index))))
-    return '';
+  if (!match) return '';
+  if (match[2] && line[offset] === '【' && match[2] !== line.slice(offset).match(/^【\s*([^【】]+?)\s*】/)?.[1]) return '';
+  const left = before.slice(0, match.index);
+  if (left && !/[\s，,。；;、：:]$/.test(left) && !afterParty.test(left.replace(/\s/g, ''))) return '';
   return draftingRoleText(match[1]);
 }
 
@@ -24,24 +43,36 @@ export function canUseWholePartyLine(line: string) {
 }
 
 type Field = { row: number; label: string; role: string; reuseKey: string };
-const identityDetail = /^(?:性别|民族|出生日期|出生年月日|身份证号(?:码)?|公民身份号码|证件号码|统一社会信用代码|住所地?|住址|地址|联系地址|联系方式|联系电话|电话|法定代表人|负责人)$/;
+const identityLabels = [
+  '性别', '民族', '出生日期', '出生年月日', '身份证号', '身份证号码', '公民身份号码', '证件号码',
+  '统一社会信用代码', '住所', '住所地', '住址', '现住址', '地址', '联系地址', '送达地址', '办公地址',
+  '注册地址', '通讯地址', '户籍地址', '经营地址', '联系方式', '联系电话', '电话', '法定代表人', '负责人',
+];
 
 export function isPartyNameLabel(label: string) {
-  return /^(姓名|名称|姓名或名称|姓名或者名称|单位名称|主体全称|主体名称)$/.test(label);
+  return nameLabel.test(label.replace(/\s/g, ''));
 }
 
 /** 只认有明确标签的身份信息或同段独立栏位，不按逗号拆人名、单位名。 */
 export function nameFieldConflict(fields: Field[], index: number, value: string) {
   const field = fields[index];
-  if (!isPartyNameLabel(field.label) && field.label !== field.role + '姓名') return '';
-  // 首个冒号可能属于“曾用名”等其他说明，下一组括注仍可独立引出字段。
-  for (const [, text] of value.matchAll(/(?:^|[\s，,。；;、（(])([^\s，,。；;、：:]+)\s*[：:]/g)) {
-    const detail = text.split(/[（(]/).at(-1)!;
-    if (identityDetail.test(detail)) return detail;
-    // 同段栏名本身也可能含括号（如“金额（元）”），按完整标签核对。
-    const other = fields.find(f => f !== field && f.row === field.row &&
-      (text === f.label || text.endsWith('（' + f.label) || text.endsWith('(' + f.label)));
-    if (other) return other.label;
+  if (!field || (!isPartyNameLabel(field.label) && field.label !== field.role + '姓名') || !/[：:]/.test(value)) return '';
+  const labels = new Map(identityLabels.map(label => [label, label]));
+  for (const other of fields) {
+    if (other !== field && other.row === field.row) labels.set(other.label.replace(/\s/g, ''), other.label);
+  }
+  // 从每个冒号向前找最长的完整标签。仅匹配时忽略标签内部的空白，保留原文中的词界。
+  const longest = Math.max(...Array.from(labels.keys(), label => label.length));
+  for (const prefix of value.split(/[：:]/).slice(0, -1)) {
+    const text = prefix.trimEnd().replace(/[】\]]$/, '');
+    let key = '', matched = '';
+    for (let i = text.length - 1; i >= 0 && key.length < longest; i--) {
+      if (/\s/.test(text[i])) continue;
+      key = text[i] + key;
+      if (i && !/[\s，,。；;、（）()【】\[\]]/.test(text[i - 1])) continue;
+      if (labels.has(key)) matched = labels.get(key)!;
+    }
+    if (matched) return matched;
   }
   return '';
 }
@@ -71,7 +102,13 @@ export function rank(name: string, file: string) {
   ];
   return patterns.filter((p) => p.test(file)).length;
 }
-export function evidence(raw: string, src: Source[], labels: string[]) {
+export function evidence(
+  raw: string,
+  src: Source[],
+  labels: string[],
+  fields: Field[] = labels.map((label, row) => ({ row, label, role: '', reuseKey: '' })),
+  wholeIdentity: (index: number) => boolean = () => false,
+) {
   const data = JSON.parse(
     raw
       .trim()
@@ -91,6 +128,10 @@ export function evidence(raw: string, src: Source[], labels: string[]) {
     if (!v || v.length > 1500 || !q.includes(v) || q.length > 2000 || q.includes('〔第 ')) continue;
     const where = s.text.indexOf(q);
     if (where < 0) continue;
+    const role = fields[r.index]?.role;
+    const sourceRole = role && roleBefore(s.text, where + q.indexOf(v));
+    if (sourceRole && sourceRole !== role) continue;
+    if (nameFieldConflict(fields, r.index, v) && !wholeIdentity(r.index)) continue;
     const page = s.text
       .slice(0, where)
       .match(/〔第 \d+ 页〕/g)

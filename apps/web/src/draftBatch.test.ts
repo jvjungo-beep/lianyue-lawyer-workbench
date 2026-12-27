@@ -108,6 +108,54 @@ test('并列主体短注不跨代理人、其他角色、其他栏位及一般�
   }
 });
 
+test('M7-22 名称两侧的身份短注、以及连接和连续三人均逐栏核对，下一角色可独立分享', () => {
+  for (const names of [
+    '原告：【姓名】以及【单位名称】',
+    '原告：【姓名】（自然人）、（法人）【单位名称】',
+    '原告：（自然人）【姓名】以\n及（法人）【主体全称】',
+    '原告(自然人):【姓名】（自然人），以及【名称】(法人)',
+    '原告：【　】（自然人）与（法人）【名称】',
+  ]) {
+    const multi = doc('多人', [names + '及（非法人组织）【主体名称】以及被告：【姓名】，委托代理人：【姓名】', '【案号】']);
+    const one = doc('单人', ['原告：【姓名】', '被告：【姓名】', '【案号】']);
+    multi.values = ['甲', '乙公司', '丙组织', '丁', '代理人', '本号'];
+    const table = compareDocs([multi]);
+    const people = table.find(r => r.title === '原告 · 主体')!.items;
+    assert.deepEqual(people.map(entry => entry.value), ['甲', '乙公司', '丙组织'], names);
+    assert(people.every(entry => !entry.key && entry.reuseNote), names);
+    assert.deepEqual(table.find(r => r.title === '被告 · 主体')?.items.map(e => e.value), ['丁']);
+    assert.deepEqual(share([multi, one], 0)[1].values, ['', '丁', '本号']);
+    one.values = ['戊', '己', '本号'];
+    assert.deepEqual(share([one, doc('空', multi.lines)], 0)[1].values, ['', '', '', '己', '', '本号']);
+  }
+});
+
+test('M7-22 并列第二人继承同一案件范围，不因逗号将外案人员当本案唯一主体', () => {
+  const pair = doc('另案', ['另案：原告：【姓名】（自然人），（法人）【姓名】以及（自然人）被告：【姓名】']);
+  pair.values = ['外甲', '外乙', '丙'];
+  const target = doc('本案', ['原告：【姓名】', '被告：【姓名】']);
+  assert.deepEqual(share([pair, target], 0)[1].values, ['', '']);
+  assert.deepEqual(compareDocs([pair]).find(r => r.title === '被告 · 主体')?.items.map(e => e.value), ['丙']);
+});
+
+test('M7-22 相邻名称可带本案注记和明示栏名，分号或斜线不能证明唯一主体', () => {
+  for (const line of [
+    '原告：【姓名】（本案）、【单位名称】（本案）',
+    '原告：【姓名】、单位名称：【单位名称】',
+    '原告：姓名：【姓名】以及（法人）单位名称：【单位名称】',
+    '原告：【姓名】；【单位名称】',
+    '原告：【姓名】/【单位名称】',
+  ]) {
+    const source = doc('来源', [line, '【案号】']);
+    source.values = ['甲', '乙公司', '本号'];
+    const target = doc('单人', ['原告：【姓名】', '【案号】']);
+    assert.deepEqual(share([source, target], 0)[1].values, ['', '本号'], line);
+    const people = compareDocs([source]).find(r => r.title === '原告 · 主体')!.items;
+    assert.deepEqual(people.map(e => e.value), ['甲', '乙公司'], line);
+    assert(people.every(e => !e.key && e.reuseNote));
+  }
+});
+
 test('原审和另案字段不作为本案补填的来源或目标', () => {
   const a = doc('甲', ['案号：【案号】', '法院：【法院全称】']);
   a.values = ['本案号', '本院'];
@@ -296,6 +344,19 @@ test('只要已切换整段身份就跳过整行，不把其他案号当本案�
   a.values = ['原名', '案号'];
   a.parties[0] = ['整段'];
   assert.deepEqual(share([a, b], 0)[1].values, ['', '']);
+});
+
+test('M7-23 核对来源及目标各自的独立栏，保留姓名原文和手填地址，仅分享独立案号', () => {
+  const a = doc('来源', ['原告：【姓名】，金额：【金额】元', '【案号】']);
+  const b = doc('目标', ['原告：【姓名】，住所地：【住所地】，联系部门：【联系部门】', '【案号】']);
+  b.values[1] = '甲街';
+  for (const value of ['甲（曾用名：乙）住所地：乙街', '甲（住 所 地：乙街）',
+    '甲(曾用名:乙)联 系 部 门:财务', '甲【办公地址：乙街】']) {
+    a.values = [value, '100', '本号'];
+    const docs = share([a, b], 0);
+    assert.deepEqual(docs[0].values, [value, '100', '本号']);
+    assert.deepEqual(docs[1].values, ['', '甲街', '', '本号']);
+  }
 });
 
 test('批量离开 dirty 聚合 values、parties 和已核对版本，空白未处理文书不提示', () => {
