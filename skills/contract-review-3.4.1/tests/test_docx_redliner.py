@@ -509,6 +509,9 @@ class Redline(unittest.TestCase):
         fields = [pair, date]
         designated = '乙方指定的签署人为应晓梅。'
         signer = '乙方（签字）应晓梅'
+        appointment = '甲方指定应清宁为本合同签署人。'
+        appointed = '甲方（签字）应清宁'
+        duty = '甲方（签字）应付款。'
         additions = ['双方应保存送达记录。', '双方应核对收件地址。']
         # Mark the final substantive sentence and the first field independently
         # of the plan. Some originals need a split, others have no fields at all.
@@ -538,6 +541,17 @@ class Redline(unittest.TestCase):
             ('本合同约定的应付款为五元。\n乙方（签字）应付款。', fields, False),
             ('乙方指定的签署人为应付。\n乙方（签字）应付款。', ['乙方（签字）应付'], False),
             ('乙方（签字）即付清。', ['甲方（盖章）合成公司', '乙方（签字）顾晓梅'], False),
+            (appointment, [appointed], False),
+            (appointment + '\n' + duty, [appointed], False),
+            (appointment + '\n' + duty, [appointed + '；乙方（签字）郑亮', date], True),
+            ('乙方签署人：时云舒\n双方应共同核对交货清单。', ['乙方（签字）时云舒'], False),
+            ('双方应核对本月应付款。\n' + duty, [], False),
+            ('乙方委托时云舒作为本协议的签字人。', ['乙方（签字）时云舒', date], False),
+            ('受托方指定时一平作为其签约代表。', ['受托方（签字）时一平'], False),
+            ('甲方授权应清宁担任本合同项下的授权代表。', ['授权代表（签名）应清宁'], False),
+            ('甲方指定应清宁作为本合同甲方的签署代表。', [appointed, date], False),
+            ('乙方指定的本协议签署人为时云舒。', ['乙方（签字）时云舒'], False),
+            ('甲方指定应付款为本合同的履行条件。\n' + duty, [], False),
         ]
         for i, (clause, tail, inline) in enumerate(cases):
             for count in (1, 2):
