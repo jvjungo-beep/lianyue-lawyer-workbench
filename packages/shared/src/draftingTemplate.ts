@@ -7,9 +7,14 @@ export function isDraftingTemplateDocType(value: unknown): value is DraftingTemp
 }
 
 export const DRAFTING_PARTY_ROLES = ['申请人', '被申请人', '原告', '被告', '上诉人', '被上诉人', '申请执行人', '被执行人'] as const;
-// 整段和逐栏共用角色文字匹配。Word 制表符可拆开角色文字，不改显示原文。
-export const DRAFTING_PARTY_ROLE_PATTERN = DRAFTING_PARTY_ROLES.map(role => [...role].join('\\t*')).join('|');
-const partyHead = new RegExp('^(' + DRAFTING_PARTY_ROLE_PATTERN + ')\\t*[：:]\\s*【([^【】\\n]*)】');
+// 每次只匹配一个 Word 段落。仅角色内部兼容软换行、缩进和制表，原文和字段坐标不变。
+export const DRAFTING_PARTY_ROLE_PATTERN = [...DRAFTING_PARTY_ROLES]
+  .sort((a, b) => b.length - a.length)
+  .map(role => [...role].join('\\s*')).join('|');
+export function draftingRoleText(match: string) {
+  return match.replace(/\s/g, '');
+}
+const partyHead = new RegExp('^(' + DRAFTING_PARTY_ROLE_PATTERN + ')\\s*[：:]\\s*【([^【】\\n]*)】');
 const partyName = /^(?:姓名|名称|姓名或名称|姓名或者名称|单位名称|主体全称|主体名称|身份信息|完整身份信息)?$/;
 const partyDetail = /^(?:性别|民族|出生日期|出生年月日|身份证号(?:码)?|公民身份号码|证件号码|统一社会信用代码|住所地?|住址|地址|联系地址|联系方式|联系电话|电话|法定代表人|负责人)$/;
 
@@ -17,6 +22,8 @@ const partyDetail = /^(?:性别|民族|出生日期|出生年月日|身份证号
 export function draftingWholePartyRole(line: string): string {
   const head = partyHead.exec(line);
   if (!head || !partyName.test(head[2].trim())) return '';
+  // 普通空格只能辅助认出逐栏角色，不能据此扩大整段覆盖范围。
+  if (/[^\S\t\r\n]/.test(head[0].split(/[：:]/, 1)[0])) return '';
   const seen = new Set<string>();
   for (const part of line.slice(head[0].length).split(/[，,；;。、]/)) {
     if (!part.trim()) continue;
@@ -27,7 +34,7 @@ export function draftingWholePartyRole(line: string): string {
     if (!partyDetail.test(field) || (label && label !== field) || seen.has(field)) return '';
     seen.add(field);
   }
-  return head[1].replace(/\t/g, '');
+  return draftingRoleText(head[1]);
 }
 
 function officialTemplateName(fileName: string) {

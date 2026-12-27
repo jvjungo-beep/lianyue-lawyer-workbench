@@ -312,6 +312,8 @@ export function Fill({
   const [referenceDirty, setReferenceDirty] = useState(false);
   const [personalDirty, setPersonalDirty] = useState(false);
   const fields = fieldsFor(lines, current);
+  const wholeRole = (row: number) =>
+    item.fieldOnlyRows?.includes(row) ? '' : draftingWholePartyRole(lines[row] || '');
   const [values, set] = useState(() => batch?.values ?? fields.map((f) => f.value)),
     [ok, confirmScope] = useState(batch?.checked ?? false),
     [err, error] = useState(''),
@@ -369,7 +371,7 @@ export function Fill({
   const required = true;
   const [parties, replaceParties] = useState<Record<string, string[]>>(() =>
     Object.fromEntries(
-      Object.entries(batch?.parties ?? {}).filter(([row]) => draftingWholePartyRole(lines[Number(row)] || '')),
+      Object.entries(batch?.parties ?? {}).filter(([row]) => wholeRole(Number(row))),
     ),
   );
   const missing =
@@ -562,6 +564,7 @@ export function Fill({
           />
           <EvidencePanel
             key={JSON.stringify([item.id, current?.caseId])}
+            fieldOnlyRows={item.fieldOnlyRows}
             styles={[...styles, ...personal]}
             pending={locked}
             onDirtyChange={setEvidenceDirty}
@@ -586,8 +589,11 @@ export function Fill({
           </div>
           <div ref={sheet} className="tc-sheet">
             <small>按原文填写 · 表格按单元格顺序显示 · 最终版式请看 Word</small>
+            {Array.from(new Set(fields.map(f => f.reuseNote).filter(Boolean))).map(note => (
+              <small key={note}>第 {fields.flatMap((f, i) => f.reuseNote === note ? [i + 1] : []).join('、')} 项{note}</small>
+            ))}
             {lines.map((line, row) => {
-              const role = draftingWholePartyRole(line);
+              const role = wholeRole(row);
               const wholeParties = role ? parties[row] : undefined;
               if (wholeParties) {
                 cursor += fields.filter((f) => f.row === row).length;

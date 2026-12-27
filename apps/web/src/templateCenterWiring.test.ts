@@ -139,6 +139,17 @@ test('Fill 仅在纯身份段兼容角色头制表符，逐栏审校仍保留原
   }
 });
 
+test('M7-24 同样显示为换行的两行，字面换行只逐栏，Word 软分隔允许整段', async () => {
+  const { readDraftInputs } = await import('./templateCenter');
+  const lines = ['被\n申请人：【姓名】', '被\n申请人：【姓名】'];
+  const { templates } = await readDraftInputs([item('other', '模板')], null,
+    async () => ({ lines, fieldOnlyRows: [0] }), async () => { throw Error('不应读取概况'); });
+  const html = await renderFill(templates[0].item, lines);
+  assert.equal(html.match(/单位 \/ 多主体整段填写/g)?.length, 1);
+  assert.match(html, /aria-label="姓名 1"/);
+  assert.match(html, /aria-label="姓名 2"/);
+});
+
 test('Fill 生成 pending 时锁定主体、材料、两类风格与核对框，普通字段保持禁用', async () => {
   const lines = ['原告：【　】', '事实与理由：【　】'];
   const template = item('other', '民事起诉状');

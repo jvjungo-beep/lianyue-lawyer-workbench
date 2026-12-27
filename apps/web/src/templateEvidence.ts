@@ -1,4 +1,4 @@
-import { DRAFTING_PARTY_ROLES, DRAFTING_PARTY_ROLE_PATTERN, draftingWholePartyRole } from '@litigation/shared';
+import { DRAFTING_PARTY_ROLES, DRAFTING_PARTY_ROLE_PATTERN, draftingRoleText, draftingWholePartyRole } from '@litigation/shared';
 
 export type Source = { name: string; text: string; docId?: string };
 export type Hit = { index: number; value: string; quote: string; location: string; source: number };
@@ -6,17 +6,17 @@ export const TEMPLATE_PARTY_ROLES = DRAFTING_PARTY_ROLES;
 const leadingRole = new RegExp('^(' + DRAFTING_PARTY_ROLE_PATTERN + ')\\s*[：:]\\s*【');
 const adjacentRole = new RegExp('(' + DRAFTING_PARTY_ROLE_PATTERN + ')\\s*[：:]\\s*$');
 export function roleAt(line: string) {
-  return leadingRole.exec(line)?.[1].replace(/\t/g, '') || '';
+  return draftingRoleText(leadingRole.exec(line)?.[1] ?? '');
 }
 
 /** Identify the role label immediately before this placeholder, never a signature/caption role. */
 export function roleBefore(line: string, offset: number) {
   const before = line.slice(0, offset);
-  // 先匹配完整角色再检查左侧边界，不能在“被\t申请人”的制表符处退回匹配“申请人”。
+  // 先匹配完整角色再检查左侧边界，不能在“被”后的软换行处退回匹配另一方。
   const match = adjacentRole.exec(before);
   if (!match || (match.index && !/(?:[\s，,。；;、：:]|】(?:及|与|和)?)$/.test(before.slice(0, match.index))))
     return '';
-  return match[1].replace(/\t/g, '');
+  return draftingRoleText(match[1]);
 }
 
 export function canUseWholePartyLine(line: string) {

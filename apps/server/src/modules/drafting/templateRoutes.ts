@@ -11,9 +11,10 @@ import {
 export function registerTemplateCenter(app: FastifyInstance) {
   const url = '/api/drafting/templates';
   app.get(url, async () => library(runtimeConfig.caseStorageRoot));
-  app.get<{ Params: { id: string } }>(url + '/:id', async (req) => ({
-    lines: loadTemplate(runtimeConfig.caseStorageRoot, req.params.id).lines,
-  }));
+  app.get<{ Params: { id: string } }>(url + '/:id', async (req) => {
+    const { lines, fieldOnlyRows } = loadTemplate(runtimeConfig.caseStorageRoot, req.params.id);
+    return fieldOnlyRows.length ? { lines, fieldOnlyRows } : { lines };
+  });
   app.post<{ Querystring: { category?: string; docType?: DraftingTemplateDocType } }>(url, async (req) => {
     const docType = req.query.docType;
     if (docType !== undefined && !isDraftingTemplateDocType(docType)) return fail('模板类型无效');

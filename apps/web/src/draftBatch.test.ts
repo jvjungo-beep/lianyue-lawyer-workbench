@@ -119,6 +119,18 @@ test('原审和另案字段不作为本案补填的来源或目标', () => {
   assert.deepEqual(share([a, c], 0)[1].values, ['本案号', '', '本院']);
 });
 
+test('M7-21 后置异案栏双向禁用分享，独立本案和手填仍保留', () => {
+  const local = doc('本案', ['【案号】', '【法院全称】', '原告：【姓名】']);
+  local.values = ['本号', '本院', '甲'];
+  const foreign = doc('另案', ['【案号】（案号系另案）', '【法院全称】（即原审法院）', '原告：【姓名】（即另案）']);
+  assert.deepEqual(share([local, foreign], 0)[1].values, ['', '', '']);
+  foreign.values = ['外号', '外院', '外人'];
+  assert.deepEqual(share([foreign, doc('空', local.lines)], 0)[1].values, ['', '', '']);
+  const mixed = doc('混合', [...foreign.lines, '本案案号：【案号】', '法院：【法院全称】']);
+  mixed.values[1] = '手写院';
+  assert.deepEqual(share([local, mixed], 0)[1].values, ['', '手写院', '', '本号', '本院']);
+});
+
 test('制表符隔开“被”字的完整身份只与同一角色分享姓名', () => {
   for (const role of ['申请人', '上诉人']) {
     const other = doc('另一方', [role + '：【姓名】']);
@@ -130,6 +142,30 @@ test('制表符隔开“被”字的完整身份只与同一角色分享姓名',
     assert.deepEqual(result[2].values, ['乙']);
     other.values = ['甲'];
     assert.deepEqual(share([other, doc('空稿', tabbed.lines)], 0)[1].values, ['', '']);
+  }
+});
+
+test('M7-24 同一段的软换行不切断角色，真分段各自识别，逐栏复用双向核对', () => {
+  for (const role of ['申请人', '上诉人']) {
+    for (const split of ['\n', '\r', '\t', '\n　\t', ' ']) {
+      const head = '被' + split + role + split + '：';
+      for (const detail of ['，金额：【金额】元。', '，住所地：【住所地】。']) {
+        const mixed = doc('来源', [head + '【姓名】' + detail]);
+        const opposite = doc('另一方', ['被', role + '：【姓名】']);
+        const same = doc('同方', ['被' + role + '：【姓名】']);
+        mixed.values = ['乙', detail.includes('金额') ? '120' : '乙街'];
+        const result = share([mixed, opposite, same], 0);
+        assert.deepEqual(result[1].values, ['']);
+        assert.deepEqual(result[2].values, ['乙']);
+        assert.deepEqual(compareDocs(result).find(r => r.title === '被' + role + ' · 主体')?.items.map(e => e.value), ['乙', '乙']);
+        opposite.values = ['甲'];
+        same.values = ['乙'];
+        const target = doc('目标', mixed.lines);
+        target.values[1] = '手填';
+        assert.deepEqual(share([opposite, target], 0)[1].values, ['', '手填']);
+        assert.deepEqual(share([same, target], 0)[1].values, ['乙', '手填']);
+      }
+    }
   }
 });
 

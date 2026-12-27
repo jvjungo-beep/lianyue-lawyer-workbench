@@ -64,6 +64,38 @@ test('占位符跨片段且内部含分隔时，审校顺序与写回后的位�
   assert(body.includes('序号1</w:t><w:tab/><w:br/><w:t>100.00元。'));
 });
 
+test('M7-24 旧模板软分隔保留原件坐标，整段身份恢复完整角色，混合段仍须逐栏', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ly7-old-role-'));
+  const para = '</w:t></w:r></w:p><w:p><w:r><w:t>';
+  const literal = installTemplate(root, '不同换行.docx', '示例',
+    doc('被\n申请人：【姓名】' + para + '被</w:t><w:br/><w:t>申请人：【姓名】'));
+  assert.deepEqual(loadTemplate(root, literal.id).fieldOnlyRows, [0]);
+  for (const role of ['申请人', '上诉人']) {
+    for (const control of ['br', 'cr', 'tab', 'ptab']) {
+      const sep = '</w:t><w:' + control + '/><w:t>';
+      const display = control.endsWith('tab') ? '\t' : '\n';
+      const head = '被' + sep + role + sep + '：';
+      const data = doc(head + '【姓名】，住所地：【住所地】。' + para + head +
+        '【姓</w:t></w:r><w:r><w:t>名】，1' + sep + '【金额】元。' + para + '被' + para + role + '：【姓名】');
+      const { id } = installTemplate(root, '样本.docx', '示例', data);
+      const file = join(root, '.letter-drafts', 'templates', id + '.json');
+      const saved = JSON.parse(readFileSync(file, 'utf8'));
+      const old = JSON.stringify({ ...saved, lines: saved.lines.map((s: string) => s.replace(/\s/g, '')) });
+      writeFileSync(file, old);
+      const shown = '被' + display + role + display + '：';
+      assert.deepEqual(loadTemplate(root, id).lines, [
+        shown + '【姓名】，住所地：【住所地】。', shown + '【姓名】，1' + display + '【金额】元。', '被', role + '：【姓名】',
+      ]);
+      const values = ['', '', '乙', '120', '甲'];
+      const xml = strFromU8(unzipSync(renderTemplate(data, values, { 0: ['乙，住所地：乙街'] }))[key]);
+      assert(xml.includes('被' + role + '：乙，住所地：乙街'));
+      assert(xml.includes(head + '乙</w:t></w:r><w:r><w:t>，1' + sep + '120元。' + para + '被' + para + role + '：甲'));
+      assert.throws(() => renderTemplate(data, values, { 1: ['不可整段覆盖'] }), status400);
+      assert.equal(readFileSync(file, 'utf8'), old);
+    }
+  }
+});
+
 test('旧模板按已校验的原件恢复显示行，不覆盖缓存，不改文书类型与数量', () => {
   const root = mkdtempSync(join(tmpdir(), 'ly7-old-breaks-'));
   const data = doc('1</w:t><w:tab/><w:t>【金额】元</w:t><w:cr/><w:t>2、【金额】元');
