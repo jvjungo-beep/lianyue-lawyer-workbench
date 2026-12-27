@@ -144,3 +144,38 @@ test('预检后自选目录被替换、案件被换主或条件残缺，档案�
   assert.deepEqual(after.manual, before.manual);
   assert.deepEqual(after.docs, before.docs);
 });
+
+test('M5-38 每个合并读取点返回后交换案卷，最终写档不得沿已换主的路径落笔', () => {
+  let total = 0;
+  // 正常对照先测出本次实现的读取次数，再逐次在读后、写前切换。不能只覆盖首次读取。
+  for (let at = 0; at <= total; at++) {
+    const a = fixture(), b = fixture();
+    const other = b.state();
+    let reads = 0;
+    const read = fs.readFileSync;
+    fs.readFileSync = ((file, options) => {
+      const result = read(file, options);
+      if (file === a.disk && ++reads === at) {
+        fs.renameSync(a.rootPath, a.rootPath + '-原甲');
+        fs.renameSync(b.rootPath, a.rootPath);
+      }
+      return result;
+    }) as typeof read;
+    try {
+      const save = () => updateCaseProfile(a.id, { court: '合成新院' }, {
+        expectedDirectory: a.expectedDirectory, expectedProfile: { court: a.profile.court }
+      });
+      if (!at) {
+        assert.equal(save()?.court, '合成新院');
+        total = reads;
+        assert.ok(total > 0);
+      } else {
+        assert.throws(save, { statusCode: 409 });
+        assert.ok(reads >= at);
+      }
+    } finally {
+      fs.readFileSync = read;
+    }
+    if (at) assert.deepEqual(a.state().files, other.files);
+  }
+});
