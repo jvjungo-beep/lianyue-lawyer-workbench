@@ -248,12 +248,12 @@ export function recoverInterruptedReview(
   const journal: PublishedWrite[] = [];
   previous.status = 'interrupted';
   previous.error = next ? '启动新批次前发现遗留运行，已按中断处理；请核对原批次检查点与成果'
-    : '服务重启后发现的遗留运行已标记中断；已完成检查点保留，可从同一冻结快照续阅';
+    : '服务重启后，本批次已标记为中断，检查点已保留。另启新批次后不能再续阅本批次。';
   previous.updatedAt = new Date().toISOString();
   previous.progress = {
     completed: previous.files.filter(f => f.included && f.state === 'completed').length,
     total: previous.files.filter(f => f.included).length,
-    action: next ? '遗留运行已中断，已另启新批次' : '遗留运行已中断，可续阅',
+    action: next ? '遗留运行已中断，已另启新批次' : '阅卷已中断，只有本批次仍是当前批次时才能续阅',
     updatedAt: previous.updatedAt
   };
   try {
