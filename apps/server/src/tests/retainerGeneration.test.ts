@@ -1064,6 +1064,108 @@ test('M5-27、33 旧链接按已展示的同号补件保护，换案和等长换
   }
 });
 
+test('M5-27、33 同号重登记不更换生成版本，当前预览只读指定的登记稿', async (t) => {
+  const { default: Fastify } = await import('fastify');
+  const { registerSystemRoutes } = await import('../routes/system.js');
+  const { registerTemplateRoutes } = await import('../routes/templates.js');
+  const { registerCasesAndDashboardRoutes } = await import('../routes/casesAndDashboard.js');
+  const { templateGenerationRecordsDir } = await import('../templateRegistry.js');
+  const app = Fastify();
+  t.after(() => app.close());
+  registerSystemRoutes(app);
+  registerTemplateRoutes(app);
+  registerCasesAndDashboardRoutes(app);
+  const db = getDb();
+  for (const generate of [generateRetainerDocuments, generateRetainer342Documents]) {
+    for (const marked of [true, false]) {
+      const { profile: { caseId }, rootPath } = newCase();
+      const [file] = (await generate({ ...civilRequest(caseId), documentKinds: ['law_firm_letter'] })).files;
+      const [doc] = listDocuments(caseId);
+      const [record] = listTemplateGenerationRecords(caseId, rootPath);
+      const id = marked ? doc.id : doc.id.replace('doc_retainer_', 'doc_');
+      if (!marked) db.prepare('UPDATE documents SET id=? WHERE id=?').run(id, doc.id);
+      const source = path.join(rootPath, file.relPath);
+      const bytes = fs.readFileSync(source);
+      const history = path.join(templateGenerationRecordsDir(rootPath), 'old.json');
+      const json = JSON.stringify(record).replaceAll(doc.id, id);
+      fs.mkdirSync(path.dirname(history), { recursive: true });
+      fs.writeFileSync(history, json);
+      const output = JSON.parse(json).outputFiles[0];
+      const setDigest = (sha256?: string) => db.prepare('UPDATE template_generation_records SET output_files_json=? WHERE id=?')
+        .run(JSON.stringify([{ ...output, sha256 }]), record.id);
+      setDigest('坏摘要');
+      const base = '/api/documents/' + id;
+      const preview = base + '/docx-preview';
+      const original = output.downloadUrl;
+      const get = (url: string) => app.inject({ url });
+      const list = async () => (await get('/api/cases/' + caseId + '/template-generations')).json().records[0].outputFiles[0];
+      const receipts = () => db.prepare('SELECT * FROM retainer_download_evidence WHERE document_id=?').all(id);
+      assert.deepEqual((await get(original)).rawPayload, bytes);
+      if (generate === generateRetainer342Documents) assert.equal((await list()).sha256, doc.sha256);
+      const saved = await app.inject({ method: 'PUT', url: base + '/word-content',
+        payload: { text: '手工保留的新稿', expectedSha: doc.sha256 } });
+      assert.equal(saved.statusCode, 200, saved.body);
+      const { document: current, backupPath } = saved.json();
+      const edit = fs.readFileSync(source);
+      assert.equal(current.id, id);
+      assert.notEqual(current.sha256, doc.sha256);
+      assert.deepEqual(fs.readFileSync(path.resolve(rootPath, backupPath)), bytes);
+      const before = receipts();
+      const query = 'currentSha=' + current.sha256;
+      const peer = newCase().rootPath;
+      fs.mkdirSync(path.dirname(path.join(peer, file.relPath)), { recursive: true });
+      fs.writeFileSync(path.join(peer, file.relPath), edit);
+      fs.renameSync(rootPath, rootPath + '-换址');
+      fs.renameSync(peer, rootPath);
+      assert.equal((await get(preview + '?' + query)).statusCode, 409);
+      fs.renameSync(rootPath, peer);
+      fs.renameSync(rootPath + '-换址', rootPath);
+      for (const digest of ['坏摘要', undefined, doc.sha256]) {
+        setDigest(digest);
+        for (const url of [original, base + '/raw', preview, original + '&' + query,
+          preview + '?currentSha=' + doc.sha256, preview + '?' + query + '&' + query,
+          preview + '?currentSha=', preview + '?currentSha=bad', preview + '?' + query + '&download=1']) {
+          assert.equal((await get(url)).statusCode, 409, url);
+        }
+        assert.deepEqual((await get(preview + '?' + query)).rawPayload, edit);
+        assert.equal((await list()).sha256, doc.sha256);
+        assert.deepEqual(receipts(), before);
+      }
+      setDigest();
+      fs.renameSync(history, history + '.offline');
+      assert.equal((await get(original)).statusCode, 409);
+      assert.deepEqual((await get(preview + '?' + query)).rawPayload, edit);
+      assert.deepEqual(receipts(), before);
+      assert.equal((await list()).downloadUrl, marked ? original : undefined);
+      assert.deepEqual(receipts(), before);
+      fs.renameSync(history + '.offline', history);
+      fs.writeFileSync(source, bytes);
+      assert.equal((await get(preview + '?' + query)).statusCode, 409);
+      const back = await app.inject({ method: 'POST', url: '/api/cases/' + caseId + '/register-file',
+        payload: { relPath: file.relPath, previewOnly: true } });
+      assert.equal(back.statusCode, 200, back.body);
+      assert.equal(back.json().document.id, id);
+      assert.deepEqual((await get(original)).rawPayload, bytes);
+      assert.equal((await get(preview + '?' + query)).statusCode, 409);
+      // 同批旧索引仅有路径和摘要时仍可核实版本。两条有效旧依据相互冲突则不能择一。
+      fs.writeFileSync(history, JSON.stringify({ ...record, outputFiles: [{ relPath: file.relPath, sha256: doc.sha256 }] }));
+      assert.deepEqual((await get(original)).rawPayload, bytes);
+      fs.writeFileSync(history, json);
+      fs.writeFileSync(history + '.json', json.replace(doc.sha256, current.sha256));
+      assert.equal((await get(original)).statusCode, 409);
+      assert.equal(fs.readFileSync(history, 'utf8'), json);
+      const ordinary = '自有新稿.docx';
+      fs.writeFileSync(path.join(rootPath, ordinary), edit);
+      const registration = await app.inject({ method: 'POST', url: '/api/cases/' + caseId + '/register-file',
+        payload: { relPath: ordinary, previewOnly: true } });
+      const plain = '/api/documents/' + registration.json().document.id;
+      for (const route of ['/raw?download=1', '/docx-preview', '/docx-preview?currentSha=bad']) {
+        assert.deepEqual((await get(plain + route)).rawPayload, edit);
+      }
+    }
+  }
+});
+
 test('M5-27 升级后首次读取旧号，无需先列表，失败不认领，恢复原件后下载和预览均可用', async (t) => {
   const { default: Fastify } = await import('fastify');
   const { registerSystemRoutes } = await import('../routes/system.js');
