@@ -419,9 +419,6 @@ function timestampForName(): string {
 
 class ReviewTargetChanged extends Error {}
 
-// 删除同一固定目录内的临时别名时，向 N5 明确证明唯一保留的硬链接。
-const discardAlias: (file: string, version: string, bytes: Buffer | string, retainedLink: string) => void = discardVerifiedSyncFile;
-
 function reviewParent(root: string, rel: string, expected?: fs.Stats) {
   const dir = path.posix.dirname(rel);
   const checked = inspectReviewCasePath(root, dir, 'directory')!;
@@ -466,7 +463,7 @@ function publishMarkdown(root: string, rel: string, content: string | Buffer, ex
         fs.linkSync(target, backup);
         if (current(backup) !== prior) throw new Error('旧稿备份已变化，请核对同目录隐藏件');
         backed = true;
-        try { discardAlias(target, prior, previous, backup); }
+        try { discardVerifiedSyncFile(target, prior, previous, backup); }
         catch (error) {
           if (current(target) && current(target) !== prior) throw new ReviewTargetChanged();
           throw error;
@@ -494,11 +491,12 @@ function publishMarkdown(root: string, rel: string, content: string | Buffer, ex
       try {
         if (backed) {
           if (!current(target)) atomicPublishImmutableFile(path.join(dir, name), previous!, check);
-          if (current(target) === prior) discardAlias(backup, prior!, previous!, target);
+          if (current(target) === prior) discardVerifiedSyncFile(backup, prior!, previous!, target);
           else discardVerifiedSyncFile(backup, prior!, previous!);
         }
       } finally {
         // 公开名建链后也可能立即被原地编辑。只在同一持有实体仍有公开名时移除临时别名。
+        let saved: { alias: string; edited: Buffer } | undefined;
         try {
           const stat = fs.fstatSync(held, { bigint: true });
           const alias = syncFileIdentity(stat);
@@ -506,10 +504,13 @@ function publishMarkdown(root: string, rel: string, content: string | Buffer, ex
               alias !== version && current(target) === alias) {
             const edited = fs.readFileSync(held);
             if (current(target) !== alias) throw new Error('人工稿位置已变化，请核对临时别名');
-            discardAlias(tmp, alias, edited, target);
-          } else if (current(target) === version) discardAlias(tmp, version, digest, target);
-          else discardVerifiedSyncFile(tmp, version, digest);
+            saved = { alias, edited };
+          }
         } finally { fs.closeSync(held); }
+        // N5 按实体、链接数和内容复核，清理时不能仍持有本次发布自己的普通读句柄。
+        if (saved) discardVerifiedSyncFile(tmp, saved.alias, saved.edited, target);
+        else if (current(target) === version) discardVerifiedSyncFile(tmp, version, digest, target);
+        else discardVerifiedSyncFile(tmp, version, digest);
       }
     }
   });

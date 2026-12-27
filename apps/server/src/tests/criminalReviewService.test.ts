@@ -804,6 +804,8 @@ test('M6-48 排他发布和撤回均保留独立编辑，换出物与系统原�
     } else {
       assert.equal(result.artifactFiles.defense, target);
       assert.notEqual(fs.readFileSync(file, 'utf8'), original);
+      assert.equal(fs.statSync(file).nlink, 1);
+      assert.deepEqual(fs.readdirSync(path.dirname(file)).filter(name => /^\.(?:cleanup|criminal-review)-/.test(name)), []);
     }
     for (const item of result.artifacts) {
       const body = fs.readFileSync(path.join(rootPath, item.relPath), 'utf8');
