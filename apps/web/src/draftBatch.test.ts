@@ -133,6 +133,28 @@ test('制表符隔开“被”字的完整身份只与同一角色分享姓名',
   }
 });
 
+test('姓名与金额同段时，制表符分隔的完整角色只双向分享给同一方', () => {
+  for (const role of ['申请人', '上诉人']) {
+    const mixed = doc('混合段', ['被\t' + role + '：【姓名】，金额：【金额】元。', '案号：【案号】']);
+    mixed.values = ['乙方', '120', '同案003'];
+    const other = doc('另一方', [role + '：【姓名】', '案号：【案号】']);
+    const same = doc('同角色', ['被' + role + '：【姓名】', '案号：【案号】']);
+    const result = share([mixed, other, same], 0);
+    assert.deepEqual(result[0].values, ['乙方', '120', '同案003']);
+    assert.deepEqual(result[1].values, ['', '同案003']);
+    assert.deepEqual(result[2].values, ['乙方', '同案003']);
+    const rows = compareDocs(result);
+    assert.deepEqual(rows.find(r => r.title === '被' + role + ' · 主体')?.items.map(i => i.value), ['乙方', '乙方']);
+    assert.deepEqual(rows.find(r => r.title === role + ' · 主体')?.items.map(i => i.value), ['']);
+    const target = doc('空白姓名', mixed.lines);
+    target.values[1] = '88';
+    other.values = ['甲方', '同案003'];
+    same.values = ['乙方', '同案003'];
+    assert.deepEqual(share([other, target], 0)[1].values, ['', '88', '同案003']);
+    assert.deepEqual(share([same, target], 0)[1].values, ['乙方', '88', '同案003']);
+  }
+});
+
 test('批量初始化与双向复用均跳过括号内的另案和原审字段，不影响同段本案字段', () => {
   const profile = { court: '本院', caseNumber: '本号' };
   const current = doc('本案', ['法院：【法院全称】', '案号：【案号】']);

@@ -7,9 +7,9 @@ export function isDraftingTemplateDocType(value: unknown): value is DraftingTemp
 }
 
 export const DRAFTING_PARTY_ROLES = ['申请人', '被申请人', '原告', '被告', '上诉人', '被上诉人', '申请执行人', '被执行人'] as const;
-// Word 制表符可以拆开角色文字或隔开冒号。只在纯身份段角色头兼容，不改显示原文。
-const partyRoles = DRAFTING_PARTY_ROLES.map(role => [...role].join('\\t*')).join('|');
-const partyHead = new RegExp('^(' + partyRoles + ')\\t*[：:]\\s*【([^【】\\n]*)】');
+// 整段和逐栏共用角色文字匹配。Word 制表符可拆开角色文字，不改显示原文。
+export const DRAFTING_PARTY_ROLE_PATTERN = DRAFTING_PARTY_ROLES.map(role => [...role].join('\\t*')).join('|');
+const partyHead = new RegExp('^(' + DRAFTING_PARTY_ROLE_PATTERN + ')\\t*[：:]\\s*【([^【】\\n]*)】');
 const partyName = /^(?:姓名|名称|姓名或名称|姓名或者名称|单位名称|主体全称|主体名称|身份信息|完整身份信息)?$/;
 const partyDetail = /^(?:性别|民族|出生日期|出生年月日|身份证号(?:码)?|公民身份号码|证件号码|统一社会信用代码|住所地?|住址|地址|联系地址|联系方式|联系电话|电话|法定代表人|负责人)$/;
 

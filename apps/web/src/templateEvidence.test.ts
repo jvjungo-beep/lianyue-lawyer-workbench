@@ -22,6 +22,23 @@ test('document specific ranking and strict roles', () => {
   assert.equal(roleAt('被申请人：【姓名】'), '被申请人');
   assert.equal(roleAt('申请人（签名或者盖章）'), '');
 });
+
+test('混合段逐栏取完整角色，制表符不把长角色截成另一方，也不放宽签名和角色后缀', () => {
+  for (const role of ['被申请人', '被上诉人', '原告', '申请执行人']) {
+    const head = role.split('').join('\t') + '\t:';
+    const line = head + '【姓名】，金额：【金额】元。';
+    assert.equal(roleAt(line), role);
+    const fields = fieldsFor([line]);
+    assert.deepEqual(fields.map(f => f.role), [role, '']);
+    assert.equal(confirmedFieldKey(fields, 0, {}, '乙'), role + '/姓名');
+    assert.equal(confirmedFieldKey(fields, 1, {}, '120'), '');
+  }
+  const pair = fieldsFor(['申请人：【姓名】及被\t申请人：【姓名】，金额：【金额】元。']);
+  assert.deepEqual(pair.map(f => f.role), ['申请人', '被申请人', '']);
+  for (const head of ['再审被\t申请人：', '被\t上诉人（签名）：', '反诉原\t告：', '委托代理人：']) {
+    assert.equal(fieldsFor([head + '【姓名】，金额：【金额】元。'])[0].reuseKey, '', head);
+  }
+});
 test('整段身份不按姓名记忆，逐栏确认的姓名和同次填入的独立字段可复用', () => {
   const fields = fieldsFor(['原告：【姓名】，住所地：【住所地】', '案号：【案号】']);
   const parties = { 0: ['甲，住所地：虚构甲路'] };
