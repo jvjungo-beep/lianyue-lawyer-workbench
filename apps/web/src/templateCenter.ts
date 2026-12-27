@@ -137,18 +137,20 @@ export function fieldsFor(lines: string[], profile?: { caseNumber: string; court
   const roleCounts = new Map<string, number>();
   const fields = lines.flatMap((line, row) => {
     let previousNameRole = '';
-    return [...line.matchAll(/【[^【】\n]*】/g)].map((m) => {
+    const wholeRole = draftingWholePartyRole(line);
+    return [...line.matchAll(/【[^【】\n]*】/g)].map((m, index) => {
       const label = m[0].slice(1, -1).trim();
       const after = line.slice(m.index! + m[0].length);
       const before = line.slice(0, m.index);
       // 仅允许明确的主体类型短注夹在并列名称之间，代理人等其他说明仍隔断角色继承。
       const isName = isPartyNameLabel(label);
       const parallel = isName && /】\s*(?:[（(]\s*(?:自然人|法人|非法人组织)\s*[）)]\s*)?[、，,和与及]\s*$/.test(before);
-      const partyRole = roleBefore(line, m.index) || (parallel ? previousNameRole : '');
+      // 纯身份段优先取完整角色，避免将“被\t申请人”截为“申请人”。
+      const partyRole = (index === 0 && wholeRole) || roleBefore(line, m.index) || (parallel ? previousNameRole : '');
       previousNameRole = isName ? partyRole : '';
       if (partyRole) roleCounts.set(partyRole, (roleCounts.get(partyRole) || 0) + 1);
       // 住所仅在明确的单主体身份段内继承角色，代理人等后续姓名不得继承行首角色。
-      const role = partyRole || (label === '住所地' ? draftingWholePartyRole(line) : '');
+      const role = partyRole || (label === '住所地' ? wholeRole : '');
       const proseHint = /(事实与理由|事实|理由|依据|经过|请求事项|事项|财产线索|财产|说明)[：:]\s*$/.exec(before)?.[1];
       const hint =
         label ||

@@ -122,6 +122,23 @@ test('Fill 整段入口和核对文本都保留混合段的非身份字段', asy
     /单位 \/ 多主体整段填写/);
 });
 
+test('Fill 仅在纯身份段兼容角色头制表符，逐栏审校仍保留原分隔', async () => {
+  const { paragraphs } = await import('./draftAudit');
+  const template = item('other', '合成模板');
+  for (const head of ['原\t告：', '原告\t：', '原告：\t']) {
+    const line = head + '【姓名】，住所地：【住所地】。';
+    const html = await renderFill(template, [line]);
+    assert.match(html, /单位 \/ 多主体整段填写/);
+    assert.ok(html.includes(head));
+    const lines = [line, '1\t【金额】元'];
+    assert.deepEqual(paragraphs(lines, ['甲', '甲街', '100'], {}), [head + '甲，住所地：甲街。', '1\t100元']);
+    assert.deepEqual(paragraphs(lines, ['', '', '100'], { 0: ['乙，住所地：乙街。'] }),
+      ['原告：乙，住所地：乙街。', '1\t100元']);
+    for (const mixed of [head + '【姓名】，金额：【金额】元', head + '【姓名】、【单位名称】'])
+      assert.doesNotMatch(await renderFill(template, [mixed]), /单位 \/ 多主体整段填写/);
+  }
+});
+
 test('Fill 生成 pending 时锁定主体、材料、两类风格与核对框，普通字段保持禁用', async () => {
   const lines = ['原告：【　】', '事实与理由：【　】'];
   const template = item('other', '民事起诉状');

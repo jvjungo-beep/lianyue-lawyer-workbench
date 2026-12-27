@@ -651,7 +651,8 @@ export function Fill({
                           identities(row, [
                             existing
                               ? line
-                                  .slice(role.length + 1)
+                                  // 角色头可含制表符，保留首个身份槽起的实际内容。
+                                  .slice(line.indexOf('【'))
                                   .replace(/【[^】]*】/g, () => values[i++] || '【待核实】')
                               : '',
                           ]);

@@ -379,6 +379,24 @@ test('整段身份不能掩盖非身份栏、重复角色或不确定内容，�
   assert.match(xml, /原告：甲.*原告：乙/);
 });
 
+test('仅纯身份段接受角色内和冒号前的 Word 制表符，逐栏保留制表且整段角色完整', () => {
+  const tab = '</w:t><w:tab/><w:t>';
+  for (const head of ['原\t告：', '原告\t：', '原告：\t', '被\t申请人\t:', '申\t请\t执行人\t：']) {
+    const role = head.replace(/[\t：:]/g, '');
+    const line = head + '【姓名】，住所地：【住所地】。';
+    const source = doc(line.replaceAll('\t', tab));
+    assert.deepEqual(parseTemplate(source), [line]);
+    const separate = strFromU8(unzipSync(renderTemplate(source, ['甲', '甲街']))[key]);
+    assert.ok(separate.includes(head.replaceAll('\t', tab) + '甲，住所地：甲街。'));
+    const whole = strFromU8(unzipSync(renderTemplate(source, ['', ''], { 0: ['乙，住所地：乙街。'] }))[key]);
+    assert.ok(whole.includes('<w:t>' + role + '：乙，住所地：乙街。</w:t>'));
+    for (const tail of ['【姓名】，金额：【金额】元', '【姓名】、【单位名称】', '【姓名】，被告：【姓名】'])
+      assert.throws(() => renderTemplate(doc(head.replaceAll('\t', tab) + tail), ['', ''], { 0: ['乙'] }), status400);
+  }
+  for (const head of ['原 告：', '原告 ：', '原\n告：', '原告\n：', '反诉原\t告：'])
+    assert.throws(() => renderTemplate(doc(head + '【姓名】'), [''], { 0: ['甲'] }), status400);
+});
+
 test('单一长角色前缀的完整身份段继续支持多方当事人整段替换', () => {
   for (const role of ['申请执行人', '被申请人', '被上诉人']) {
     const out = renderTemplate(doc(`${role}：【　】`), [''], { '0': ['甲', '乙'] });

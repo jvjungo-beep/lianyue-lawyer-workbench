@@ -119,6 +119,20 @@ test('原审和另案字段不作为本案补填的来源或目标', () => {
   assert.deepEqual(share([a, c], 0)[1].values, ['本案号', '', '本院']);
 });
 
+test('制表符隔开“被”字的完整身份只与同一角色分享姓名', () => {
+  for (const role of ['申请人', '上诉人']) {
+    const other = doc('另一方', [role + '：【姓名】']);
+    const same = doc('同角色', ['被' + role + '：【姓名】']);
+    const tabbed = doc('来源', ['被\t' + role + '\t：【姓名】，住所地：【住所地】。']);
+    tabbed.values = ['乙', '示例路'];
+    const result = share([tabbed, other, same], 0);
+    assert.deepEqual(result[1].values, ['']);
+    assert.deepEqual(result[2].values, ['乙']);
+    other.values = ['甲'];
+    assert.deepEqual(share([other, doc('空稿', tabbed.lines)], 0)[1].values, ['', '']);
+  }
+});
+
 test('批量初始化与双向复用均跳过括号内的另案和原审字段，不影响同段本案字段', () => {
   const profile = { court: '本院', caseNumber: '本号' };
   const current = doc('本案', ['法院：【法院全称】', '案号：【案号】']);

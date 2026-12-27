@@ -195,6 +195,15 @@ test('材料复用按角色限定住所，不能从代理人、角色后缀或�
   assert.deepEqual(keys('原告：【姓名】，被告：【姓名】，住所地：【住所地】'), ['原告/姓名', '被告/姓名', '']);
 });
 
+test('纯身份段角色内和冒号前的制表符不影响姓名、住所地复用键', () => {
+  for (const role of ['申请人', '被申请人', '原告', '被告', '上诉人', '被上诉人', '申请执行人', '被执行人']) {
+    for (const head of [role + '\t：', role.split('').join('\t') + '\t:', role + '：\t']) {
+      const fields = fieldsFor([head + '【姓名】，住所地：【住所地】。', '金额：【金额】元。']);
+      assert.deepEqual(fields.map(f => f.reuseKey), [role + '/姓名', role + '/住所地', ''], head);
+    }
+  }
+});
+
 test('单份预填和材料复用对其他案件的限定词使用相同判断，保留同段本案槽位', () => {
   const fields = fieldsFor([
     '本案案号：【案号】，原审案号：【案号】', '另案：【案号】', '原审法院：【法院全称】',
