@@ -119,6 +119,23 @@ test('冲突时同正文仍列出实际变化的表单项，同名材料内容�
   });
 });
 
+test('同名经办律师发生版本冲突时列出双方实存编号，不推定缺号旧稿', () => {
+  const saved = { body: '同一正文', lawyer: '同名甲', lawyerId: '历史编号' };
+  const local = { ...blankLetter(), ...saved, lawyerId: '本窗编号' };
+  assert.deepEqual(letterConflictDetails(saved, local), {
+    changed: [{ label: '经办律师名册编号', saved: '历史编号', local: '本窗编号' }],
+    materialsChanged: false,
+  });
+  assert.deepEqual(letterConflictDetails({ ...saved, lawyer: '异名乙' }, local).changed,
+    [{ label: '经办律师', saved: '异名乙', local: '同名甲' }]);
+  const legacy = { body: saved.body, lawyer: saved.lawyer };
+  assert.deepEqual(letterConflictDetails(legacy, local).changed, []);
+  assert.deepEqual(letterConflictDetails(saved, { ...local, lawyerId: '' }).changed, []);
+  assert.deepEqual(letterConflictDetails({ ...saved, lawyerId: ' ' }, local).changed, []);
+  assert.deepEqual(letterConflictDetails({ ...saved, lawyerId: local.lawyerId }, local).changed, []);
+  assert.deepEqual(letterConflictDetails({ ...saved, lawyer: '' }, { ...local, lawyer: '' }).changed, []);
+});
+
 test('保存失败不是版本冲突时，原会话可以重试', async () => {
   const session: LetterSaveSession = { id: '草稿', version: 1, last: blankLetter() };
   const edited = { ...blankLetter(), body: '修改' };

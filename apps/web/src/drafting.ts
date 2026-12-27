@@ -103,12 +103,15 @@ export function letterConflictDetails(selected: Partial<Letter>, local: Letter) 
   const fields = [
     ['sender', '委托人'], ['recipient', '收函人'], ['total', '对账余额（元）'], ['paid', '对账后抵扣（元）'],
     ['term', '履行期限'], ['facts', '事实与依据'], ['firm', '律所全称'], ['lawyer', '经办律师'],
-    ['date', '落款日期'], ['tone', '语气'], ['confirmed', '核对状态'],
+    ['lawyerId', '经办律师名册编号'], ['date', '落款日期'], ['tone', '语气'], ['confirmed', '核对状态'],
   ] as const;
   const display = (value: string | boolean) =>
     typeof value === 'boolean' ? (value ? '已核实' : '未核实') : value || '未填写';
+  // 同名时只比较双方实际记录的编号，不从现名册补齐历史署名。
+  const compareIds = saved.lawyer?.trim() && saved.lawyer === local.lawyer &&
+    saved.lawyerId?.trim() && local.lawyerId?.trim();
   const changed = fields
-    .filter(([key]) => saved[key] !== local[key])
+    .filter(([key]) => saved[key] !== local[key] && (key !== 'lawyerId' || compareIds))
     .map(([key, label]) => ({ label, saved: display(saved[key]), local: display(local[key]) }));
   const materialsChanged = saved.sources.length !== local.sources.length ||
     saved.sources.some((s, i) => s.name !== local.sources[i].name || s.text !== local.sources[i].text);
