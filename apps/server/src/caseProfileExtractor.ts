@@ -227,7 +227,7 @@ function reviewOutputs(caseId: string, rootPath: string, dir: string): Set<strin
 }
 
 /** 取材只读本案可用的两种留痕，不回填旧记录。 */
-function profileOutputFilter(caseId: string, rootPath: string, documents: CaseDocument[]) {
+function profileOutputFilter(caseId: string, rootPath: string, documents: CaseDocument[], warnings: string[]) {
   const excluded = convertedReviewOutputs(caseId);
   const batches = new Map<string, Set<string>>();
   for (const doc of documents) {
@@ -236,7 +236,7 @@ function profileOutputFilter(caseId: string, rootPath: string, documents: CaseDo
     }
   }
   const outputs = new Map<string, Set<string>>();
-  const records = listTemplateGenerationRecords(caseId, rootPath, [], { backfill: false });
+  const records = listTemplateGenerationRecords(caseId, rootPath, warnings, { backfill: false });
   for (const record of records) {
     for (const file of record.outputFiles) {
       if (!file?.relPath || typeof file.relPath !== 'string' ||
@@ -341,7 +341,7 @@ async function gatherMaterials(
   warnings: string[]
 ): Promise<{ materials: ExtractionMaterial[]; truncated: boolean }> {
   const documents = listDocuments(caseId);
-  const isOutput = profileOutputFilter(caseId, rootPath, documents);
+  const isOutput = profileOutputFilter(caseId, rootPath, documents, warnings);
   const docs = prioritizeDocuments(documents.filter((doc) =>
     !doc.relPath.split(/[\\/]/).some(isIgnoredSyncNoiseFile) && !isOutput(doc.relPath, doc.sha256)
   ));

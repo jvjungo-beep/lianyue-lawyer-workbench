@@ -16,7 +16,7 @@ const { closeDb, getCaseRow, getDb, updateSinglePageText } = await import('../db
 const { registerCaseFile } = await import('../wordEditor.js');
 const { runCaseIncrementalOcr, OCR_LOG_REL } = await import('../caseOcrService.js');
 const { CRIMINAL_REVIEW_ROOT } = await import('../criminalReviewExporter.js');
-const { templateGenerationRecordsDir } = await import('../templateRegistry.js');
+const { listTemplateGenerationRecords, templateGenerationRecordsDir } = await import('../templateRegistry.js');
 const { extractCaseProfileFromMaterials } = await import('../caseProfileExtractor.js');
 const {
   acceptProfileCandidate,
@@ -143,6 +143,50 @@ test('概况只读合规旧 JSON 留痕，损坏的同 ID 本机记录不遮蔽�
     assert.equal(result.profile.caseNumber, '');
     assert.deepEqual(rows(), before);
     assert.equal(fs.readFileSync(file, 'utf8'), record);
+  }
+});
+
+test('M6-38 登记与磁盘在打开留痕前后均排除坏项遮蔽的旧所函，提取不回填', async () => {
+  for (const registered of [false, true]) for (const openFirst of [false, true]) {
+    const { profile: { caseId }, rootPath } = createNewCase({ caseName: '合成旧所函' });
+    const old = '所函。合成旧区人民法院。';
+    const outputs = Array.from({ length: 8 }, (_, i) => ({
+      relPath: `手续/${i}所函.txt`, sha256: createHash('sha256').update(old).digest('hex')
+    }));
+    const dir = templateGenerationRecordsDir(rootPath);
+    fs.mkdirSync(dir, { recursive: true });
+    const legacy = JSON.stringify({ id: caseId, caseId, registryVersion: 'test', templateSnapshot: [],
+      inputsSnapshot: {}, createdAt: '2026-12-27', batchDirRelPath: '手续', outputFiles: outputs });
+    const file = path.join(dir, 'legacy.json');
+    fs.writeFileSync(file, legacy);
+    for (const { relPath } of outputs) {
+      writeMaterial(rootPath, relPath, old);
+      if (registered) await registerCaseFile(caseId, relPath, { previewOnly: true });
+    }
+    const notice = '受理通知书。合成新区人民法院。';
+    writeMaterial(rootPath, outputs[0].relPath, notice);
+    writeMaterial(rootPath, '通知.txt', notice);
+    if (registered) await registerCaseFile(caseId, '通知.txt', { previewOnly: true });
+    getDb().prepare(`INSERT INTO template_generation_records
+      (id, case_id, registry_version, template_snapshot_json, inputs_snapshot_json, output_files_json, batch_dir_rel_path, created_at)
+      VALUES (?, ?, 'test', '[]', '{}', ?, '', '2026-12-27')`)
+      .run(caseId, caseId, JSON.stringify([null, {}, { ...outputs[1], sha256: '坏摘要' }]));
+    if (openFirst) listTemplateGenerationRecords(caseId, rootPath);
+    const rows = () => getDb().prepare('SELECT * FROM template_generation_records WHERE case_id = ?').all(caseId);
+    const before = rows();
+    const seen: string[] = [];
+    const result = await extractCaseProfileFromMaterials(caseId, async ({ materials }) => {
+      seen.push(materials.split('】')[0].slice(4));
+      return extraction({ court: materials.includes(old) ? '合成旧区人民法院' : '合成新区人民法院' });
+    });
+    assert.deepEqual(rows(), before);
+    assert.match(result.warnings.join(''), /本机留痕/);
+    assert.deepEqual(seen.sort(), [outputs[0].relPath, '通知.txt'].sort());
+    assert.equal(result.truncated, false);
+    assert.equal(result.profile.court, '合成新区人民法院');
+    assert.deepEqual(result.candidates, []);
+    assert.equal(listTemplateGenerationRecords(caseId, rootPath)[0].outputFiles.length, outputs.length);
+    assert.equal(fs.readFileSync(file, 'utf8'), legacy);
   }
 });
 
