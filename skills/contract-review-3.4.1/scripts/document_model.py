@@ -60,12 +60,16 @@ def deleted_table_item(node):
 
 
 def check_paragraph_break(paragraph):
-    """Only an active p/pPr/rPr/del removes a paragraph boundary, not a run deletion or old properties."""
-    if any(word_local(mark) == 'del'
-           for props in paragraph if word_local(props) == 'pPr'
-           for run_props in props if word_local(run_props) == 'rPr'
-           for mark in run_props):
-        raise ValueError('原件含已删除的段落标记，无法安全合并相邻段落。请先处理该修订或仅提供意见，不写回 Word')
+    """Deleting or moving out a current paragraph mark joins adjacent paragraphs."""
+    # Only inspect p/pPr/rPr, never moves of text or previous properties.
+    marks = (word_local(mark)
+             for props in paragraph if word_local(props) == 'pPr'
+             for run_props in props if word_local(run_props) == 'rPr'
+             for mark in run_props)
+    for kind in marks:
+        if kind in ('del', 'moveFrom'):
+            action = '删除' if kind == 'del' else '移出'
+            raise ValueError(f'原件含已{action}的段落标记，无法安全合并相邻段落。请先处理该修订或仅提供意见，不写回 Word')
 
 
 def _on(prop):

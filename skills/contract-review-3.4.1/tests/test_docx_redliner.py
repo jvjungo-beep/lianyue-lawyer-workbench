@@ -676,6 +676,52 @@ class Redline(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '已删除的段落标记'):
             dr._accept_revisions_in_root(doc.element)
 
+    def test_moving_a_paragraph_break_requires_a_merge_but_moving_text_does_not(self):
+        def tag(local, ident, **attrs):
+            node = OxmlElement('w:' + local)
+            node.set(qn('w:id'), str(ident))
+            for key, value in attrs.items():
+                node.set(qn('w:' + key), value)
+            return node
+
+        actor = dict(author='原审阅人', date='2026-12-25T10:00:00Z')
+        for move_break in (True, False):
+            with self.subTest(move_break=move_break):
+                prefix = '除非已按约交货，' if move_break else '核对履约记录。'
+                src = self.source(prefix + '\n乙方对任何损失概不负责。\n\n保留内容。')
+                doc = Document(src)
+                for p, direction, base in [(doc.paragraphs[0]._p, 'moveFrom', 10),
+                                           (doc.paragraphs[2]._p, 'moveTo', 20)]:
+                    p.append(tag(direction + 'RangeStart', base, name='move1', **actor))
+                    move = tag(direction, base + 1, **actor)
+                    run = OxmlElement('w:r')
+                    text = OxmlElement('w:delText' if direction == 'moveFrom' else 'w:t')
+                    text.text = '双方应核对库存。'
+                    run.append(text)
+                    move.append(run)
+                    p.append(move)
+                    end = tag(direction + 'RangeEnd', base)
+                    if move_break:
+                        props = OxmlElement('w:rPr')
+                        props.append(tag(direction, base + 2, **actor))
+                        p.get_or_add_pPr().append(props)
+                        p.addnext(end)
+                    else:
+                        p.append(end)
+                doc.save(src)
+                if move_break:
+                    with self.assertRaisesRegex(ValueError, '段落标记'):
+                        build_revision_plan(src, self.result(src))
+                    with self.assertRaisesRegex(ValueError, '段落标记'):
+                        dr._accept_revisions_in_root(doc.element)
+                else:
+                    out = dr.emit_versions(src, self.result(src), self.root)
+                    self.assertEqual(out['clean']['applied'], 1)
+                    for kind in ('redline', 'clean'):
+                        lines = parse_any_file(out[kind]['path']).splitlines()
+                        self.assertEqual(lines[0], prefix)
+                        self.assertEqual(lines[2:], ['双方应核对库存。', '保留内容。'])
+
     def test_clean_accepts_tracked_deleted_table_row_and_cell(self):
         src=self.source('乙方对任何损失概不负责。\n保留内容。')
         d=Document(src); table=d.add_table(rows=3,cols=2)
