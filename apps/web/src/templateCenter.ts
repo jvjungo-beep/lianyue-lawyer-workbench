@@ -6,7 +6,7 @@ import {
 } from '@litigation/shared';
 import type { Item } from './api/templateCenter';
 import { category } from './personalStyle';
-import { confirmedFieldKey, isPartyNameLabel, joinsPartyNames, roleBefore, type Hit } from './templateEvidence';
+import { confirmedFieldKey, isPartyNameLabel, joinsPartyNames, otherCase, roleBefore, type Hit } from './templateEvidence';
 
 /** @deprecated 新组件应使用 docTypeOf(item)，名称推断仅保留给尚未接线的旧组件。 */
 export function kindOf(name: string) {
@@ -69,37 +69,38 @@ export function styleKind(item: Pick<Item, 'id' | 'name' | 'docType'>): string {
   return recognized === '未分类' ? `template:${item.id}` : recognized;
 }
 
-const otherCase = /原审|一审|二审|另案|他案|前案|原案|关联案|其他案/;
-
-// 只读相邻括注的首项。自己的槽位、不同栏名均说明它在引出下一栏，不能倒推。
+// 只在当前栏的相邻注记内找案别。分句可先写“注、全称”等说明，再声明所指案件。
 function caseAfterSlot(after: string, label: string): boolean | undefined {
   const text = after.replace(/\s/g, '').replace(/^[）)]+/, '');
-  let start = 0;
-  while (start < text.length) {
-    const grouped = /[（(]/.test(text[start]);
-    if (!grouped && !/^(?:案号|法院全称|法院)?(?:即|为|是|系|属于)/.test(text.slice(start))) break;
-    const begin = grouped ? start + 1 : start;
-    let depth = 0, end = begin;
-    for (; end < text.length; end++) {
-      const ch = text[end];
-      if (ch === '【') return;
-      if (!depth && (/[；;。，,）)／/]/.test(ch) || (!grouped && /[及与和、]/.test(ch)))) break;
-      if (ch === '（' || ch === '(') depth++;
-      if (ch === '）' || ch === ')') depth--;
+  const grouped = /^[（(]/.test(text);
+  let begin = grouped ? 1 : 0, depth = 0;
+  for (let end = begin; end <= text.length; end++) {
+    const ch = text[end];
+    // 注中带自己的槽位，限定属于该槽位，不能倒推给前一栏。
+    if (ch === '【') return;
+    if (ch === '（' || ch === '(') depth++;
+    const closing = ch === '）' || ch === ')';
+    if (depth) {
+      if (closing) depth--;
+      continue;
     }
-    const note = text.slice(begin, end)
-      .replace(/[（(][^（）()]*[）)]/g, part => otherCase.test(part) || /本案|当前案/.test(part) ? part : '')
-      .replace(/[（()）]/g, '');
+    if (ch && !closing && !/[；;。，,／/]/.test(ch) && (grouped || !/[及与和、]/.test(ch))) continue;
+    const note = text.slice(begin, end).replace(/[（()）]/g, '');
+    // 无括号时只认紧随字段的判断句，不能把下一个分句视为后注。
+    if (!grouped && !/^(?:本栏|此处|该栏|所填|该|此)?(?:案号|法院全称|法院)?(?:即|为|是|系|属于)/.test(note)) return;
     const fields = note.match(/案号|法院/g);
     if (fields && !fields.some(field => label.startsWith(field))) return;
-    const description = note.replace(/^(?:注|说明)[：:]?/, '')
-      .replace(/^(?:该|此)?(?:案号|法院全称|法院|姓名|名称)[：:]?/, '')
-      .replace(/^(?:即为|即是|即指|属于|即|为|是|系|属|指)[：:]?/, '');
-    const explicit = /^(?:本案|当前案)/.exec(description);
-    if (otherCase.exec(description.slice(explicit?.[0].length ?? 0))?.index === 0) return false;
-    if (explicit) return true;
-    if (!grouped || !/[）)]/.test(text[end])) break;
-    start = end + 1;
+    // “所填案号系另案”等主语没有固定长度；“本案原审法院”仍有审级限制。
+    const foreign = otherCase.exec(note);
+    if (foreign && !/(?:非|不是|不属|不属于)$/.test(note.slice(0, foreign.index))) return false;
+    if (/(?:非|不是|不属|不属于)(?:本案|当前案)/.test(note)) return false;
+    if (/(?:^|[：:即为是系属指]|属于)(?:本案|当前案)/.test(note)) return true;
+    if (!grouped) return;
+    if (closing) {
+      if (!/[（(]/.test(text[end + 1])) return;
+      end++;
+    }
+    begin = end + 1;
   }
 }
 
@@ -227,6 +228,9 @@ export function sourceScopeMatches(
   if (!field || (!field.role && field.label !== '案号' && field.label !== '法院全称')) return true;
   if (!field.currentCase || !quote.includes(value) || !text.includes(quote)) return false;
   const offset = text.indexOf(quote) + quote.indexOf(value);
+  // 提取结果可能连同后注一并截入值中。后注在候选内外不应改变案别。
+  const note = value.search(/[（(]/);
+  if (note >= 0 && /[）)]$/.test(value) && caseAfterSlot(value.slice(note), field.label) === false) return false;
   return currentCaseSlot(text.slice(0, offset), text.slice(offset + value.length), field.label);
 }
 

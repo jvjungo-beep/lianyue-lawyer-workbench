@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   evidence, rank, grouped, roleAt, confirmedFieldKey, nameFieldConflict, evidenceReviewReducer, type EvidenceReviewState,
 } from './templateEvidence';
-import { fieldsFor } from './templateCenter';
+import { confirmedSourceMatches, fieldsFor, sourceScopeMatches } from './templateCenter';
 const src = [{ name: '材料', text: '〔第 2 页〕 甲公司与乙公司，案号001，备选号002' }];
 test('reject invented quotes and ungrounded values, never copy guessed dates', () => {
   const rows = [
@@ -147,6 +147,86 @@ test('M7-24 直接标有相对方角色的原文不作本方姓名候选，保�
   const text = '被\n申请人：乙';
   const raw = JSON.stringify([0, 1].map(index => ({ index, value: '乙', quote: '乙', source: 0 })));
   assert.deepEqual(evidence(raw, [{ text, name: '材料' }], ['姓名', '姓名'], fields).map(h => h.index), [1]);
+});
+
+test('M7-23 圆括号标注、斜线和经常居住地不得作为姓名提取、记忆或恢复旧来源', () => {
+  const lines = ['申请人：【姓名】，金额：【金额（元）】'];
+  const fields = fieldsFor(lines);
+  for (const [value, expected] of [
+    ['甲（曾用名：乙）（住所地）：丙街', '住所地'],
+    ['甲（住址）:丙街', '住址'],
+    ['甲(住 所 地 ) :丙街', '住所地'],
+    ['甲（曾用名：乙）／住所地：丙街', '住所地'],
+    ['甲/送 达 地址：丙街', '送达地址'],
+    ['甲（曾用名：乙）经常居住地：丙街', '经常居住地'],
+    ['甲（经常 居 住 地）：丙街', '经常居住地'],
+    ['甲（金额（元））：100', '金额（元）'],
+    ['合成（光学、机械）有限公司', ''],
+    ['合成（地址咨询）有限公司', ''],
+    ['合成（说明：华南）公司', ''],
+  ]) {
+    const text = '申请人：' + value;
+    const old = { key: '申请人/姓名', value, text, quote: text, docId: '材料', location: '页' };
+    assert.equal(nameFieldConflict(fields, 0, value), expected, value);
+    assert.equal(confirmedFieldKey(fields, 0, {}, value), expected ? '' : old.key);
+    const raw = JSON.stringify([{ index: 0, source: 0, quote: text, value }]);
+    assert.equal(evidence(raw, [{ name: '材料', text }], ['姓名'], fields).length, expected ? 0 : 1);
+    for (const origin of [undefined, { lines, index: 0 }])
+      assert.equal(confirmedSourceMatches({ ...old, origin }, text, fields, 0), !expected, value);
+  }
+});
+
+test('M7-24 序号、性别注记与连写姓名标签保留完整角色，提取与旧来源不得串方', () => {
+  const raw = JSON.stringify([{ index: 0, source: 0, quote: '乙', value: '乙' }]);
+  for (const role of ['申请人', '上诉人']) {
+    for (const [same, other] of [[role, '被' + role], ['被' + role, role]]) {
+      const soft = same.split('').join('\n');
+      for (const head of ['（二）' + soft + '：', '(2) ' + same + ':', '2. ' + soft + '（女）：',
+        same + '姓名：', soft + '：姓名：', soft + '（自然人，男）姓名：']) {
+        const text = '〔第 1 页〕\n' + head + '乙';
+        assert.equal(fieldsFor([head + '【姓名】，金额：【金额】元。'])[0].reuseKey, same + '/姓名', head);
+        for (const name of [same, other]) {
+          const lines = [name + '：【姓名】'];
+          const fields = fieldsFor(lines);
+          const old = { text, quote: '乙', value: '乙', key: fields[0].reuseKey, docId: '一', location: '页' };
+          assert.equal(evidence(raw, [{ text, name: '材料' }], ['姓名'], fields).length, Number(name === same), head);
+          for (const origin of [undefined, { lines, index: 0 }])
+            assert.equal(confirmedSourceMatches({ ...old, origin }, text, fields, 0), name === same, head);
+        }
+      }
+    }
+  }
+  for (const head of ['再审申请人姓名：', '（二）反诉原告：', '申请人（签字）：', '被申请人姓名：委托代理人：'])
+    assert.equal(fieldsFor([head + '【姓名】'])[0].role, '', head);
+});
+
+test('M7-21/24 紧邻角色的案别限定不能丢失，材料中的角色标签也不属于姓名', () => {
+  const lines = ['申请人：【姓名】'];
+  const fields = fieldsFor(lines);
+  for (const prefix of ['本案', '（本案）', '当前案', '（二）本案', '本案（二）']) {
+    for (const role of ['申\n请人', '被\n申请人']) {
+      const text = prefix + role + '：乙';
+      for (const value of ['乙', text]) {
+        const raw = JSON.stringify([{ index: 0, source: 0, quote: text, value }]);
+        const matches = value === '乙' && role === '申\n请人';
+        const old = { key: '申请人/姓名', docId: '一', text, value, quote: text, location: '页' };
+        assert.equal(evidence(raw, [{ name: '材料', text }], ['姓名'], fields, () => true).length, Number(matches), text);
+        for (const origin of [undefined, { lines, index: 0 }])
+          assert.equal(confirmedSourceMatches({ ...old, origin }, text, fields, 0), matches, text);
+      }
+    }
+  }
+  const hit = { value: '乙', quote: '申请人：乙' };
+  for (const prefix of ['另案', '（另案）', '原审', '本案', '（本案）']) {
+    const [field] = fieldsFor([prefix + lines[0]]);
+    assert.equal(field.role, '申请人');
+    assert.equal(sourceScopeMatches(field, hit.quote, hit), prefix.includes('本案'));
+    assert.equal(field.reuseKey, prefix.includes('本案') ? '申请人/姓名' : '');
+  }
+  assert.deepEqual(fieldsFor(['另案（申请人：【姓名】，被申请人：【姓名】），本案申请人：【姓名】'])
+    .map(f => [f.role, f.reuseKey]), [['申请人', ''], ['被申请人', ''], ['申请人', '申请人/姓名']]);
+  assert.deepEqual(fieldsFor(['另案申请人：【姓名】，本案被申请人：【姓名】']).map(f => f.reuseKey), ['', '被申请人/姓名']);
+  assert.deepEqual(fieldsFor(['另案申请人：【姓名】（另案），被申请人：【姓名】']).map(f => f.reuseKey), ['', '']);
 });
 
 test('材料实际变化使旧候选引用失效，迟到的旧材料结果不得写回', () => {
