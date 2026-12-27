@@ -871,6 +871,8 @@ function readValidatedOutput(input: {
   return { data, outcome, applied, appended, skipped, redlinePath, cleanPath, redlineSha, cleanSha, workbench };
 }
 
+const GENERIC_STANCE_CHECK = 'reviewer-and-impact';
+
 function supplementPreviewDir(reviewRow: ReviewRow, previewId: string): string {
   if (!/^prev_[a-z0-9]{4,40}$/.test(previewId)) throw new ContractReviewError('补参数预览标识非法', 400, 'CONTRACT_SUPPLEMENT_INVALID');
   return path.join(path.dirname(reviewRow.report_path), 'supplement_previews', previewId);
@@ -961,6 +963,7 @@ export async function previewSupplementReview(reviewId: string, answers: unknown
   const meta = {
     preview_id: previewId, review_id: reviewId, created_at: nowIso(), answers: normalized,
     validated_role: row.role,
+    stance_check: row.role === '通用' ? GENERIC_STANCE_CHECK : undefined,
     outcome: validation.outcome, applied: validation.applied, appended: validation.appended,
     report_path: previewReportPath, report_sha256: validation.workbench.reportSha256
   };
@@ -1009,7 +1012,7 @@ export function confirmSupplementPreview(reviewId: string, previewId: string): C
   if (meta.review_id !== reviewId || meta.preview_id !== previewId) {
     throw new ContractReviewError('补参数预览不属于该审查记录', 400, 'CONTRACT_SUPPLEMENT_INVALID');
   }
-  if (row.role === '通用' && meta.validated_role !== row.role) {
+  if (row.role === '通用' && (meta.validated_role !== row.role || meta.stance_check !== GENERIC_STANCE_CHECK)) {
     throw new ContractReviewError('旧预览未核对通用立场，请重新生成中立双视角预览', 409, 'CONTRACT_SUPPLEMENT_UNAVAILABLE');
   }
   if (!meta.report_sha256) {

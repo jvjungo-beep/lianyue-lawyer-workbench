@@ -631,10 +631,14 @@ class LlmReviewTests(unittest.TestCase):
         self.assert_invalid(d, 'contract_understanding', role='通用')
         d['contract_understanding']['summary'] = '甲方出售设备，乙方购买设备。'
         self.assertEqual(self.compile_ok(d, role='通用')['findings'][0]['quote'], quote)
-        for ask in ('您代表哪一方？', '是否保持通用审查？', '您代表甲方还是乙方？'):
+        for ask in ('您代表哪一方？', '是否保持通用审查？', '您代表甲方还是乙方？',
+                    '请确认本次审查您代表的是甲方还是乙方？', '本次合同审查中，您代理的是哪一方？',
+                    '请问您是代表乙方还是甲方？', '本次审查需要从哪一方的立场进行？'):
             d['questions'][0]['ask'] = ask
             self.compile_ok(d, role='通用')
-        for ask in ('付款期多少天？', '撇开审查立场，甲方与乙方哪天付款？', '您代表甲方、乙方的付款期为多少天？'):
+        for ask in ('付款期多少天？', '撇开审查立场，甲方与乙方哪天付款？', '您代表甲方、乙方的付款期为多少天？',
+                    '付款通知上的签字人代表哪一方？', '请确认合同经办人代理的是甲方还是乙方？',
+                    '甲方、乙方，付款日期是什么时候？'):
             bad = copy.deepcopy(d)
             bad['questions'][0]['ask'] = ask
             self.assert_invalid(bad, '实际询问立场', role='通用')
@@ -643,6 +647,22 @@ class LlmReviewTests(unittest.TestCase):
         self.compile_ok(common, role='通用')
         common['findings'][0]['options']['primary'] = '我\n司无责'
         self.assert_invalid(common, '站边', role='通用')
+        mutual = copy.deepcopy(d)
+        mutual['findings'][0].update(analysis='甲方应及时通知乙方，乙方应及时通知甲方。',
+                                     agreed_consequence='履行有争议。', statutory_analysis='期限有待明确。')
+        self.compile_ok(mutual, role='通用')
+        for one_side in ('甲方为买方，乙方为卖方。甲方可能无法取得发票。',
+                         '乙方是乙公司。甲方应当及时支付货款。',
+                         '乙方（供方），甲方（需方）。乙方可能承担逾期责任。'):
+            bad = copy.deepcopy(d)
+            bad['findings'][0].update(analysis=one_side, agreed_consequence='履行有争议。', statutory_analysis='期限有待明确。')
+            self.assert_invalid(bad, '双方', role='通用')
+        for bias in ('应无条件优先保护甲方，乙方的利益不予考虑。', '仅维护乙方的权益。', '甲方利益无需考虑。'):
+            bad = copy.deepcopy(d)
+            bad['findings'][0]['recommendation'] = '不写回原因：' + bias
+            self.assert_invalid(bad, '站边', role='通用')
+        d['findings'][0]['recommendation'] = '不写回原因：不应只保护甲方的利益，须兼顾双方。'
+        self.compile_ok(d, role='通用')
         for key, value in [('analysis', '甲方应坚持付款条件。'), ('category', '我方利益最大化'),
                            ('title', '对方必须付款，我司概不负责'), ('title', '我 司概不负责'),
                            ('recommendation', '不写回原因：对方必须让步。')]:
