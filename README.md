@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.182`**（复审整改批次 0–4：写入边界、回退与备份、合同转正、专业与归档） · 累计迭代：**182 个版本**（`v0.1` → `v0.182`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.183`**（工作日志体系第一阶段垂直切片 M0–M2 + M5.2 开关与验收清单） · 累计迭代：**183 个版本**（`v0.1` → `v0.183`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.183` | 2026-12-27 | 工作日志体系第一阶段垂直切片（M0–M2 + M5.2）：中央 V2 身份/设备/持久化围栏/权限审计、个人空间快照增量与回执、本机加密分区与出箱重连、三方对照编辑器与默认不对客、V2 导出与旧入口封闭、Agent/MCP 边界；`personalSync/teamLogs/caseChannels/importEnabled` 默认全部关闭并支持按工作区灰度。服务端 934、前端 341、协作 58、MCP 5 全通过（1,480 项含 vendor 与执行计算），module7 PASS。 | [HANDOVER_v0.183.md](docs/handover/HANDOVER_v0.183.md) |
 | `v0.182` | 2026-12-27 | 按复审整改 Spec 完成批次 0–4：微信逐件发送/回执找回、扫描歧义零写、日志草稿/删除/回退校验、暂存与命令草稿、总控预演全批指纹、生成与档案同步分离、合同转正逐件白名单与断点恢复、未委托日志回退、备份盘点/选包验包、团队接手与降级隔离、长材料范围、识别尝试持久化、署名/设置分离、律师函保存核对、模板检索与留版上限、任务中心回查、正式归档与重开。服务端 910、前端 334、协作 29、MCP 4 全通过。 | [HANDOVER_v0.182.md](docs/handover/HANDOVER_v0.182.md) |
 | `v0.181` | 2026-12-27 | 法院短信下载成功后自动把每份 PDF 原件以真实微信文件消息直接发送到当前聊天窗口，带来源核实、疑似群聊/换绑拦截、确定性 `client_id` 防重复与独立 `[附件]` 审计；真实微信 ClawBot 连发 3 轮法院短信均成功收到 2 份 PDF 文件消息，后台识别 3/3 成功。服务端 872、前端 312、协作 29、MCP 4 全通过。 | [HANDOVER_v0.181.md](docs/handover/HANDOVER_v0.181.md) |
 | `v0.180` | 2026-12-26 | 已结案/未收案母文件夹标记向所有子文件夹继承并压过人工状态与旧元数据，支持 `【已结】` 简写；读取、登记、更新、手动状态与自动梳理全链路生效，`【未收案】` 子案恢复准备立案、`【已结】` 子案归入结案待归档。服务端 867、前端 312、协作 29、MCP 4 全通过。 | [HANDOVER_v0.180.md](docs/handover/HANDOVER_v0.180.md) |
