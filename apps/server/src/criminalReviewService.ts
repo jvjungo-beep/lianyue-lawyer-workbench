@@ -885,12 +885,6 @@ export class CriminalReviewService {
       generatedSha256: {}
     };
     throwIfAborted(operation.controller.signal);
-    const previous = loadActiveCriminalReviewRun(rootPath, caseId);
-    if (previous?.status === 'running') {
-      previous.status = 'interrupted';
-      previous.error = '启动新批次前发现遗留运行，已按中断处理；请从原批次续阅或核对成果';
-      saveCriminalReviewRun(rootPath, previous);
-    }
     return { rootPath, run };
   }
 

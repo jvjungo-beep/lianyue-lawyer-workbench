@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { atomicPublishImmutableFile, discardVerifiedSyncFile, syncFileIdentity, withVerifiedSyncDirectory } from './nutstoreGuard.js';
 import fs from 'node:fs';
+import { syncFileCleanup } from './syncFileCleanup.js';
 import path from 'node:path';
 import {
   CRIMINAL_REVIEW_ARTIFACT_FILE_NAMES,
@@ -207,26 +208,80 @@ export function forceClearActiveCriminalReviewRun(rootPath: string): void {
   fs.unlinkSync(inspected.absPath);
 }
 
+// 从最近的已有祖先开始，在固定的目录实体上实测清理能力，再建下一层。
+function prepareReviewDirectory(root: string, rel: string, created: Map<string, fs.Stats>) {
+  const current = (name: string) => name === '.' ? fs.lstatSync(resolveCaseRoot(root))
+    : inspectReviewCasePath(root, name, 'directory', 'allow')?.stat;
+  const ensure = (name: string): fs.Stats => {
+    const existing = current(name);
+    if (existing) return existing;
+    const parent = path.posix.dirname(name);
+    const stat = ensure(parent);
+    const check = () => {
+      const now = current(parent);
+      if (!now || !sameFile(stat, now)) throw new Error('阅卷目录发生变化，请重新核对');
+    };
+    return withVerifiedSyncDirectory(path.join(root, parent), check, stable => {
+      syncFileCleanup.prepare(stable);
+      check();
+      const dir = path.join(stable, path.basename(name));
+      fs.mkdirSync(dir);
+      const made = fs.lstatSync(dir);
+      created.set(name, made);
+      return made;
+    });
+  };
+  const dir = ensure(rel);
+  const { check } = reviewParent(root, rel + '/scope.json', dir);
+  withVerifiedSyncDirectory(path.join(root, rel), check, stable => {
+    syncFileCleanup.prepare(stable);
+    check();
+  });
+}
+
 export function initializeCriminalReviewRun(rootPath: string, run: CriminalReviewRunRecord): void {
   assertOutputDir(run.outputDir);
-  inspectReviewCasePath(rootPath, run.outputDir, 'directory', 'createParents');
   const scopeRel = `${run.outputDir}/scope.json`;
   const shaRel = `${run.outputDir}/source-sha.json`;
-  if (inspectReviewCasePath(rootPath, scopeRel, 'file', 'allow') || inspectReviewCasePath(rootPath, shaRel, 'file', 'allow')) {
+  if ([scopeRel, shaRel, runStateRel(run)].some(rel => inspectReviewCasePath(rootPath, rel, 'file', 'allow'))) {
     throw new Error('阅卷批次快照已存在，不能覆盖');
   }
-  atomicWriteReviewFile(rootPath, scopeRel, `${JSON.stringify(run.scopeSnapshot, null, 2)}\n`);
-  atomicWriteReviewFile(rootPath, shaRel, `${JSON.stringify(run.files.map((file) => ({
-    path: file.path,
-    sha256: file.sha256,
-    preflightStatus: file.preflightStatus,
-    included: file.included,
-    textSource: file.textSource,
-    ocrPath: file.ocrPath,
-    ocrSha256: file.ocrSha256
-  })), null, 2)}\n`);
-  writeCriminalReviewProcessFiles(rootPath, run);
-  saveCriminalReviewRun(rootPath, run);
+  const previous = loadActiveCriminalReviewRun(rootPath, run.caseId);
+  const created = new Map<string, fs.Stats>();
+  const journal: PublishedWrite[] = [];
+  try {
+    prepareReviewDirectory(rootPath, run.outputDir, created);
+    // 过程页需要原生保护。先完成这两次受保护写入，才落不可变快照及切换批次。
+    writeCriminalReviewProcessFiles(rootPath, run, journal);
+    atomicWriteReviewFile(rootPath, scopeRel, `${JSON.stringify(run.scopeSnapshot, null, 2)}\n`, journal, null);
+    atomicWriteReviewFile(rootPath, shaRel, `${JSON.stringify(run.files.map((file) => ({
+      path: file.path,
+      sha256: file.sha256,
+      preflightStatus: file.preflightStatus,
+      included: file.included,
+      textSource: file.textSource,
+      ocrPath: file.ocrPath,
+      ocrSha256: file.ocrSha256
+    })), null, 2)}\n`, journal, null);
+    if (previous?.status === 'running') {
+      previous.status = 'interrupted';
+      previous.error = '启动新批次前发现遗留运行，已按中断处理；请从原批次续阅或核对成果';
+      previous.updatedAt = new Date().toISOString();
+      atomicWriteReviewFile(rootPath, runStateRel(previous), JSON.stringify(previous, null, 2) + '\n', journal);
+    }
+    saveCriminalReviewRun(rootPath, run, journal);
+  } catch (error) {
+    const retained = undoPublishedWrites(rootPath, journal);
+    // 仅撤销这次建的、仍是同一实体的空目录，绝不遍历删除内容。
+    for (const [rel, stat] of [...created].reverse()) {
+      try {
+        const dir = inspectReviewCasePath(rootPath, rel, 'directory', 'allow');
+        if (dir && sameFile(stat, dir.stat)) fs.rmdirSync(dir.absPath);
+      } catch { retained.push(rel); }
+    }
+    if (retained.length) throw new Error(`${error instanceof Error ? error.message : error}；已保留变动现场，请核对：${retained.join('、')}`, { cause: error });
+    throw error;
+  }
 }
 
 // 新快照额外保留正文第一行在 MD 中的位置。旧检查点的正文相对行号保持原义。
