@@ -1,6 +1,6 @@
 import type { Item } from './api/templateCenter';
 import { fieldsFor } from './templateCenter';
-import { nameFieldConflict } from './templateEvidence';
+import { isPartyNameLabel, nameFieldConflict } from './templateEvidence';
 import { isDraftingDirty } from './drafting';
 export type Content = { values: string[]; parties: Record<string, string[]> };
 export type BatchDoc = Content & { item: Item; lines: string[]; checked: boolean };
@@ -38,7 +38,7 @@ function entries(doc: BatchDoc, fields = fieldsFor(doc.lines)) {
     const line = doc.lines[row],
       whole = doc.parties[row];
     if (whole && fields.findIndex((f) => f.row === row) !== index) return [];
-    const identity = !!role && (!!whole || /^(姓名|名称|姓名或名称)$/.test(label));
+    const identity = !!role && (!!whole || isPartyNameLabel(label));
     const money =
       /金额|数额|价款|本金|欠款|标的额/.test(label) ||
       (/【[^】]*】\s*元/.test(line) && fields.filter((f) => f.row === row).length === 1);

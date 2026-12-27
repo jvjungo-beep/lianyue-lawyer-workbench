@@ -49,6 +49,29 @@ test('并列姓名都参与核对，不向单人栏推荐，也不把单人补�
   }
 });
 
+test('并列姓名与单位名称等均计入主体核对，不将任一人当作唯一主体分享', () => {
+  for (const label of ['姓名或者名称', '单位名称', '主体全称', '主体名称']) {
+    for (const pair of ['【姓名】、【' + label + '】', '【' + label + '】与【姓名】']) {
+      const lines = ['原告：' + pair, '被告：【姓名】', '案号：【案号】'];
+      const source = doc('多人', lines);
+      source.values = ['甲', '乙公司', '丙', '同案号'];
+      const target = doc('单人', ['原告：【姓名】', '被告：【姓名】', '案号：【案号】']);
+      const shared = share([source, target], 0);
+      assert.deepEqual(shared[1].values, ['', '丙', '同案号'], pair);
+      const row = compareDocs(shared).find(r => r.title === '原告 · 主体');
+      assert.deepEqual(row?.items.map(e => e.value), ['甲', '乙公司', ''], pair);
+      assert.equal(row?.warning, true, pair);
+      target.values = ['丁', '戊', '另一个号'];
+      assert.deepEqual(share([target, doc('多人目标', lines)], 0)[1].values,
+        ['', '', '戊', '另一个号'], pair);
+    }
+  }
+  const chain = doc('三人', ['原告：【姓名】、【单位名称】及【主体全称】，委托代理人：【姓名】']);
+  chain.values = ['甲', '乙公司', '丙公司', '代理人'];
+  const row = compareDocs([chain]).find(r => r.title === '原告 · 主体');
+  assert.deepEqual(row?.items.map(e => e.value), ['甲', '乙公司', '丙公司']);
+});
+
 test('原审和另案字段不作为本案补填的来源或目标', () => {
   const a = doc('甲', ['案号：【案号】', '法院：【法院全称】']);
   a.values = ['本案号', '本院'];

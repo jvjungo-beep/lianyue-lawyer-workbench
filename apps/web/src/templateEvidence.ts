@@ -22,11 +22,14 @@ export function canUseWholePartyLine(line: string) {
 type Field = { row: number; label: string; role: string; reuseKey: string };
 const identityDetail = /^(?:性别|民族|出生日期|出生年月日|身份证号(?:码)?|公民身份号码|证件号码|统一社会信用代码|住所地?|住址|地址|联系地址|联系方式|联系电话|电话|法定代表人|负责人)$/;
 
+export function isPartyNameLabel(label: string) {
+  return /^(姓名|名称|姓名或名称|姓名或者名称|单位名称|主体全称|主体名称)$/.test(label);
+}
+
 /** 只认有明确标签的身份信息或同段独立栏位，不按逗号拆人名、单位名。 */
 export function nameFieldConflict(fields: Field[], index: number, value: string) {
   const field = fields[index];
-  if (!/^(姓名|名称|姓名或名称|姓名或者名称|单位名称|主体全称|主体名称)$/.test(field.label) &&
-      field.label !== field.role + '姓名') return '';
+  if (!isPartyNameLabel(field.label) && field.label !== field.role + '姓名') return '';
   for (const [, label] of value.matchAll(/(?:^|[\s，,。；;、])([^\s，,。；;、：:]+)\s*[：:]/g)) {
     if (identityDetail.test(label) || fields.some(f => f !== field && f.row === field.row && f.label === label))
       return label;
