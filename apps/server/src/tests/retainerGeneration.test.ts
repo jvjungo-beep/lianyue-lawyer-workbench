@@ -1162,6 +1162,89 @@ test('M5-27、33 同号重登记不更换生成版本，当前预览只读指定
   }
 });
 
+test('M5-27、33 旧号重登记及编辑前保留准确来源，留痕离线不能改领当前稿', async (t) => {
+  const { default: Fastify } = await import('fastify');
+  const { registerSystemRoutes } = await import('../routes/system.js');
+  const { templateGenerationRecordsDir } = await import('../templateRegistry.js');
+  const { Document, Packer, Paragraph } = await import('docx');
+  const edit = await Packer.toBuffer(new Document({ sections: [{ children: [new Paragraph('合成独立稿')] }] }));
+  const db = getDb();
+  const app = Fastify();
+  t.after(() => app.close());
+  app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
+  registerSystemRoutes(app);
+  for (const generate of [generateRetainerDocuments, generateRetainer342Documents]) {
+    for (const mode of ['register', 'word', 'superdoc', 'weak', 'ordinary']) {
+      const { profile: { caseId }, rootPath } = newCase();
+      const [file] = (await generate({ ...civilRequest(caseId), documentKinds: ['law_firm_letter'] })).files;
+      const [doc] = listDocuments(caseId);
+      const [record] = listTemplateGenerationRecords(caseId, rootPath);
+      const id = doc.id.replace('doc_retainer_', 'doc_');
+      const base = '/api/documents/' + id;
+      const url = base + '/raw?download=1', preview = base + '/docx-preview';
+      const old = path.join(templateGenerationRecordsDir(rootPath), 'old.json');
+      const history = JSON.stringify(record).replaceAll(doc.id, id);
+      const source = path.join(rootPath, file.relPath);
+      const original = fs.readFileSync(source);
+      const get = (url: string) => app.inject({ url });
+      const receipts = () => db.prepare('SELECT sha256 FROM retainer_download_evidence WHERE document_id=?').all(id);
+      db.prepare('UPDATE documents SET id=? WHERE id=?').run(id, doc.id);
+      if (mode === 'ordinary' || mode === 'word') db.prepare('DELETE FROM template_generation_records WHERE id=?').run(record.id);
+      else db.prepare('UPDATE template_generation_records SET output_files_json=? WHERE id=?')
+        .run(JSON.stringify([{ relPath: file.relPath }]), record.id);
+      fs.mkdirSync(path.dirname(old), { recursive: true });
+      const proof = !['ordinary', 'weak'].includes(mode);
+      if (proof) fs.writeFileSync(old, history);
+      const register = () => app.inject({ method: 'POST', url: '/api/cases/' + caseId + '/register-file',
+        payload: { relPath: file.relPath, previewOnly: true } });
+      const update = () => mode === 'word' ? app.inject({ method: 'PUT', url: base + '/word-content',
+        payload: { text: '合成独立稿', expectedSha: doc.sha256 } }) : mode === 'superdoc' ?
+        app.inject({ method: 'PUT', url: base + '/superdoc-file', payload: edit,
+          headers: { 'content-type': 'application/octet-stream', 'x-source-sha': doc.sha256 } }) : register();
+      if (mode !== 'word' && mode !== 'superdoc') fs.writeFileSync(source, edit);
+      if (proof) {
+        // 两份有效留痕冲突或无法保留唯一凭据时，不覆盖原登记或写入 Word。
+        const before = fs.readFileSync(source);
+        const failed = async (status: number) => {
+          assert.equal((await update()).statusCode, status, mode);
+          assert.deepEqual(receipts(), []);
+          assert.equal(listDocuments(caseId)[0].sha256, doc.sha256);
+          assert.deepEqual(fs.readFileSync(source), before);
+        };
+        fs.writeFileSync(old + '.json', history.replace(doc.sha256, 'f'.repeat(64)));
+        await failed(409);
+        fs.renameSync(old + '.json', old + '.ignored');
+        db.exec('PRAGMA query_only=ON');
+        try { await failed(503); } finally { db.exec('PRAGMA query_only=OFF'); }
+        if (mode === 'register') {
+          db.exec("CREATE TEMP TRIGGER fail_update BEFORE UPDATE ON documents BEGIN SELECT RAISE(ABORT,'模拟写失败'); END");
+          try { await failed(500); } finally { db.exec('DROP TRIGGER fail_update'); }
+        }
+      }
+      const result = await update();
+      assert.equal(result.statusCode, 200, result.body);
+      const current = result.json().document;
+      assert.equal(current.id, id);
+      assert.notEqual(current.sha256, doc.sha256);
+      const bytes = fs.readFileSync(source);
+      assert.deepEqual(receipts().map(r => r.sha256), proof ? [doc.sha256] : []);
+      if (proof) fs.renameSync(old, old + '.offline');
+      for (const route of [url, base + '/raw', preview, preview + '?currentSha=' + doc.sha256]) {
+        const response = await get(route);
+        if (mode === 'ordinary') assert.deepEqual(response.rawPayload, bytes);
+        else assert.equal(response.statusCode, 409, mode + route);
+      }
+      assert.deepEqual((await get(preview + '?currentSha=' + current.sha256)).rawPayload, bytes);
+      assert.deepEqual(receipts().map(r => r.sha256), proof ? [doc.sha256] : []);
+      fs.writeFileSync(source, original);
+      assert.equal((await register()).statusCode, 200);
+      if (mode === 'weak') assert.equal((await get(url)).statusCode, 409);
+      else assert.deepEqual((await get(url)).rawPayload, original);
+      if (proof) assert.equal(fs.readFileSync(old + '.offline', 'utf8'), history);
+    }
+  }
+});
+
 test('M5-27 升级后首次读取旧号，无需先列表，失败不认领，恢复原件后下载和预览均可用', async (t) => {
   const { default: Fastify } = await import('fastify');
   const { registerSystemRoutes } = await import('../routes/system.js');

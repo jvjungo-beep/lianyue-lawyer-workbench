@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import type { CaseDocument } from '@litigation/shared';
 import { getCaseRow, getDocument, saveDocumentPages, upsertDocument, withDocumentTransaction } from './db.js';
+import { withRetainerDownloadEvidence } from './retainerDownload.js';
 import { caseEvents } from './caseManager.js';
 import {
   DocumentConflictError,
@@ -147,8 +148,12 @@ export function commitDocumentBuffer(options: CommitDocumentBufferOptions): {
   const original = readSafeCaseFile(options.rootPath, options.targetRel);
   if (original.sourceSha !== expected) throw new DocumentConflictError(options.conflictMessage);
   const backupRel = `.litigation_index/${options.backupFolder}/${options.docId}-${Date.now()}-${process.pid}-${crypto.randomUUID().slice(0, 6)}${options.backupExt}`;
-  atomicWriteCaseFile(options.rootPath, backupRel, original.buffer);
-  const data = options.normalize ? options.normalize(options.buffer) : options.buffer;
-  const { sourceSha } = atomicWriteCaseFile(options.rootPath, options.targetRel, data, expected);
-  return { sourceSha, backupPath: path.join(options.rootPath, ...backupRel.split('/')) };
+  const editingWord = options.backupFolder === 'word-backups' && (options.normalize || !options.buffer.equals(original.buffer));
+  const doc = editingWord ? getDocument(options.docId) : null;
+  return withRetainerDownloadEvidence(doc?.relPath === options.targetRel ? doc : null, options.rootPath, () => {
+    atomicWriteCaseFile(options.rootPath, backupRel, original.buffer);
+    const data = options.normalize ? options.normalize(options.buffer) : options.buffer;
+    const { sourceSha } = atomicWriteCaseFile(options.rootPath, options.targetRel, data, expected);
+    return { sourceSha, backupPath: path.join(options.rootPath, ...backupRel.split('/')) };
+  });
 }
