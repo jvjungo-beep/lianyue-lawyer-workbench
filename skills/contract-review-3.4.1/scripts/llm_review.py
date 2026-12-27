@@ -97,6 +97,68 @@ def _location(block, ordinal):
     return f'正文第{ordinal}段{suffix}'
 
 
+_GENERIC_GUIDANCE = (
+    '通用审查优先于 full-fix 要求。仅给 advice_only 或 no_change，edits 必须为空。'
+    '每项发现须在分析或后果中写明甲方与乙方各自的影响，或明确双方共同影响。'
+    '除逐字引句外不使用“我方”“我司”“对方”等立场代称。'
+    '最终报告须在 questions 的同一项中以「审查立场」为事项并实际询问代表哪一方或是否保持中立双视角。'
+)
+_PARTISAN = re.compile(r'我方|我司|我公司|我单位|本公司|本司|己方|(?<!相)对方')
+
+
+def _asks_stance(question):
+    if '审查立场' not in question.get('issue', ''):
+        return False
+    ask = re.sub(r'\s+', '', question.get('ask', ''))
+    # The choice must be the object of the question, not merely its topic.
+    return bool(re.search(
+        r'(?:代表|代理|受托于|站在|服务于|您是|你是|立场[为是]?|选择)[:：]?'
+        r'(?:哪一?方|谁|何方|(?:甲方(?:[、，,/]?(?:还是|或是|或)|[、，,/])乙方|乙方(?:还是|或|[、，,/])甲方))'
+        r'|(?:是否|还是|或是|请选择|只需)(?:仍|仅|只|需|希望|要求|保持|采用|选择|按|进行|做|继续)*'
+        r'(?:通用|中立|双视角|双方视角)'
+        r'|(?:甲方|乙方)[、，,/或](?:甲方|乙方)[、，,/或](?:还是)?(?:通用|中立|双视角)', ask))
+
+
+def _both_sides(finding):
+    text = '。'.join(str(finding.get(key) or '') for key in ('analysis', 'agreed_consequence', 'statutory_analysis'))
+    text = re.sub(r'\s+', '', text)
+    # Exclude empty labels and mere party lists. A common impact is valid.
+    text = re.sub(r'[甲乙]方(?:影响)?[：:]?(?:暂无|待定|待核对|待补充)(?=[，。；]|$)', '', text)
+    if re.search(r'(?:双方|甲乙两方|甲乙方|甲方[、与和及]乙方)(?:均|都|共同|各自|同样|同等|皆|需|应|可|将|难|面临|无法|承担|存在|有)', text):
+        return True
+    return all(re.search(side + r'(?!(?:影响)?[：:]?[，。；、]|$)[：:]?[^，。；、：:]{2,}', text)
+               for side in ('甲方', '乙方'))
+
+
+def _generic_errors(findings, questions, edits, comments, *, final):
+    errors = []
+    if final and not any(_asks_stance(q) for q in questions):
+        errors.append('role=通用：questions 必须包含一条 issue 含「审查立场」且 ask 实际询问立场的确认问题（你代表甲方、乙方，还是只需中立双视角？）。')
+    if edits or any(f.get('action') not in ('advice_only', 'no_change') for f in findings):
+        errors.append('role=通用：未确认当事人立场前不得给出 replace/append/delete 等有立场性修订。请改为 advice_only/no_change、清空 edits。')
+    for i, finding in enumerate(findings):
+        if not _both_sides(finding):
+            errors.append(f'findings[{i}]：通用审查须在分析或后果中说明甲方和乙方各自或双方共同的影响。')
+        # Only authored fields. Never inspect verbatim quote, evidence or related_quotes.
+        for key in ('category', 'title', 'analysis', 'agreed_consequence', 'statutory_analysis',
+                    'legal_basis_candidates', 'recommendation', 'options'):
+            comments[f'findings[{i}].{key}'] = finding.get(key)
+    for i, question in enumerate(questions):
+        for key in ('issue', 'ask', 'why_it_matters'):
+            comments[f'questions[{i}].{key}'] = question.get(key)
+    for field, value in comments.items():
+        if _PARTISAN.search(re.sub(r'[\s\u200b\ufeff]+', '', str(value))):
+            errors.append(f'{field}：role=通用，立场未确认不得使用“我方”“我司”“对方”等站边表述，请说明双方影响。')
+    return errors
+
+
+def _segment_stance_errors(raw):
+    if any(not isinstance(item, dict) for key in ('findings', 'questions') for item in raw.get(key) or []):
+        return ['通用审查的发现和问题必须是对象']
+    return _generic_errors(raw.get('findings') or [], raw.get('questions') or [], raw.get('edits'),
+                           {key: raw.get(key) for key in ('segment_summary', 'cross_segment_notes')}, final=False)
+
+
 def build_prompt(source_file, role='通用', mode='full-fix', type_hint='', review_scale='auto'):
     if role not in ROLES:
         raise ValueError('role 必须是 甲方、乙方 或 通用')
@@ -149,7 +211,7 @@ def build_prompt(source_file, role='通用', mode='full-fix', type_hint='', revi
     else:
         lines.append('- 本次为 full-fix（该改才改、改到位，不是越全越好）：先判断是否确有必要改。与交易无关的模板残留/自相矛盾的整条款用 delete 真正删除，不得为了“有 edit”改写成保留版或补出不存在的场景。确需改的现有条款用 replace、确需补的必要条款用 append，并在 edits 给出 revised（不得只写在 options/recommendation 里）。需要选定金额、期限、比例等参数时，可起草以合同现有要素为锚的克制默认方案，并在 questions/assumptions 请律师确认；不得为凑条数加码堆砌、编造事实或留占位符。仅确实无法安全写成文字时才用 advice_only，且 recommendation 必须以「不写回原因：」开头；确无需修改用 no_change。')
     if role == '通用':
-        lines.append('- 本次 role=通用（未明确代表哪方）：不得默认站甲方或乙方（尤其不得默认替借款人起草）。所有 findings 的 action 只能是 advice_only 或 no_change，edits 必须为空数组；questions 必须有一条 issue 含「审查立场」的必答问题（你代表甲方、乙方，还是只需中立双视角？）；发现同时说明对甲方、对乙方的影响，不得使用“我方”。待用户选定立场后，按该立场重新提交才生成可执行修订。')
+        lines.append('- 本次 role=通用。' + _GENERIC_GUIDANCE)
     lines += ['', '合同正文块（每行一个 JSON 对象；只能引用这些 block_id）：']
     lines += [json.dumps(b, ensure_ascii=False) for b in public_blocks]
     return {
@@ -284,6 +346,8 @@ def build_segment_prompt(source_file, role='通用', mode='full-fix', type_hint=
         '- 每段结果只是候选：全局合议阶段会合并、去重、补全，并最终输出完整协议 JSON。',
         '- full-fix 下确需修改且能写成条款的给 replace/append 及对应 edits（revised 可直接使用、不含占位符）；应删除的模板残留等用 delete；不得为有 edit 硬写保留版。仅确实无法安全写成文字才 advice_only，并在 recommendation 开头写「不写回原因：…」。',
     ]
+    if role == '通用':
+        lines.append(_GENERIC_GUIDANCE)
     return {
         'success': True,
         'protocol_version': PROTOCOL_VERSION,
@@ -332,6 +396,11 @@ def build_synthesis_prompt(source_file, role='通用', mode='full-fix', type_hin
     if missing:
         raise ValueError('segment_results 缺少分段：' + '、'.join(str(x) for x in missing))
     ordered = [by_seg[s['segment_id']] for s in segs]
+    if role == '通用':
+        for item in ordered:
+            errors = _segment_stance_errors(item)
+            if errors:
+                raise ValueError('；'.join(errors))
     hint = (type_hint or '').strip() or '未指定（请依据合同内容自行判断）'
     lines = [
         '请按 system 中的《LLM 主审协议》完成【长合同分段审查·全局合议阶段】。下面给出 document_manifest 与全部 %d 个分段的结构化结果。你是全局合议者，必须基于全量分段结果输出最终完整、严格符合协议的单个 JSON 对象。' % len(segs),
@@ -366,6 +435,8 @@ def build_synthesis_prompt(source_file, role='通用', mode='full-fix', type_hin
         '',
         '请输出完整协议 JSON（顶层对象，不要 Markdown 围栏或额外解释）。',
     ]
+    if role == '通用':
+        lines.append(_GENERIC_GUIDANCE)
     return {
         'success': True,
         'protocol_version': PROTOCOL_VERSION,
@@ -386,7 +457,7 @@ def build_synthesis_prompt(source_file, role='通用', mode='full-fix', type_hin
     }
 
 
-def validate_segment_draft(source_file, manifest_path, segment_index, draft_path, expected_version=None):
+def validate_segment_draft(source_file, manifest_path, segment_index, draft_path, expected_version=None, role=None):
     try:
         manifest, blocks = _load_manifest_for_source(source_file, manifest_path, expected_version)
         segments = manifest.get('segments') or []
@@ -399,6 +470,8 @@ def validate_segment_draft(source_file, manifest_path, segment_index, draft_path
         except Exception as exc:
             return {'success': False, 'stage': 'parse', 'errors': ['模型分段输出不是合法 JSON：%s' % exc]}
         errors = validate_segment_result(segments[idx - 1], raw, blocks)
+        if not errors and role == '通用':
+            errors = _segment_stance_errors(raw)
         if errors:
             return {'success': False, 'stage': 'validation', 'errors': errors}
         return {'success': True}
@@ -1023,18 +1096,11 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
             errors.append(f"applicability.proposed_scale: 生效审查尺度已按请求/结构地板/产出特征自动升为 {effective_scale}（高于你的建议 {proposed_scale}）；模型不能降低系统尺度。请按 {effective_scale} 尺度补全方法论结构后重新输出完整 JSON。")
 
     if role == '通用':
-        stance_question = any('审查立场' in q['issue'] for q in questions)
-        if not stance_question:
-            errors.append('role=通用：questions 必须包含一条 issue 含「审查立场」的确认问题（你代表甲方、乙方，还是只需中立双视角？）。')
-        directional = [f['id'] for f in findings if f['action'] in EDIT_ACTIONS]
-        if directional:
-            errors.append('role=通用：未确认当事人立场前不得给出 replace/append/delete 等有立场性修订（涉及：' + '、'.join(directional) + '）。请改为 advice_only/no_change、清空 edits，先问审查立场并给中立双视角发现；用户选定甲方/乙方后再重新提交。')
-        # Only model-authored analysis and proposals, never verbatim contract evidence.
-        fields = ('title', 'analysis', 'agreed_consequence', 'statutory_analysis', 'recommendation')
-        with_wo = [f['id'] for f in findings if any('我方' in f[key] for key in fields)
-                   or any('我方' in option for option in f['options'].values())]
-        if with_wo:
-            errors.append('role=通用：立场未确认不得使用“我方”等站边表述（涉及：' + '、'.join(with_wo) + '）；请改成对甲方、对乙方的双视角影响。')
+        errors.extend(_generic_errors(findings, questions, edits, {
+            'contract_understanding': {k: v for k, v in cu.items() if k != 'parties'},
+            'applicability': applicability, 'self_review': self_review, 'overall_conclusion': overall,
+            'assumptions': assumptions, 'not_reviewed': model_not_reviewed,
+        }, final=True))
 
     if errors:
         return None, _dedupe(errors)[:60]
@@ -1275,6 +1341,7 @@ def main(argv=None):
     sv.add_argument('--manifest', required=True)
     sv.add_argument('--segment-index', dest='segment_index', type=int, required=True)
     sv.add_argument('--draft', required=True)
+    sv.add_argument('--role', choices=ROLES)
     for parser in (r, sv):
         parser.add_argument('--expected-version', nargs=2, metavar=('FILE_SHA256', 'TEXT_SHA256'),
                             help='本次送审原件与正文的 SHA-256，须与校验所读版本一致')
@@ -1301,7 +1368,7 @@ def main(argv=None):
             print(json.dumps(out, ensure_ascii=False))
             return 0
         if args.command == 'segment-validate':
-            verdict = validate_segment_draft(args.file, args.manifest, args.segment_index, args.draft, expected_version)
+            verdict = validate_segment_draft(args.file, args.manifest, args.segment_index, args.draft, expected_version, args.role)
             print(json.dumps(verdict, ensure_ascii=False))
             return 0 if verdict.get('success') else 1
         if args.command == 'prompt':

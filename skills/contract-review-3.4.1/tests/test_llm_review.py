@@ -576,6 +576,13 @@ class LlmReviewTests(unittest.TestCase):
         draft['questions'].append({'id': 'Q_STANCE', 'related_finding_ids': [], 'issue': '审查立场确认',
                                    'ask': '你代表甲方、乙方，还是只需中立双视角？',
                                    'why_it_matters': '不同立场的风险与修订方向不同。'})
+        self.assert_invalid(draft, '我方', role='通用')
+        draft['contract_understanding']['summary'] = '甲方出售设备，乙方购买设备。'
+        for finding in draft['findings']:
+            finding['options'] = {k: v.replace('若对方', '若任何一方') for k, v in finding['options'].items()}
+        draft['findings'][1]['analysis'] += '甲乙双方都难以预估违约成本。'
+        draft['findings'][2]['analysis'] += '双方均可能遭受泄密损失。'
+        draft['findings'][4]['analysis'] += '甲方也难以证明已按约交付。'
         result, errors = lr.compile_draft(self.source, draft, '通用', 'full-fix')
         self.assertEqual(errors, [], errors)
         self.assertIsNotNone(result)
@@ -592,7 +599,22 @@ class LlmReviewTests(unittest.TestCase):
         d['findings'] = [dict(d['findings'][3], quote=quote, analysis='甲乙双方都需要明确送达安排。')]
         d['questions'] = [dict(d['questions'][0], issue='审查立场确认', related_finding_ids=[],
                                ask='你代表甲方、乙方，还是只需中立双视角？')]
+        self.assert_invalid(d, 'contract_understanding', role='通用')
+        d['contract_understanding']['summary'] = '甲方出售设备，乙方购买设备。'
         self.assertEqual(self.compile_ok(d, role='通用')['findings'][0]['quote'], quote)
+        for ask in ('您代表哪一方？', '是否保持通用审查？', '您代表甲方还是乙方？'):
+            d['questions'][0]['ask'] = ask
+            self.compile_ok(d, role='通用')
+        for ask in ('付款期多少天？', '撇开审查立场，甲方与乙方哪天付款？'):
+            bad = copy.deepcopy(d)
+            bad['questions'][0]['ask'] = ask
+            self.assert_invalid(bad, '实际询问立场', role='通用')
+        for key, value in [('analysis', '甲方应坚持付款条件。'), ('category', '我方利益最大化'),
+                           ('title', '对方必须付款，我司概不负责'), ('title', '我 司概不负责'),
+                           ('recommendation', '不写回原因：对方必须让步。')]:
+            bad = copy.deepcopy(d)
+            bad['findings'][0][key] = value
+            self.assert_invalid(bad, '双方' if key == 'analysis' else '站边', role='通用')
         for field in ('title', 'primary', 'fallback', 'bottom_line'):
             with self.subTest(field=field):
                 bad = copy.deepcopy(d)
