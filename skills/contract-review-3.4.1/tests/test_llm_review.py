@@ -893,6 +893,32 @@ class LlmReviewTests(unittest.TestCase):
         bad_quote = copy.deepcopy(ok); bad_quote['findings'][0]['quote'] = '完全编造的引文。'
         self.assertIn('不是本段', '\n'.join(lc.validate_segment_result(seg, bad_quote, blocks)))
 
+    def test_segment_targets_and_related_quotes_must_be_local_and_unique(self):
+        blocks = [{'block_id': f'body/{i}', 'text': text} for i, text in enumerate(
+            ['按期付款。', '留存凭证。签收。签收。', '交付设备。'])]
+        seg = {'segment_id': 'seg-01', 'index': 1, 'block_ids': ['body/0', 'body/1']}
+        finding = {'id': 'S01-F1', 'block_ids': ['body/0'], 'quote': '按期付款。'}
+        draft = {'segment_id': 'seg-01', 'segment_summary': '本段摘要', 'findings': [finding],
+                 'cross_segment_notes': ['请全局合议核对其他段的交付期限。']}
+        edit = {'finding_id': 'S01-F1', 'action': 'append', 'revised': '另行协商。'}
+        draft['edits'] = [edit]
+        self.assertEqual(lc.validate_segment_result(seg, draft, blocks), [])
+        for field in ('related_quotes', 'replace', 'delete'):
+            for bid, quote, error in [('body/1', '留存凭证。', ''), ('body/2', '交付设备。', '只能引用本段'),
+                                      ('body/1', '无此内容。', '逐字摘录'), ('body/1', '签收。', '唯一定位'),
+                                      ('body/1', '', '非空原文'), ('body/1', 3, '非空原文')]:
+                with self.subTest(field=field, quote=quote):
+                    candidate = copy.deepcopy(draft)
+                    if field == 'related_quotes':
+                        candidate['findings'][0][field] = [{'block_id': bid, 'quote': quote}]
+                    else:
+                        candidate['edits'][0].update(action=field, block_id=bid, target_quote=quote)
+                    errors = lc.validate_segment_result(seg, candidate, blocks)
+                    if error:
+                        self.assertIn(error, str(errors))
+                    else:
+                        self.assertEqual(errors, [])
+
     def test_report_parts_roundtrip_and_tamper_detection(self):
         result = self.compile_ok()
         manifest, parts = rp.build_report_parts(result)
