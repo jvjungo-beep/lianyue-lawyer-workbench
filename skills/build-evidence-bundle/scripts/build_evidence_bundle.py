@@ -16,6 +16,7 @@ import json
 import math
 import os
 import re
+from decimal import Decimal, localcontext
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -446,7 +447,23 @@ def _intake_question_bundles_same_topic(value: Any) -> bool:
     return any(re.search(pattern, text) for pattern in patterns)
 
 
-def _safe_arithmetic_result(value: Any) -> float | None:
+_AMOUNT_TOLERANCE = Decimal("0.005")
+
+
+def _amount_sum(terms: list[Decimal]) -> Decimal:
+    # 留足对齐小数位和累加进位的精度，不能先按分取整，也不依赖默认的 28 位上下文。
+    with localcontext() as ctx:
+        highest = max(term.adjusted() for term in terms)
+        lowest = min(term.as_tuple().exponent for term in terms)
+        ctx.prec = max(ctx.prec, highest - lowest + 1 + len(str(len(terms))))
+        return sum(terms, Decimal(0))
+
+
+def _amount_mismatch(left: Decimal, right: Decimal) -> bool:
+    return _amount_sum([left, right.copy_negate()]).copy_abs() > _AMOUNT_TOLERANCE
+
+
+def _safe_arithmetic_result(value: Any) -> Decimal | None:
     """Evaluate a tiny decimal +/- expression without using eval."""
 
     if not isinstance(value, str):
@@ -454,7 +471,7 @@ def _safe_arithmetic_result(value: Any) -> float | None:
     compact = value.replace(",", "").replace("，", "").replace(" ", "")
     if not re.fullmatch(r"[-+]?\d+(?:\.\d+)?(?:[-+]\d+(?:\.\d+)?)*", compact):
         return None
-    return sum(float(token) for token in re.findall(r"[-+]?\d+(?:\.\d+)?", compact))
+    return _amount_sum([Decimal(token) for token in re.findall(r"[-+]?\d+(?:\.\d+)?", compact)])
 
 
 def _raw_choice_matches(value: Any, choice: str) -> bool:
@@ -637,7 +654,7 @@ def _field_binding_amount_errors(item: dict[str, Any]) -> list[str]:
         if not isinstance(calculations, list):
             errors.append("采用金额必须保留 calculation_results 数组；没有分项计算时使用空数组")
         else:
-            calculation_values: list[float] = []
+            calculation_values: list[Decimal] = []
             for index, calculation in enumerate(calculations, start=1):
                 if not isinstance(calculation, dict):
                     errors.append(f"calculation_results 第{index}项必须是对象")
@@ -650,20 +667,20 @@ def _field_binding_amount_errors(item: dict[str, Any]) -> list[str]:
                 source_refs = calculation.get("source_refs")
                 if not isinstance(source_refs, list) or not source_refs or any(not _nonempty(ref) for ref in source_refs):
                     errors.append(f"calculation_results 第{index}项必须保存非空 source_refs")
-                if abs(computed - declared) > 0.005:
+                if _amount_mismatch(computed, declared):
                     errors.append(f"calculation_results 第{index}项的 expression 与 result 不一致")
                 # 复算值和申报值均须直接对照净额与采用额，避免两次容差叠加。
                 calculation_values.extend((computed, declared))
             if amount_kind == "net_outstanding":
                 selected_net = _numeric_amount(value.get("net_outstanding"))
                 adopted = _numeric_amount(value.get("adopted_amount"))
-                if selected_net is not None and adopted is not None and abs(selected_net - adopted) > 0.005:
+                if selected_net is not None and adopted is not None and _amount_mismatch(selected_net, adopted):
                     errors.append("resolved net_outstanding 与 adopted_amount 不一致，请将该字段标为 ambiguous")
                 if not calculation_values:
                     errors.append("net_outstanding 必须保留至少一项可复算的 calculation_results")
                 else:
                     if any(
-                        abs(result - amount) > 0.005
+                        _amount_mismatch(result, amount)
                         for result in calculation_values
                         for amount in (selected_net, adopted) if amount is not None
                     ):
@@ -690,8 +707,8 @@ def _field_binding_amount_errors(item: dict[str, Any]) -> list[str]:
     net_outstanding = _numeric_amount(value.get("net_outstanding"))
     historical_paid = _numeric_amount(value.get("historical_paid", value.get("historical_payment_amount")))
     if gross_due is not None and net_outstanding is not None and historical_paid is not None:
-        expected = gross_due - historical_paid
-        if abs(expected - net_outstanding) > 0.005:
+        expected = _amount_sum([gross_due, historical_paid.copy_negate()])
+        if _amount_mismatch(expected, net_outstanding):
             errors.append("gross_due、historical_paid 与 net_outstanding 的分项计算结果不一致")
     return errors
 
@@ -1991,21 +2008,27 @@ def _risk_fields(value: Any, label: str) -> list[str]:
     return messages
 
 
-def _numeric_amount(value: Any) -> float | None:
+class _ManifestFloat(float):
+    """保留 JSON 原数值文本供金额复算，其他字段仍按浮点数读取和序列化。"""
+
+    def __new__(cls, token):
+        number = super().__new__(cls, token)
+        number.literal = token
+        return number
+
+
+def _numeric_amount(value: Any) -> Decimal | None:
     if isinstance(value, bool):
         return None
-    if isinstance(value, (int, float)):
-        return float(value)
+    if isinstance(value, (int, float, Decimal)):
+        number = Decimal(value.literal if isinstance(value, _ManifestFloat) else str(value))
+        return number if number.is_finite() else None
     text = _text(value).replace(",", "").replace("，", "")
     match = re.search(r"[-+]?\d+(?:\.\d+)?", text)
     if not match:
         return None
-    number = float(match.group(0))
-    if "万" in text:
-        number *= 10000
-    elif "千" in text:
-        number *= 1000
-    return number
+    scale = 4 if "万" in text else 3 if "千" in text else 0
+    return Decimal(f"{match.group(0)}e{scale}")
 
 
 def _amount_basis(text: Any) -> str | None:
@@ -4067,7 +4090,7 @@ def build_document(data: dict[str, Any], output_path: Path, base_dir: Path, allo
 
 def _load_json(path: Path) -> dict[str, Any]:
     try:
-        loaded = json.loads(path.read_text(encoding="utf-8-sig"))
+        loaded = json.loads(path.read_text(encoding="utf-8-sig"), parse_float=_ManifestFloat)
     except (OSError, json.JSONDecodeError) as exc:
         raise ManifestError([f"读取 manifest 失败：{exc}"]) from None
     if not isinstance(loaded, dict):
