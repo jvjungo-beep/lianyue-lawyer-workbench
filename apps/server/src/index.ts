@@ -180,7 +180,7 @@ async function startServer() {
     );
     if (!workbenchBootstrapTicketFromEnv()) {
       console.log(
-        `[连越律师工作台 Server] 首次打开请使用一次性启动地址：http://127.0.0.1:${runtimeConfig.port}/#wb_bootstrap=${getWorkbenchBootstrapTicketForLauncher()}`
+        `[连越律师工作台 Server] 首次打开请使用一次性启动地址（敏感信息，请勿将 stdout 重定向到共享/低权限日志）：http://127.0.0.1:${runtimeConfig.port}/#wb_bootstrap=${getWorkbenchBootstrapTicketForLauncher()}`
       );
     }
   } catch (error) {
