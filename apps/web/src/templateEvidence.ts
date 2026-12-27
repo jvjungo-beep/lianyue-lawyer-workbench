@@ -1,9 +1,9 @@
 import { DRAFTING_PARTY_ROLES, DRAFTING_PARTY_ROLE_PATTERN, draftingRoleText, draftingWholePartyRole } from '@litigation/shared';
+import { caseValueConflict, otherCase } from './templateCaseScope';
 
 export type Source = { name: string; text: string; docId?: string };
 export type Hit = { index: number; value: string; quote: string; location: string; source: number };
 export const TEMPLATE_PARTY_ROLES = DRAFTING_PARTY_ROLES;
-export const otherCase = /原审|一审|二审|另案|他案|前案|原案|关联案|其他案/;
 const caseWord = '(?:本案|当前案|' + otherCase.source + ')';
 const casePrefix = '(?:' + caseWord + '|[（(]\\s*' + caseWord + '\\s*[）)])\\s*';
 const caseNote = new RegExp('[（(]' + caseWord + '[）)]', 'g');
@@ -116,8 +116,8 @@ export function confirmedFieldKey(
   parties: Record<number, string[]>,
   value: string,
 ) {
-  const { row, reuseKey } = fields[index];
-  if (parties[row] || !reuseKey || nameFieldConflict(fields, index, value)) return '';
+  const { row, reuseKey, label } = fields[index];
+  if (parties[row] || !reuseKey || caseValueConflict(value, label) || nameFieldConflict(fields, index, value)) return '';
   return fields.filter((f) => f.reuseKey === reuseKey).length === 1 ? reuseKey : '';
 }
 

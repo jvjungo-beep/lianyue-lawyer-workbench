@@ -1,5 +1,6 @@
 import type { Item } from './api/templateCenter';
 import { fieldsFor } from './templateCenter';
+import { caseValueConflict } from './templateCaseScope';
 import { isPartyNameLabel, nameFieldConflict } from './templateEvidence';
 import { isDraftingDirty } from './drafting';
 export type Content = { values: string[]; parties: Record<string, string[]> };
@@ -47,15 +48,16 @@ function entries(doc: BatchDoc, fields = fieldsFor(doc.lines)) {
     if (!identity && !money && !/案号|法院/.test(label)) return [];
     const value = (whole ? whole.join('、') : doc.values[index]).trim();
     const conflict = !whole && nameFieldConflict(fields, index, value);
+    const foreign = !!reuseKey && caseValueConflict(value, label);
     // 空白占位按角色参加人数核对，仍不扩大批量分享的标签范围。
-    const key = whole || inferredName || money || conflict ? '' : reuseKey;
+    const key = whole || inferredName || money || conflict || foreign ? '' : reuseKey;
     return [
       {
         index,
         title,
         key,
         value,
-        reuseNote,
+        reuseNote: foreign ? '填写内容有其他案件或审级限定，保留原文，不跨文书复用。' : reuseNote,
         conflict,
         identity,
         label: money ? label : role,
