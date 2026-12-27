@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import type { CaseProfile } from '@litigation/shared';
 import { getPortableId } from './caseIdentity.js';
 import { caseIdentityMarkerPath, readCaseIdentityMarker } from './caseIdentityMarker.js';
 import {
   isPortableCaseId, legacyProfilePath, mergePortableProfile, notACaseMarkerPath,
-  portableMetadataPath, readCaseMetadataFile, readPortableCaseMetadata
+  portableMetadataPath, readCaseMetadataFile
 } from './casePortableMetadata.js';
 import { getCaseRow, getDb } from './db.js';
 import { isPathInside } from './excludedSyncRoots.js';
@@ -58,16 +59,29 @@ function verifyRoot(root: string, portableId: string | null, registered: boolean
   if (parent?.isDirectory()) checkConflictCopies(path.dirname(legacy), /^case_profile/i);
   if (entry(notACaseMarkerPath(root))) conflict('目录已标为非案件项目');
   if (entry(path.join(root, '_案件摘要.md'))?.isSymbolicLink()) conflict('案件摘要不能是符号链接');
+  if (!registered && marker.state !== 'ok') conflict('旧案缺少可信的本机目录登记或案件标识');
+}
+
+function readVerifiedMetadata(root: string, portableId: string | null): Partial<CaseProfile> | undefined {
   // 两份文件必须分别检查，不能让正常的新文件遮住异案旧档，或用旧档掩盖损坏的新文件。
-  for (const file of [portableMetadataPath(root), legacy]) {
-    if (!entry(file)) continue;
+  const files = [portableMetadataPath(root), legacyProfilePath(root)];
+  const version = (file: string) => {
+    const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+    return stat && `${stat.dev}:${stat.ino}:${stat.size}:${stat.ctimeNs}:${stat.mtimeNs}`;
+  };
+  const versions = files.map(version);
+  let preferred: Partial<CaseProfile> | undefined;
+  for (const [i, file] of files.entries()) {
+    if (!versions[i]) continue;
     const metadata = readCaseMetadataFile(file);
     if (!metadata) conflict('案卷元数据不可读');
     if (metadata.caseId !== undefined && (!isPortableCaseId(metadata.caseId) || metadata.caseId !== portableId)) {
       conflict('案卷元数据与本机绑定不一致');
     }
+    preferred ??= metadata;
   }
-  if (!registered && marker.state !== 'ok') conflict('旧案缺少可信的本机目录登记或案件标识');
+  if (files.some((file, i) => versions[i] !== version(file))) conflict('案卷元数据在核对期间已变更');
+  return preferred;
 }
 
 function pathKey(dir: string): string {
@@ -158,6 +172,10 @@ export function verifyCaseDirectory(caseId: string, options: CaseDirectoryCheck 
     const target = options.targetDir === undefined ? rootReal : options.targetDir;
     const { targetPath, targetInsideCase, parents, chain } = resolveTarget(target, rootPath, rootReal);
     checkOwners(rows.filter(row => row.id !== caseId), parents, rootReal);
+    const row = getCaseRow(caseId);
+    if (!row || row.rootPath !== rootPath) conflict('案件目录在核对期间已变更');
+    const profile = mergePortableProfile(row.profile, readVerifiedMetadata(rootReal, portableId));
+    if (profile.excluded) conflict('该案件已排除');
     let targetToken = digest(directoryToken, normalizeSyncPathNFC(targetPath));
     let matched = options.expectedTarget === undefined;
     for (const dir of chain.reverse()) {
@@ -165,10 +183,7 @@ export function verifyCaseDirectory(caseId: string, options: CaseDirectoryCheck 
       if (options.expectedTarget === targetToken) matched = true;
     }
     if (!matched) conflict('保存位置或上级目录已变更');
-    const row = getCaseRow(caseId);
-    if (!row || row.rootPath !== rootPath || directoryIdentity(rootPath) !== identity) conflict('案件目录在核对期间已变更');
-    const profile = mergePortableProfile(row.profile, readPortableCaseMetadata(rootReal)?.profile);
-    if (profile.excluded) conflict('该案件已排除');
+    if (directoryIdentity(rootPath) !== identity) conflict('案件目录在核对期间已变更');
     return { rootPath, rootReal, profile, directoryToken, targetPath, targetToken, targetInsideCase };
   } catch (error) {
     if ((error as { statusCode?: number }).statusCode === 409) throw error;

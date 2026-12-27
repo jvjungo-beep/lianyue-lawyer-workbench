@@ -375,10 +375,9 @@ export function updateCaseProfile(
 function writeCaseProfilePatch(caseId: string, patch: Partial<CaseProfile>, condition?: CaseProfileWriteCondition) {
   const existing = condition ? verifyCaseDirectory(caseId, condition) : getCaseRow(caseId);
   if (!existing) return null;
-  const disk = readPortableCaseMetadata(existing.rootPath);
-  // Read-merge-write: keep fields written by the other machine instead of
-  // replacing the whole file with this machine's older SQLite snapshot.
-  const merged = mergePortableProfile(existing.profile, disk?.profile);
+  // 条件保存直接采用刚核对过目录实体和文件版本的合并结果，不能再打开未核对的路径。
+  const disk = condition ? undefined : readPortableCaseMetadata(existing.rootPath);
+  const merged = condition ? existing.profile : mergePortableProfile(existing.profile, disk?.profile);
   if (condition) {
     assertCaseProfileExpected(merged, condition.expectedProfile, patch);
     if (Object.keys(patch).every(key => isDeepStrictEqual(merged[key as keyof CaseProfile], patch[key as keyof CaseProfile]))) return merged;
