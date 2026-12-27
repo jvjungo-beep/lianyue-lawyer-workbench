@@ -202,6 +202,38 @@ class ProcessingSources(unittest.TestCase):
                 self.service.review_revision(tables["revision_id"], "合成复核", True)
                 self.assertEqual(self.service.get_export(CASE)["markdown"], markdown)
 
+    def test_quoted_description_is_not_a_second_citation(self):
+        heading = "文件名：收款凭证.txt 第1页"
+        description = "（附件目录中提及送达回证.txt 的段落）"
+        for index, (locator, other, valid) in enumerate((
+            (heading + description, "送达回证.txt", True),
+            (heading + description, "签收单.txt", True),
+            ("文件名: 收款凭证.txt 第1页(附件目录中提及送达回证.txt 的段落)", "送达回证.txt", True),
+            (heading + " 附件目录中提及送达回证.txt 的段落", "送达回证.txt", True),
+            (heading + "，附件目录中提及送达回证.txt 的段落", "送达回证.txt", True),
+            (heading + "「附件目录中提及送达回证.txt」", "送达回证.txt", True),
+            (heading + "（货单中提及送达回证.txt）", "送达回证.txt", False),
+            (heading + "（送达回证.txt）", "送达回证.txt", False),
+            (heading + "（文件名：送达回证.txt）", "送达回证.txt", False),
+            (heading + "（原文摘自送达回证.txt）", "送达回证.txt", False),
+            (heading + "（附件目录中提及送达回证.txt 第1页）", "送达回证.txt", False),
+            (heading.replace("第1页", "第2页") + description, "送达回证.txt", False),
+        )):
+            with self.subTest(locator=locator, other=other):
+                self.provider.add("A", ["2025年4月3日，甲收款十元。附件目录中提及送达回证.txt。"], "v%d" % index)
+                self.provider._materials["A"]["name"] = "收款凭证.txt"
+                self.provider.add("B", ["2025年7月6日，乙签收。"], "v%d" % index)
+                self.provider._materials["B"]["name"] = other
+                result = self.sync_with_locator(locator)
+                errors = [unit["error_code"] for unit in result["units"] if unit.get("error_code")]
+                self.assertEqual(errors, [] if valid else ["CITATION_ERROR"])
+                tables, markdown = self.tables_and_markdown()
+                names = [event["sources"][0]["name"] for event in tables["events"]]
+                self.assertEqual(names, ["收款凭证.txt", other] if valid else [other])
+                self.assertEqual(locator in markdown, valid)
+                self.service.review_revision(tables["revision_id"], "合成复核", True)
+                self.assertEqual(self.service.get_export(CASE)["markdown"], markdown)
+
     def test_repeated_quote_needs_a_page_and_explicit_page_disambiguates(self):
         self.provider.add("A", ["重复摘录", "重复摘录"])
         failed = self.sync_with_locator("A.txt 签收段")

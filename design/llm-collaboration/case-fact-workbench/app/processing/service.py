@@ -132,6 +132,11 @@ def _citation_page_number(token):
     return 10 * (digits.index(tens or "一") + 1) + (digits.index(ones) + 1 if ones else 0)
 
 
+def _without_citation_name(position, name):
+    # 文件名前可有中文说明，文件名后可紧接页号。两侧分别识别原有页码格式。
+    return "\n".join(part.lstrip(" \t\r\n　:：,，、;；|｜") for part in position.split(name))
+
+
 def _citation_page(key, record, pages, material_names):
     if not isinstance(record, dict):
         raise FragmentValidationError("CITATION_ERROR", "来源 %s 应为定位对象" % key)
@@ -146,6 +151,7 @@ def _citation_page(key, record, pages, material_names):
     # 每个模型单元只处理一份材料。文件名可能自带“第几页”，不能当成引用位置。
     name = matches[0].get("name")
     position = locator.strip()
+    mention = None
     if name:
         # 明示的文件名也可能在页码之后，须与引文所在材料一致。
         for label in re.finditer(r'文件名\s*[:：]\s*["“《「]?', position):
@@ -158,9 +164,11 @@ def _citation_page(key, record, pages, material_names):
             if item not in position:
                 continue
             if item != name:
-                raise FragmentValidationError("CITATION_ERROR", "来源 %s 标注文件与引文所属材料不符" % key)
-            # 文件名前可有中文说明，文件名后可紧接页号。两侧分别识别原有页码格式。
-            position = "\n".join(part.lstrip(" \t\r\n　:：,，、;；|｜") for part in position.split(name))
+                before = locator.strip().rpartition(item)[0]
+                if mention or name not in before or position.count(item) != 1:
+                    raise FragmentValidationError("CITATION_ERROR", "来源 %s 标注文件与引文所属材料不符" % key)
+                mention = item, _without_citation_name(before, name)
+            position = _without_citation_name(position, item)
         if name not in locator:
             # 未明示文件名时只认开头的文件标注，不能把段落说明中的编号或网址当作另一材料。
             if re.match(r"\S+\.[a-zA-Z][a-zA-Z0-9]+(?=$|\s|第|[:：,，、;；|｜])", position):
@@ -169,16 +177,25 @@ def _citation_page(key, record, pages, material_names):
     # “第1/2页”的分母是总页数；范围或多个标注不能代替唯一页码。
     page_token = r"[\d零〇一二三四五六七八九十百千]+"
     numbers = set()
-    for number, separator, end in re.findall(
+    last_page_end = 0
+    for match in re.finditer(
         rf"(?:第|^)\s*({page_token})(?:\s*([/／~～—–至到-])\s*第?\s*({page_token}))?\s*页", position, re.M
     ):
+        number, separator, end = match.groups()
         page_no = _citation_page_number(number)
         if not page_no or (end and separator not in ("/", "／")):
             raise FragmentValidationError("CITATION_ERROR", "来源 %s 标注页码无法唯一核实" % key)
         numbers.add(page_no)
-    numbers.update(int(number) for number in re.findall(
-        r"(?<![A-Za-z0-9])(?:p(?:age)?\.?|页码[：:]?)\s*(\d+)(?!\d)", position, re.I
-    ))
+        last_page_end = match.end()
+    for match in re.finditer(r"(?<![A-Za-z0-9])(?:p(?:age)?\.?|页码[：:]?)\s*(\d+)(?!\d)", position, re.I):
+        numbers.add(int(match[1]))
+        last_page_end = max(last_page_end, match.end())
+    if mention:
+        # 本件和页码后的连续说明须连同另件名命中引文。另件后再标页码时该区间为空。
+        item, before = mention
+        context = re.sub(r"^\W+", "", before[last_page_end:].rsplit("\n", 1)[-1])
+        if not numbers or not context or context + item not in quote:
+            raise FragmentValidationError("CITATION_ERROR", "来源 %s 标注文件与引文所属材料不符" % key)
     if numbers:
         matches = [page for page in matches if page.get("page_no") in numbers]
         if not matches or len(numbers) != 1:
