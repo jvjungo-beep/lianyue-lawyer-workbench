@@ -151,7 +151,7 @@ def _without_citation_name(position, name):
 _PAGE_WIDTH = str.maketrans("ＰｐＡａＧｇＥｅ．：，－～／〜‐‑‒−", "PpAaGgEe.:,-~/~----")
 _PAGE_TOKEN = r"[\d零〇一二三四五六七八九十百千]+"
 _PAGE_SEPARATOR = r"[、,及和与~—–至到-]"
-_PAGE_END = r"(?:末|尾|最后一|最末一)"
+_PAGE_END = r"(?:末|尾|最后|最末)(?:\s*[一1１])?"
 _CHINESE_PAGES = re.compile(
     rf"(?:第|^)\s*({_PAGE_TOKEN}(?:\s*(?:页\s*)?{_PAGE_SEPARATOR}\s*第?\s*(?:{_PAGE_TOKEN}|{_PAGE_END}))*)"
     rf"(?:\s*/\s*{_PAGE_TOKEN})?\s*页", re.M
@@ -164,8 +164,9 @@ _PAGE_TAIL = re.compile(
 )
 # 数字和紧随的单位共同构成说明。只有并列符可以引出说明，区间符始终连接页码。
 _PAGE_DESCRIPTION = re.compile(
-    r"(?:\s*[号年月日段条款项行列笔次张份件人户家栏节章枚个册联组天时分秒块]"
-    r"|(?:,\d{3})*(?:\.\d+)?\s*(?:[万亿千百]?[元圆]|角|分|%|％)"
+    r"(?:\s*[号年月日段条款项行列栏节章处天时分秒]"
+    r"|(?:,\d{3})*(?:\.\d+)?\s*[万亿千百]?\s*"
+    r"(?:[元圆角分块%％笔次张份件人名位户家枚个册联组套批箱辆台本宗单封包支只斤克吨米升亩]|平方|立方|公[斤里顷分])"
     r"|\s*:\s*[0-5]\d(?!\d))"
 )
 
@@ -188,7 +189,8 @@ def _page_expression(position, match):
             suffix = position[tail.end():]
             if _PAGE_DESCRIPTION.match(suffix):
                 break
-            if len(number) == 4 and re.match(r"\s*([-./])\s*\d{1,2}\s*\1\s*\d{1,2}(?!\d)", suffix):
+            if len(number) == 4 and re.match(
+                    r"\s*([-./])\s*\d{1,2}(?:\s*\1\s*\d{1,2})?(?!\d|\s*页|[-./]\d)", suffix):
                 break
         end = tail.end()
     return match[1] + position[start:end], end

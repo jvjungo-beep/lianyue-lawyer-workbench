@@ -233,6 +233,7 @@ class ProcessingSources(unittest.TestCase):
             "A.txt P1-2：签收", "A.txt P1-2签收段", "A.txt Ｐ１～２【签收】",
             "A.txt 页码：１、２：第一段", "A.txt 第1页、2：签收", "A.txt Page 1 至 P2；签收",
             "A.txt P1〜2：签收", "A.txt 第1页至末页", "A.txt 第1至末页", "A.txt P1到最后一页",
+            "A.txt 第1页至最后1页", "A.txt 第一页至最末 １ 页", "A.txt P1，2025-04页",
             "A.txt Ｐ１／２〜２", "A.txt 第1页、尾页", "A.txt P1−2行", "A.txt 第1页，2：签收",
             "A.txt P1，2，123 号回执", "A.txt P2，2025 年 4 月 3 日签收。",
         )):
@@ -361,7 +362,8 @@ class ProcessingSources(unittest.TestCase):
             "A.txt P1（签收段）", "A.txt P1，2026-06-01签收", "A.txt 页码：1，123 号收据",
             "A.txt P1，第 2 行", "A.txt 第1页，2.5万元", "A.txt 第1页，10:45签收",
             "A.txt P1，第二笔交易", "A.txt P1，2笔收款", "A.txt P1，3张凭证", "A.txt P1，2次付款",
-            "A.txt Ｐ１，１，２００．５０元", "A.txt P1，2万元收据", "A.txt 页码：1/2",
+            "A.txt P1，２０２５－０４签收", "A.txt P1，2名证人", "A.txt P1，20公斤货物",
+            "A.txt P1，2.5吨钢材", "A.txt 第1页，3处修改", "A.txt Ｐ１，１，２００．５０元", "A.txt P1，2万元收据", "A.txt 页码：1/2",
         )):
             with self.subTest(locator=locator):
                 self.provider.add("A", ["签收", "寄出"], "v%d" % index)
