@@ -279,7 +279,10 @@ export async function generateRetainer342Documents(request: RetainerGenerationRe
     const result = await runGenerate342(inputFile, outDir, workDir);
     if (!result.success) {
       const message = result.errors?.join('；') || '3.4.2 委托文书生成失败';
-      if (result.error_kind === 'input') throw new RetainerInputError(message);
+      if (result.error_kind === 'input') {
+        throw new RetainerInputError(message, result.field === 'feeDesc'
+          ? { fieldPaths: [{ field: 'feeDesc', label: '费用描述', message }] } : undefined);
+      }
       throw new Error(message);
     }
     const files = registerGeneratedDocs(target, result);

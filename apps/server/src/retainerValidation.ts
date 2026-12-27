@@ -313,25 +313,30 @@ const riskNumerals: Record<string, string> = {
   〇: '零', 两: '二', 兩: '二', 壹: '一', 贰: '二', 貳: '二', 叁: '三', 參: '三',
   肆: '四', 伍: '五', 陆: '六', 陸: '六', 柒: '七', 捌: '八', 玖: '九', 拾: '十', 佰: '百', 點: '点'
 };
-// “百分之…”和“…%”共用数字边界。句末的点不属于小数，数字间的逗号则不能截断后只比对一段。
-const riskNumber = /[+-]?(?:\d+(?:[.,]\d+)+|\.\d+|[\d零一二三四五六七八九十百点]+)/;
-const riskPercentPattern = new RegExp(`百分之(${riskNumber.source})%?|(${riskNumber.source})%`, 'g');
+// 每个标记都必须被完整消费。保留括号边界，避免把相邻两次表述拼成同一个数字。
+const riskNumber = /(?:\d+(?:\.\d{1,2})?|[零一二三四五六七八九十百]+(?:点[零一二三四五六七八九]{1,2})?)/;
+const riskValue = '(?:' + riskNumber.source + '|\\(' + riskNumber.source + '\\))';
+const explicitPercent = new RegExp(
+  '百分之:?(' + riskValue + ')(?![\\d零一二三四五六七八九十百千万亿点]|[.,][\\d零一二三四五六七八九]|[eE][+-]?\\d)' +
+  '|(?<![+\\-\\d.零一二三四五六七八九十百千万亿点]|\\d,|\\d[eE])(' + riskValue + ')%', 'g');
 
-/** 只比对描述中明确写出的比例，不要求回款措辞相同，也不从描述反推结构化输入。 */
+/** 不从描述反推结构化比例；文字可不同，所有明确比例都须与已核实的比例相等。 */
 function pureRiskDescriptionMatches(description: string, percent: number): boolean {
-  const compact = description.normalize('NFKC').replace(/\s+/g, '');
+  const compact = description.replace(/(?<=[零一二三四五六七八九十百壹贰叁肆伍陆柒捌玖拾佰])，/g, '、').normalize('NFKC').replace(/\s+/g, '');
   const normalized = Array.from(compact, (c) => riskNumerals[c] ?? c).join('');
-  for (const [, after, before] of normalized.matchAll(riskPercentPattern)) {
-    const value = after || before;
-    if (/^[+\-.\d]/.test(value)) {
-      if (Number(value) !== percent) return false;
+  let matches = true;
+  const remaining = normalized.replace(explicitPercent, (_, after, before) => {
+    const value = String(after || before).replace(/[()]/g, '');
+    if (/^\d/.test(value)) {
+      matches &&= Number(value) === percent;
     } else {
       let written = value.replace(/^一十/, '十');
       if (written.includes('点')) written = written.replace(/零+$/, '').replace(/点$/, '');
-      if ((written === '百' ? '一百' : written) !== writtenRiskPercent(percent)) return false;
+      matches &&= (written === '百' ? '一百' : written) === writtenRiskPercent(percent);
     }
-  }
-  return true;
+    return ' ';
+  });
+  return matches && !/百分之|%/.test(remaining);
 }
 
 /** 342 全风险合同只校验有结构化比例的请求；仅传旧描述时仍交给原生成器。 */
@@ -354,7 +359,7 @@ export function resolveRetainerPureRiskFee(request: Partial<RetainerGenerateRequ
     return { issues };
   }
   if (percent === null) return { issues };
-  if (!pureRiskDescriptionMatches(text(request.feeDesc), percent)) {
+  if ((request.feeDesc != null && typeof request.feeDesc !== 'string') || !pureRiskDescriptionMatches(text(request.feeDesc), percent)) {
     issues.push(issue('feeDesc', '费用描述', '费用描述与结构化全风险比例矛盾，请核对回款比例'));
   }
   return { issues, feeDesc: `${percent}%` };

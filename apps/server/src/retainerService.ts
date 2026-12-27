@@ -81,6 +81,7 @@ export interface GenerateJsonResult {
   pending_items?: string[];
   errors?: string[];
   error_kind?: 'input' | 'system';
+  field?: 'feeDesc';
   /** v0.139 V-01：模板缺槽位的结构化回传（只有该场景才带）。 */
   missing_slots?: string[];
   template?: string;
