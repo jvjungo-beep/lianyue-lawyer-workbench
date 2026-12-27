@@ -20,21 +20,24 @@ PORT_VAL=${PORT_VAL:-3090}
 # 每个已登记案件目录会占用一个文件监听描述符，案件量大时必须抬高手动上限
 ulimit -n 65536 2>/dev/null || true
 
-# 桌面壳一次性启动票据（P2-3）：
+# 桌面壳一次性启动票据（P1-1/P2-3）：
 # - 不把票据放进 open 的命令行参数（避免 ps 进程表可见）；
-# - 写入 0600 临时本地跳转页，待 /api/health 就绪后打开，浏览器重定向到首开页面后立即删除；
+# - 创建 0700 临时目录，在其中写入 0600 的 bootstrap.html（固定 .html 扩展名，macOS open 可用默认浏览器打开）；
+# - 待 /api/health 就绪后打开，浏览器重定向到首开页面后延迟清理（10 秒避免冷启动竞态），EXIT/INT/TERM 兜底清理；
 # - 服务端读取后立即从环境变量移除，不传给 dsh/MCP 子进程。
-BOOTSTRAP_PAGE="$(mktemp -t lianyue-workbench-bootstrap.XXXXXX.html)"
+BOOTSTRAP_DIR="$(mktemp -d -t lianyue-workbench-bootstrap)"
+chmod 700 "$BOOTSTRAP_DIR"
+BOOTSTRAP_PAGE="${BOOTSTRAP_DIR}/bootstrap.html"
 cleanup_bootstrap() {
-  rm -f "${BOOTSTRAP_PAGE:-}"
+  rm -rf "${BOOTSTRAP_DIR:-}"
   if [ -n "${SERVER_PID:-}" ] && kill -0 "${SERVER_PID}" 2>/dev/null; then
     kill "${SERVER_PID}" 2>/dev/null || true
   fi
 }
 trap cleanup_bootstrap EXIT INT TERM
-chmod 600 "$BOOTSTRAP_PAGE"
 TICKET="$(node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('base64url'))")"
-printf '%s' "<!doctype html><html><head><meta charset=\"utf-8\"><title>正在打开连越律师工作台…</title></head><body><p>正在打开连越律师工作台…</p><script>location.replace(\"http://127.0.0.1:${PORT_VAL}/#wb_bootstrap=${TICKET}\");</script></body></html>" > "$BOOTSTRAP_PAGE"
+(umask 077; printf '%s' "<!doctype html><html><head><meta charset=\"utf-8\"><title>正在打开连越律师工作台…</title></head><body><p>正在打开连越律师工作台…</p><script>location.replace(\"http://127.0.0.1:${PORT_VAL}/#wb_bootstrap=${TICKET}\");</script></body></html>" > "$BOOTSTRAP_PAGE")
+chmod 600 "$BOOTSTRAP_PAGE"
 
 WORKBENCH_BOOTSTRAP_TICKET="${TICKET}" node apps/server/dist/index.js &
 SERVER_PID=$!
@@ -51,7 +54,7 @@ for _ in $(seq 1 150); do
 done
 if [ "${READY}" = "1" ]; then
   open "$BOOTSTRAP_PAGE"
-  (sleep 2; rm -f "$BOOTSTRAP_PAGE") &
+  (sleep 10; rm -rf "$BOOTSTRAP_DIR") &
 else
   echo "服务未能就绪，请查看上方日志；未打开浏览器。"
 fi
