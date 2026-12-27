@@ -107,6 +107,33 @@ class Redline(unittest.TestCase):
         with zipfile.ZipFile(out['path']) as z:
             self.assertIn(b'<w:b',z.read('word/document.xml'))
 
+    def test_format_history_is_not_split_or_copied_to_new_text(self):
+        src = self.source('本合同为服务合同。\n乙方对任何损失概不负责。')
+        doc = Document(src)
+        change = OxmlElement('w:rPrChange')
+        change.set(qn('w:id'), '86')
+        change.set(qn('w:author'), '旧审阅人')
+        old = OxmlElement('w:rPr')
+        old.append(OxmlElement('w:vanish'))
+        change.append(old)
+        doc.paragraphs[0].runs[0]._r.get_or_add_rPr().append(change)
+        doc.paragraphs[1].runs[0].bold = True
+        doc.save(src)
+        first, other = docx_blocks(doc)
+        self.assertFalse(dr._editable(first))
+        self.assertTrue(dr._editable(other))
+        with self.assertRaisesRegex(ValueError, '不能安全拆分'):
+            dr._split_paragraph_at(doc.paragraphs[0], 2)
+        both = dr.emit_versions(src, self.result(src), self.root)
+        for kind, info in both.items():
+            self.assertEqual(info['applied'], 1)
+            xml = Document(info['path']).element
+            history = list(xml.iter(qn('w:rPrChange')))
+            self.assertEqual(len(history), 1 if kind == 'redline' else 0)
+            for insertion in xml.iter(qn('w:ins')):
+                self.assertFalse(list(insertion.iter(qn('w:rPrChange'))))
+                self.assertTrue(list(insertion.iter(qn('w:b'))))
+
     def test_hidden_runs_do_not_enter_visible_offsets_or_supply_replacement_style(self):
         old = '乙方对任何损失概不负责。'
         for value in (None, 'true', 'on', '1', '0', 'false', 'off'):

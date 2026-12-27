@@ -383,7 +383,9 @@ def _accept_all_revisions(doc):
 
 def _plain_text_run(run):
     # Both range edits and splits use physical run offsets. Hidden runs would shift them.
+    # Copying rPrChange would assign the previous author's revision to new text.
     return (run.tag == qn('w:r') and not run_hidden(run)
+            and run.find(qn('w:rPr') + '/' + qn('w:rPrChange')) is None
             and all(child.tag in (qn('w:rPr'), qn('w:t')) for child in run))
 
 
