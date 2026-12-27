@@ -1,0 +1,318 @@
+import assert from 'node:assert/strict';
+import { after, before, describe, test } from 'node:test';
+import { randomUUID } from 'node:crypto';
+import { sha256Text } from '../../src/fingerprint.js';
+import { signToken } from '../../src/cursor.js';
+import {
+  SYNTHETIC_ACCOUNTS, SYNTHETIC_CASES, enableSyntheticFlags, seedBulkSyntheticLogs,
+  seedSyntheticCases, seedSyntheticLog
+} from './logBoundaryFixtures.js';
+import {
+  TEST_CURSOR_SECRET, assertOk, bindPersonalSession, createPersonalLog, parseJson,
+  startV2TestEnv, v2Read, v2Write, type V2Session, type V2TestEnv
+} from './logV2TestHarness.js';
+
+describe('M2.1 V2 快照、增量、跨页一致性、撤权与确认', { timeout: 240_000 }, () => {
+  let env: V2TestEnv;
+  before(async () => { env = await startV2TestEnv(); });
+  after(async () => { await env.stop(); });
+
+  async function seededOwner(account = SYNTHETIC_ACCOUNTS.A) {
+    const owner = await bindPersonalSession(env, env.appA, { account, deviceId: `sync-${randomUUID()}` });
+    await seedSyntheticCases(env.poolA, owner.workspaceId);
+    return owner;
+  }
+
+  test('51 条跨页：第 1 页后新增第 52 条，第 2 页仍固定原 H；续页必须同时带 snapshotId 与 pageToken', async () => {
+    const owner = await seededOwner();
+    await seedBulkSyntheticLogs(env.poolA, {
+      workspaceId: owner.workspaceId, memberUuid: owner.memberUuid,
+      portableCaseId: SYNTHETIC_CASES.jia.portableCaseId, count: 51
+    });
+    const first = await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/snapshot?purpose=sync&pageSize=50`, owner.token);
+    assertOk(first, 'snapshot page 1');
+    const firstBody = parseJson(first);
+    assert.equal(firstBody.totalCount, 51);
+    assert.equal(firstBody.items.length, 50);
+    assert.equal(firstBody.watermark, 51);
+    assert.equal(firstBody.protocolVersion, 2);
+    assert.equal(firstBody.serverInstanceId, env.configA.serverInstanceId);
+    assert.ok(firstBody.nextPageToken);
+    assert.ok(firstBody.resumeCursor);
+    const openedLog = firstBody.items[0];
+    assert.equal(openedLog.objectType, 'work_log');
+    assert.equal(openedLog.payload.clientVisible, false, '新日志默认不对客');
+    assert.equal(openedLog.payload.audience, 'personal');
+
+    // 第 1 页之后第 52 条提交（另一台设备/同一成员）。
+    const created = await createPersonalLog(env.appA, owner, {
+      portableCaseId: SYNTHETIC_CASES.yi.portableCaseId, content: '第 52 条新增合成正文'
+    });
+    assertOk(created.response, '52nd log');
+
+    // 旧行为门禁：只有 pageToken 没有 snapshotId 必须拒绝。
+    const missingSnapshotId = await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/snapshot?purpose=sync&pageToken=${encodeURIComponent(firstBody.nextPageToken)}`, owner.token);
+    assert.equal(missingSnapshotId.statusCode, 400, missingSnapshotId.body);
+
+    // 续页携带 snapshotId + pageToken；返回原快照 H=51 下的最后 1 条，而不是读取当前 head=52。
+    const second = await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/snapshot?purpose=sync&snapshotId=${firstBody.snapshotId}&pageToken=${encodeURIComponent(firstBody.nextPageToken)}`, owner.token);
+    assertOk(second, 'snapshot page 2');
+    const secondBody = parseJson(second);
+    assert.equal(secondBody.watermark, 51, '续页必须使用快照创建时的 H');
+    assert.equal(secondBody.totalCount, 51);
+    assert.equal(secondBody.items.length, 1);
+    assert.equal(secondBody.nextPageToken, null);
+    assert.equal(secondBody.resumeCursor, firstBody.resumeCursor, '续页 resumeCursor 必须保持原快照游标');
+    assert.notEqual(secondBody.items[0].objectId, created.logId);
+
+    // 从原 H 之后增量拉取，得到第 52 条。
+    const events = await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/events?after=${encodeURIComponent(firstBody.resumeCursor)}&limit=200`, owner.token);
+    assertOk(events, 'events after snapshot');
+    const eventBody = parseJson(events);
+    assert.equal(eventBody.watermark, 52);
+    assert.equal(eventBody.events.length, 1);
+    assert.equal(eventBody.events[0].objectId, created.logId);
+    assert.equal(eventBody.events[0].payload.content, '第 52 条新增合成正文');
+    assert.equal(eventBody.events[0].payload.clientVisible, false);
+    assert.equal(eventBody.hasMore, false);
+    assert.equal(eventBody.scannedThrough, 52);
+
+    // verify 在原 H 上验证通过。
+    const verify = await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/snapshot/${firstBody.snapshotId}/verify`, owner.token);
+    assertOk(verify, 'verify snapshot');
+    assert.equal(parseJson(verify).valid, true);
+    assert.equal(parseJson(verify).watermark, 51);
+    assert.equal(parseJson(verify).totalCount, 51);
+  });
+
+  test('隐藏对象与可见对象同事务：快照排除隐藏；增量事务保持完整可见边界且推进 scannedThrough', async () => {
+    const owner = await seededOwner(SYNTHETIC_ACCOUNTS.B);
+    const hiddenTx = randomUUID();
+    const txBase = await env.poolA.query<{ durable_seq: string }>(
+      'SELECT durable_seq FROM workspace_heads WHERE workspace_id = $1', [owner.workspaceId]
+    );
+    const baseSeq = Number(txBase.rows[0]?.durable_seq ?? 0);
+    // 同一事务：1 个隐藏（audience=team）+ 1 个可见（personal）
+    await seedSyntheticLog(env.poolA, {
+      workspaceId: owner.workspaceId, memberUuid: owner.memberUuid,
+      portableCaseId: SYNTHETIC_CASES.jia.portableCaseId, logId: `hidden-${randomUUID()}`,
+      logDate: '2026-12-01', content: '隐藏团队正文-不许下发', audience: 'team',
+      startSeq: baseSeq, transactionId: hiddenTx, transactionIndex: 1, transactionCount: 2
+    });
+    const visibleLogId = `visible-${randomUUID()}`;
+    await seedSyntheticLog(env.poolA, {
+      workspaceId: owner.workspaceId, memberUuid: owner.memberUuid,
+      portableCaseId: SYNTHETIC_CASES.jia.portableCaseId, logId: visibleLogId,
+      logDate: '2026-12-02', content: '可见个人正文', audience: 'personal',
+      startSeq: baseSeq, transactionId: hiddenTx, transactionIndex: 2, transactionCount: 2
+    });
+    const seq = baseSeq + 2;
+
+    const snapshot = await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/snapshot?purpose=sync&pageSize=50`, owner.token);
+    assertOk(snapshot, 'snapshot hidden tx');
+    const snapshotBody = parseJson(snapshot);
+    assert.equal(snapshotBody.totalCount, 1, '快照只包含获准的当前投影');
+    assert.equal(snapshotBody.items[0].objectId, visibleLogId);
+    assert.equal(JSON.stringify(snapshotBody).includes('隐藏团队正文'), false);
+
+    // 先回拨快照水位到事务前，再从该游标增量拉取。
+    const beforeTxCursor = signToken(TEST_CURSOR_SECRET, {
+      kind: 'event_cursor', workspaceId: owner.workspaceId, memberUuid: owner.memberUuid,
+      deviceId: owner.deviceId, serverInstanceId: env.configA.serverInstanceId,
+      epoch: owner.epoch, authzVersion: owner.authzVersion, afterSeq: baseSeq, protocolVersion: 2
+    });
+    const events = await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/events?after=${encodeURIComponent(beforeTxCursor)}&limit=200`, owner.token);
+    assertOk(events, 'events mixed transaction');
+    const eventBody = parseJson(events);
+    assert.equal(eventBody.events.length, 1);
+    assert.equal(eventBody.events[0].objectId, visibleLogId);
+    assert.equal(eventBody.events[0].transactionCount, 2);
+    assert.equal(eventBody.events[0].visibleTransactionCount, 1);
+    assert.equal(eventBody.events[0].visibleTransactionComplete, true);
+    assert.equal(JSON.stringify(eventBody).includes('隐藏团队正文'), false);
+    assert.equal(eventBody.scannedThrough, seq);
+  });
+
+  test('同事务多可见事件不拆半笔；limit 小于事务大小时整笔返回；跨页事件连续', async () => {
+    const owner = await seededOwner(SYNTHETIC_ACCOUNTS.C);
+    const tx = randomUUID();
+    const base = await env.poolA.query<{ durable_seq: string }>(
+      'SELECT durable_seq FROM workspace_heads WHERE workspace_id = $1', [owner.workspaceId]
+    );
+    const baseSeq = Number(base.rows[0]?.durable_seq ?? 0);
+    const ids: string[] = [];
+    for (let index = 1; index <= 3; index += 1) {
+      const logId = `tx-log-${index}-${randomUUID()}`;
+      ids.push(logId);
+      await seedSyntheticLog(env.poolA, {
+        workspaceId: owner.workspaceId, memberUuid: owner.memberUuid,
+        portableCaseId: SYNTHETIC_CASES.jia.portableCaseId, logId,
+        logDate: '2026-12-03', content: `同事务正文-${index}`, audience: 'personal',
+        startSeq: baseSeq, transactionId: tx, transactionIndex: index, transactionCount: 3
+      });
+    }
+    const seq = baseSeq + 3;
+    const cursor = signToken(TEST_CURSOR_SECRET, {
+      kind: 'event_cursor', workspaceId: owner.workspaceId, memberUuid: owner.memberUuid,
+      deviceId: owner.deviceId, serverInstanceId: env.configA.serverInstanceId,
+      epoch: owner.epoch, authzVersion: owner.authzVersion, afterSeq: baseSeq, protocolVersion: 2
+    });
+    const page = await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/events?after=${encodeURIComponent(cursor)}&limit=1`, owner.token);
+    assertOk(page, 'oversized transaction');
+    const body = parseJson(page);
+    assert.equal(body.events.length, 3, '单笔事务不得拆半返回');
+    assert.equal(body.events.every((event: any) => event.visibleTransactionComplete === true), true);
+    assert.deepEqual(body.events.map((event: any) => event.objectId), ids);
+    assert.equal(body.scannedThrough, seq);
+    assert.equal(body.hasMore, false);
+  });
+
+  test('过期快照、篡改清单、撤权/关开关立即中止续页且不返回残余条目', async () => {
+    const owner = await seededOwner(SYNTHETIC_ACCOUNTS.D);
+    await seedBulkSyntheticLogs(env.poolA, {
+      workspaceId: owner.workspaceId, memberUuid: owner.memberUuid,
+      portableCaseId: SYNTHETIC_CASES.jia.portableCaseId, count: 3
+    });
+    const first = await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/snapshot?purpose=sync&pageSize=2`, owner.token);
+    assertOk(first);
+    const firstBody = parseJson(first);
+
+    // 篡改数据库里的清单：verify 必须报完整性错误。
+    const tampered = JSON.parse(JSON.stringify(firstBody));
+    void tampered;
+    await env.poolA.query(
+      `UPDATE sync_snapshots SET manifest = '[]'::jsonb WHERE workspace_id = $1 AND snapshot_id = $2`,
+      [owner.workspaceId, firstBody.snapshotId]
+    );
+    const verify = await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/snapshot/${firstBody.snapshotId}/verify`, owner.token);
+    assert.equal(verify.statusCode, 409, verify.body);
+    assert.equal(parseJson(verify).error.code, 'SNAPSHOT_INTEGRITY_ERROR');
+    await env.poolA.query(
+      `UPDATE sync_snapshots SET manifest = $3::jsonb WHERE workspace_id = $1 AND snapshot_id = $2`,
+      [owner.workspaceId, firstBody.snapshotId, JSON.stringify(firstBody.items)]
+    );
+
+    // 第 2 页前插入显式拒绝：续页必须 410 中止，不返回残余条目。
+    await env.poolA.query(`
+      INSERT INTO log_denies(workspace_id, deny_id, subject_member_uuid, scope_type, scope_id, actions, reason, created_by)
+      VALUES ($1,$2,$3,'workspace','*','{}'::text[],'续页撤权',$3)
+    `, [owner.workspaceId, randomUUID(), owner.memberUuid]);
+    const revoked = await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/snapshot?purpose=sync&snapshotId=${firstBody.snapshotId}&pageToken=${encodeURIComponent(firstBody.nextPageToken)}`, owner.token);
+    assert.equal(revoked.statusCode, 410, revoked.body);
+    assert.equal(JSON.stringify(parseJson(revoked)).includes('items'), false);
+
+    // 清除拒绝但把快照置为过期：续页同样 410。
+    await env.poolA.query('UPDATE log_denies SET revoked_at = now() WHERE workspace_id = $1', [owner.workspaceId]);
+    await env.poolA.query(
+      `UPDATE sync_snapshots SET expires_at = now() - interval '1 minute' WHERE workspace_id = $1 AND snapshot_id = $2`,
+      [owner.workspaceId, firstBody.snapshotId]
+    );
+    const expired = await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/snapshot?purpose=sync&snapshotId=${firstBody.snapshotId}&pageToken=${encodeURIComponent(firstBody.nextPageToken)}`, owner.token);
+    assert.equal(expired.statusCode, 410, expired.body);
+    assert.equal(parseJson(expired).error.code, 'SNAPSHOT_EXPIRED');
+  });
+
+  test('游标过期、换代、其他设备游标与伪造确认均拒绝；ack 单调幂等', async () => {
+    const owner = await seededOwner(SYNTHETIC_ACCOUNTS.E);
+    await seedBulkSyntheticLogs(env.poolA, {
+      workspaceId: owner.workspaceId, memberUuid: owner.memberUuid,
+      portableCaseId: SYNTHETIC_CASES.jia.portableCaseId, count: 2
+    });
+    const snapshot = parseJson(await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/snapshot?purpose=sync`, owner.token));
+    const badCursor = await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/events?after=${encodeURIComponent(snapshot.resumeCursor)}x`, owner.token);
+    assert.equal(badCursor.statusCode, 410, badCursor.body);
+
+    const otherDevice = await bindPersonalSession(env, env.appA, { account: SYNTHETIC_ACCOUNTS.E, deviceId: `sync-other-${randomUUID()}` });
+    const forgedAck = await v2Write(env.appA, 'POST',
+      `/v2/workspaces/${owner.workspaceId}/sync/ack`, otherDevice.token, {
+        protocolVersion: 2, cursor: snapshot.resumeCursor, projectionDigest: sha256Text('projection')
+      });
+    assert.equal(forgedAck.statusCode, 410, forgedAck.body);
+
+    const ack = await v2Write(env.appA, 'POST',
+      `/v2/workspaces/${owner.workspaceId}/sync/ack`, owner.token, {
+        protocolVersion: 2, cursor: snapshot.resumeCursor, projectionDigest: sha256Text('projection-1')
+      });
+    assertOk(ack, 'ack');
+    const ackBody = parseJson(ack);
+    assert.equal(ackBody.acknowledged, true);
+    assert.equal(ackBody.watermark, 2);
+    const again = await v2Write(env.appA, 'POST',
+      `/v2/workspaces/${owner.workspaceId}/sync/ack`, owner.token, {
+        protocolVersion: 2, cursor: snapshot.resumeCursor, projectionDigest: sha256Text('projection-1')
+      });
+    assertOk(again, 'ack idempotent');
+    // 用旧游标（更低水位）不得让检查点倒退。
+    const lowerCursor = signToken(TEST_CURSOR_SECRET, {
+      kind: 'event_cursor', workspaceId: owner.workspaceId, memberUuid: owner.memberUuid,
+      deviceId: owner.deviceId, serverInstanceId: env.configA.serverInstanceId,
+      epoch: owner.epoch, authzVersion: owner.authzVersion, afterSeq: 1, protocolVersion: 2
+    });
+    const lowerAck = await v2Write(env.appA, 'POST',
+      `/v2/workspaces/${owner.workspaceId}/sync/ack`, owner.token, {
+        protocolVersion: 2, cursor: lowerCursor, projectionDigest: sha256Text('projection-0')
+      });
+    assertOk(lowerAck);
+    assert.equal(parseJson(lowerAck).watermark, 2, 'ack 只能单调推进');
+
+    // 换代后旧游标失效。
+    await env.poolA.query('UPDATE workspaces SET epoch = epoch + 1 WHERE workspace_id = $1', [owner.workspaceId]);
+    const expiredEpoch = await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/events?after=${encodeURIComponent(snapshot.resumeCursor)}`, owner.token);
+    assert.equal(expiredEpoch.statusCode, 410, expiredEpoch.body);
+    assert.equal(parseJson(expiredEpoch).error.code, 'CURSOR_EXPIRED');
+  });
+
+  test('空授权页与开关关闭：无可见事件仍推进到完整事务末端；关闭开关拒绝同步', async () => {
+    const owner = await seededOwner(SYNTHETIC_ACCOUNTS.F);
+    const base = await env.poolA.query<{ durable_seq: string }>(
+      'SELECT durable_seq FROM workspace_heads WHERE workspace_id = $1', [owner.workspaceId]
+    );
+    const baseSeq = Number(base.rows[0]?.durable_seq ?? 0);
+    const tx = randomUUID();
+    for (let index = 1; index <= 2; index += 1) {
+      await seedSyntheticLog(env.poolA, {
+        workspaceId: owner.workspaceId, memberUuid: owner.memberUuid,
+        portableCaseId: SYNTHETIC_CASES.jia.portableCaseId, logId: `hidden-only-${randomUUID()}`,
+        logDate: '2026-12-04', content: '全隐藏正文', audience: 'team',
+        startSeq: baseSeq, transactionId: tx, transactionIndex: index, transactionCount: 2
+      });
+    }
+    const seq = baseSeq + 2;
+    const snapshot = parseJson(await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/snapshot?purpose=sync`, owner.token));
+    assert.equal(snapshot.totalCount, 0);
+    const cursor = signToken(TEST_CURSOR_SECRET, {
+      kind: 'event_cursor', workspaceId: owner.workspaceId, memberUuid: owner.memberUuid,
+      deviceId: owner.deviceId, serverInstanceId: env.configA.serverInstanceId,
+      epoch: owner.epoch, authzVersion: owner.authzVersion, afterSeq: baseSeq, protocolVersion: 2
+    });
+    const empty = await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/events?after=${encodeURIComponent(cursor)}`, owner.token);
+    assertOk(empty, 'hidden-only page');
+    const emptyBody = parseJson(empty);
+    assert.equal(emptyBody.events.length, 0);
+    assert.equal(emptyBody.scannedThrough, seq, '过滤后空页仍推进到完整事务末端');
+    assert.equal(emptyBody.hasMore, false);
+
+    await enableSyntheticFlags(env.poolA, owner.workspaceId, { personalSync: false });
+    const disabled = await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/events?after=${encodeURIComponent(snapshot.resumeCursor)}`, owner.token);
+    assert.equal(disabled.statusCode, 403, disabled.body);
+    assert.equal(parseJson(disabled).error.code, 'FEATURE_DISABLED');
+  });
+});

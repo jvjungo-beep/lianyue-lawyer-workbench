@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { fingerprintCollabRequest } from '@litigation/shared';
+import { fingerprintCollabRequest, fingerprintWorkLogRequestV2, WORK_LOG_PROTOCOL_VERSION_V2 } from '@litigation/shared';
 import type { AuthContext } from './auth.js';
 
 export const FINGERPRINT_VERSION = 1;
@@ -38,8 +38,19 @@ export interface FingerprintInput {
 }
 
 export function requestFingerprint(input: FingerprintInput): string {
-  const body = input.body as { operationId?: string; epoch?: number };
+  const body = input.body as { operationId?: string; epoch?: number; protocolVersion?: number };
   if (!body?.operationId || body.epoch === undefined) throw new TypeError('Write fingerprint requires operationId and epoch.');
+  if (body.protocolVersion === WORK_LOG_PROTOCOL_VERSION_V2) {
+    return fingerprintWorkLogRequestV2({
+      actorMemberUuid: input.auth.memberUuid,
+      workspaceId: input.auth.workspaceId,
+      epoch: body.epoch,
+      method: input.method,
+      path: input.route,
+      operationId: body.operationId,
+      body: input.body
+    });
+  }
   return fingerprintCollabRequest({
     actorMemberUuid: input.auth.memberUuid,
     workspaceId: input.auth.workspaceId,

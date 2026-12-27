@@ -13,6 +13,12 @@ import { registerTodoRoutes } from './routes/todos.js';
 import { registerDailyRoutes } from './routes/daily.js';
 import { registerSyncRoutes } from './routes/sync.js';
 import { registerFolderCapabilityRoutes } from './routes/folderCapability.js';
+import { registerV2ConfirmationRoutes } from './routes/confirmations.js';
+import { registerLogSessionRoutes } from './routes/logSessions.js';
+import { registerWorkLogRoutesV2 } from './routes/workLogsV2.js';
+import { registerLogSyncRoutesV2 } from './routes/logSyncV2.js';
+import { registerLogAuditRoutes } from './routes/logAudit.js';
+import { registerLogFeatureGateRoutes } from './routes/logFeatureGates.js';
 
 export interface CreateAppOptions {
   config?: CollabConfig;
@@ -81,7 +87,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<CollabA
     }
   });
 
-  registerAuthentication(app, pool);
+  registerAuthentication(app, pool, config.serverInstanceId);
   registerRateLimit(app, config);
   registerOperationRoutes(app, pool);
   registerConfirmationRoutes(app, pool, config);
@@ -90,6 +96,12 @@ export async function createApp(options: CreateAppOptions = {}): Promise<CollabA
   registerDailyRoutes(app, pool, config);
   registerSyncRoutes(app, pool, config);
   registerFolderCapabilityRoutes(app, pool, config);
+  registerLogSessionRoutes(app, pool, config);
+  registerV2ConfirmationRoutes(app, pool, config);
+  registerWorkLogRoutesV2(app, pool, config);
+  registerLogSyncRoutesV2(app, pool, config);
+  registerLogAuditRoutes(app, pool, config);
+  registerLogFeatureGateRoutes(app, pool);
   await app.ready();
   return app;
 }
