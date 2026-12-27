@@ -15,7 +15,7 @@ import {
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { CaseDocument, DocumentPage } from '@litigation/shared';
-import { api } from '../api';
+import { ApiError, api } from '../api';
 import { isInvalidDocxBlobError, normalizeDocxNestedPageBreakRuns, readBlobPrefix, bytesToHex, validateDocxPreviewBlob } from '../docxPreview';
 import { PdfContinuousViewer } from './PdfContinuousViewer';
 
@@ -376,6 +376,11 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     } catch (err) {
       if (currentWordSave.current !== request) return;
       const message = err instanceof Error ? err.message : String(err);
+      if (!isText && err instanceof ApiError && err.status === 500 && err.code === 'RETAINER_EDIT_INDEX_FAILED') {
+        setWordNotice(message);
+        onNotify(message);
+        return;
+      }
       setWordNotice(`保存未写入：${message}。当前草稿仍保留，请重新读取后再决定是否保存。`);
       onNotify(`${isText ? '文本' : 'Word'}保存失败：${message}`);
     } finally {

@@ -183,6 +183,30 @@ export function withRetainerDownloadEvidence<T>(doc: CaseDocument | null, rootPa
   });
 }
 
+/** 仅在编辑写回后的索引事务失败时核对现场，不依靠当前登记推断写入结果或补记来源。 */
+export function confirmedRetainerEdit(doc: CaseDocument, backup: { path: string; sourceSha: string }): boolean {
+  if (doc.ext.toLowerCase() !== '.docx' || !/^doc_(?:retainer_)?[a-f0-9]{8}$/.test(doc.id)) return false;
+  try {
+    const registered = getDocument(doc.id);
+    if (!registered || registered.caseId !== doc.caseId || registered.relPath !== doc.relPath) return false;
+    if (!doc.id.startsWith('doc_retainer_')) {
+      const saved = lookup(doc);
+      if (saved ? saved.case_id !== doc.caseId || saved.rel_path !== pathKey(doc.relPath)
+        : !localSource(doc, '/api/documents/' + doc.id + '/raw?download=1').source.hasLinkedPath()) return false;
+    }
+    const checked = verifyCaseDirectory(doc.caseId);
+    const rel = path.relative(checked.rootPath, backup.path).split(path.sep).join('/');
+    if (!rel.startsWith('.litigation_index/word-backups/' + doc.id + '-')) return false;
+    const prior = readSafeCaseFile(checked.rootPath, rel);
+    if (prior.sourceSha !== backup.sourceSha.toLowerCase()) return false;
+    const current = readSafeCaseFile(checked.rootPath, doc.relPath);
+    verifyCaseDirectory(doc.caseId, { expectedDirectory: checked.directoryToken });
+    return current.sourceSha === doc.sha256 && current.stat.size === doc.sizeBytes;
+  } catch {
+    return false;
+  }
+}
+
 export function readRetainerDownload(
   doc: CaseDocument, rootPath: string, preview?: { currentSha?: unknown; download?: unknown }
 ): Buffer | undefined {

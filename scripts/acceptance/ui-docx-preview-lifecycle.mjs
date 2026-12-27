@@ -61,7 +61,9 @@ const server = createServer(async (req, res) => {
     await gate.released;
     return res.end(JSON.stringify(gate.status === 200
       ? { document: gate.document, pages: [], formatNotice: '合成回执' }
-      : { message: '合成冲突' }));
+      : gate.status === 500
+        ? { code: 'RETAINER_EDIT_INDEX_FAILED', message: '手续编辑稿已写入磁盘，原件已备份，索引登记失败，请核对后重新登记。' }
+        : { message: '合成冲突' }));
   }
   res.end(JSON.stringify({ pages: [], text: docs[i].fileName, sourceSha: docs[i].sha256, formatNotice: '' }));
 });
@@ -174,6 +176,15 @@ try {
   assert.equal(await field.inputValue(), '甲重入新稿');
   assert.match(await page.locator('.preview-pane').innerText(), /保存未写入.*合成冲突.*当前草稿仍保留/);
   assert.deepEqual(errors, []);
+  const failIndex = await holdSave(updated, 500);
+  await failIndex();
+  const feedback = await page.locator('.preview-pane').innerText();
+  assert.match(feedback, /已写入磁盘.*已备份.*登记失败.*重新登记/);
+  assert.doesNotMatch(feedback, /保存未写入/);
+  assert.equal(await field.inputValue(), '甲重入新稿');
+  assert.deepEqual(await page.evaluate(() => window.saved), [plain.id]);
+  assert.deepEqual(errors, []);
+  console.log('通过 手续落盘后登记失败保留草稿与核对提示');
   console.log('通过 双件保存、重入、迟到成功与冲突、当前冲突保留草稿');
 } finally {
   await browser.close();

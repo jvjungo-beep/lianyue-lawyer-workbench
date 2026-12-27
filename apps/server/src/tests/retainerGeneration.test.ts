@@ -1317,6 +1317,70 @@ test('M5-27、33 旧号已登记中间稿，未先列表再换稿也不丢原批
   }
 });
 
+test('M5-27 手续已落盘且备份可核时单独提示登记失败，重开和人工登记保留编辑稿', async (t) => {
+  const { default: Fastify } = await import('fastify');
+  const { registerSystemRoutes } = await import('../routes/system.js');
+  const { Document, Packer, Paragraph } = await import('docx');
+  const bytes = await Packer.toBuffer(new Document({ sections: [{ children: [new Paragraph('独立格式稿')] }] }));
+  const db = getDb();
+  const app = Fastify();
+  t.after(() => app.close());
+  app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
+  registerSystemRoutes(app);
+  for (const generate of [generateRetainerDocuments, generateRetainer342Documents]) {
+    for (const mode of ['word', 'superdoc', 'ordinary']) {
+      const { profile: { caseId }, rootPath } = newCase();
+      const [file] = (await generate({ ...civilRequest(caseId), documentKinds: ['law_firm_letter'] })).files;
+      const [doc] = listDocuments(caseId);
+      const id = mode === 'ordinary' ? doc.id.replace('doc_retainer_', 'doc_') : doc.id;
+      if (mode === 'ordinary') {
+        db.prepare('UPDATE documents SET id=? WHERE id=?').run(id, doc.id);
+        db.prepare('DELETE FROM template_generation_records WHERE case_id=?').run(caseId);
+      }
+      const base = '/api/documents/' + id;
+      const source = path.join(rootPath, file.relPath);
+      const before = fs.readFileSync(source);
+      const save = (sha: string) => mode === 'superdoc'
+        ? app.inject({ method: 'PUT', url: base + '/superdoc-file', payload: bytes,
+          headers: { 'content-type': 'application/octet-stream', 'x-source-sha': sha } })
+        : app.inject({ method: 'PUT', url: base + '/word-content', payload: { text: '独立正文稿', expectedSha: sha } });
+      assert.equal((await save('0'.repeat(64))).statusCode, 409);
+      assert.deepEqual(fs.readFileSync(source), before);
+      db.exec("CREATE TEMP TRIGGER reject_index BEFORE UPDATE ON documents BEGIN SELECT RAISE(ABORT,'test-index-abort'); END");
+      const failed = await save(doc.sha256).finally(() => db.exec('DROP TRIGGER reject_index'));
+      assert.equal(failed.statusCode, 500, failed.body);
+      const disk = fs.readFileSync(source);
+      assert.notDeepEqual(disk, before);
+      assert.equal(listDocuments(caseId)[0].sha256, doc.sha256);
+      const folder = path.join(rootPath, '.litigation_index', 'word-backups');
+      const backups = fs.readdirSync(folder);
+      assert.equal(backups.length, 1);
+      assert.deepEqual(fs.readFileSync(path.join(folder, backups[0])), before);
+      if (mode === 'ordinary') {
+        assert.match(failed.body, /test-index-abort/);
+        assert.doesNotMatch(failed.body, /RETAINER_EDIT_INDEX_FAILED/);
+        continue;
+      }
+      assert.equal(failed.json().code, 'RETAINER_EDIT_INDEX_FAILED');
+      assert.match(failed.json().message, /已写入磁盘.*已备份.*登记失败.*核对.*重新登记/);
+      assert.ok(!failed.body.includes(rootPath) && !failed.body.includes('test-index-abort'));
+      assert.equal((await save(doc.sha256)).statusCode, 409);
+      assert.deepEqual(fs.readdirSync(folder), backups);
+      assert.deepEqual((await app.inject({ url: base + '/superdoc-file' })).rawPayload, disk);
+      assert.match((await app.inject({ url: base + '/word-content' })).json().text, /独立(正文|格式)稿/);
+      assert.equal((await app.inject({ url: file.downloadUrl! })).statusCode, 409);
+      const preview = base + '/docx-preview?currentSha=';
+      assert.equal((await app.inject({ url: preview + doc.sha256 })).statusCode, 409);
+      const current = (await app.inject({ method: 'POST', url: '/api/cases/' + caseId + '/register-file',
+        payload: { relPath: file.relPath, previewOnly: true } })).json().document;
+      assert.equal(current.id, id);
+      assert.deepEqual((await app.inject({ url: preview + current.sha256 })).rawPayload, disk);
+      assert.equal((await app.inject({ url: file.downloadUrl! })).statusCode, 409);
+      assert.equal(listTemplateGenerationRecords(caseId, rootPath)[0].outputFiles[0].sha256, doc.sha256);
+    }
+  }
+});
+
 test('M5-27 升级后首次读取旧号，无需先列表，失败不认领，恢复原件后下载和预览均可用', async (t) => {
   const { default: Fastify } = await import('fastify');
   const { registerSystemRoutes } = await import('../routes/system.js');
