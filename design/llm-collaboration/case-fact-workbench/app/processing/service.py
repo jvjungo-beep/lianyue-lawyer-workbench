@@ -277,8 +277,9 @@ _NUMERIC_DATE = re.compile(r"(\d{4})\s*([-./])\s*(\d{1,2})(?:\s*\2\s*(\d{1,2})(?
 _DATE_ENDPOINT = r"\d{4}\s*(?:年(?:\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?)?|[-./]\s*\d{1,2}(?:\s*[-./]\s*\d{1,2})?)"
 _DAY_PERIOD = r"(?:凌晨|清晨|早晨|早上|早间|早|上午|中午|午后|下午|傍晚|晚上|晚间|晚|夜间|夜里|夜)"
 _DATE_TIME = (
-    r"(?:[Tt]?\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?|"
-    r"[\d零〇一二两三四五六七八九十]{1,3}\s*[时点](?:\s*[\d零〇一二三四五六七八九十半刻分秒]+)?)"
+    r"(?:[Tt]?\d{1,2}\s*:\s*\d{2}(?:\s*:\s*\d{2}(?:\.\d+)?)?|"
+    r"[\d零〇一二两三四五六七八九十]{1,3}\s*[时点]"
+    r"(?:\s*[\d零〇一二三四五六七八九十半刻分秒]){0,12})"
 )
 _DATE_PAIR = re.compile(
     rf"({_DATE_ENDPOINT}(?:\s*(?:{_DAY_PERIOD}|当天|当日))?(?:\s*{_DATE_TIME})?)"
@@ -301,7 +302,7 @@ def _explicit_years(text):
         before, after = text[:match.start()], text[match.end():]
         if re.search(r"(?:[A-Za-z0-9_./-]|(?:编号|案号|单号|文号|序号|流水号)\s*:?\s*)$", before):
             continue
-        if re.match(r"(?![Tt]\d{1,2}:)(?:[A-Za-z0-9_]|[-./]\d)", after):
+        if re.match(r"(?![Tt]\d{1,2}\s*:)(?:[A-Za-z0-9_]|[-./]\d)", after):
             continue
         year, _, month, day = match.groups()
         if not day and (re.search(r"[￥¥$]\s*$", before) or re.match(r"\s*(?:[万亿]?[元圆]|%|％)", after)):
