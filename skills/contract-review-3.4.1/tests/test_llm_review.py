@@ -15,6 +15,7 @@ from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from docx import Document
+from docx.oxml import OxmlElement
 import llm_review as lr
 import report_writer as rw
 import review_scale as rs
@@ -214,6 +215,28 @@ class LlmReviewTests(unittest.TestCase):
             self.assertIn(json.dumps(line, ensure_ascii=False), user)
         self.assertEqual(self.prompt['context']['block_count'], len(PARAS))
         self.assertNotIn('risk_engine', json.dumps(self.prompt, ensure_ascii=False))
+
+    def test_no_break_hyphen_in_prompt_evidence_and_complex_target(self):
+        doc = Document(self.source)
+        para = doc.paragraphs[3].clear()
+        para.add_run('交货期为3')
+        para.add_run()._r.append(OxmlElement('w:noBreakHyphen'))
+        para.add_run('5日。另一个期限为35日。')
+        doc.save(self.source)
+        text = '交货期为3-5日。另一个期限为35日。'
+        prompt = lr.build_prompt(self.source, '乙方')
+        self.assertIn(text, prompt['messages'][1]['content'])
+        self.assertEqual(lr.load_docx(self.source, 'original')[1][3]['text'], text)
+        d = self.base_draft()
+        ref = {'block_id': self.bid[PARAS[3]], 'quote': '交货期为3-5日。'}
+        d['findings'][0]['related_quotes'] = [ref]
+        ev = self.compile_ok(d)['findings'][0]['evidence'][-1]
+        self.assertEqual(text[ev['start']:ev['end']], ref['quote'])
+        ref['quote'] = '交货期为35日。'
+        self.assertIn('逐字原文', str(lr.compile_draft(self.source, d, '乙方')[1]))
+        ref['quote'] = '交货期为3-5日。'
+        d['edits'][0].update(block_id=ref['block_id'], target_quote=ref['quote'])
+        self.assertIn('复杂格式', str(lr.compile_draft(self.source, d, '乙方')[1]))
 
     def test_published_ids_and_references_must_survive_masking(self):
         d = self.base_draft()

@@ -70,6 +70,8 @@ def visible_text(element, view='final'):
             return node.text or ''
         if node.tag == qn('w:tab'):
             return '\t'
+        if node.tag == qn('w:noBreakHyphen'):
+            return '-'
         if local in {'br', 'cr'}:
             return '\n'
         return ''.join(walk(child) for child in node)
