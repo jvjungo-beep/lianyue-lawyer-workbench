@@ -36,6 +36,25 @@ test('跨行通知、传票时间及具体到庭事项保留各自名称', () =>
   }
 });
 
+test('M6-54 主体和申请动作分开，未实施的请求不生成到期日', () => {
+  const end = '，期限至2028年4月19日';
+  for (const prefix of ['申请人甲申请\n', '申请人民法院', '申请人甲请求', '申请人甲依法申请', '拟', '请']) {
+    assert.deepEqual(expiries(prefix + '查封乙方房产' + end), [], prefix);
+  }
+  const measure = '另对被申请人房产采取查封措施' + end;
+  assert.deepEqual(expiries(measure + '，并补交财产保全申请材料，补件期限至2028年3月10日'), expiries(measure));
+  assert.deepEqual(expiries('申请人撤回保全申请，本院另对被申请人乙方房产予以查封' + end).map(e => e.eventDate), ['2028-04-19']);
+  for (const court of ['本院根据申请人的申请依法', '本院裁定准许申请人甲的保全申请，', '本院已']) {
+    const text = '请补交保全材料，' + court + '查封被申请人房产' + end + '并对申请人存款予以冻结，至2028年3月10日';
+    const measures = expiries(text);
+    assert.deepEqual(measures.map(e => [e.eventDate, e.propertySummary]), [
+      ['2028-04-19', '不动产'], ['2028-03-10', '银行存款']
+    ], text);
+    assert.doesNotMatch(measures[0].quote, /补交|存款/);
+    assert.doesNotMatch(measures[1].quote, /房产/);
+  }
+});
+
 test('撤销只回指对应庭期，改期只采用明确给出的新日期和时间', () => {
   const scheduled = '本院定于2027年3月1日9时公开开庭审理本案。';
   const cancelled = scheduled + '因故取消本次开庭。';
