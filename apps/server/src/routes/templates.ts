@@ -6,7 +6,7 @@ import { replyRetainerError } from './shared.js';
 import { getCaseRow } from '../db.js';
 import { getRetainerTemplateRegistryReport, listTemplateGenerationRecords, selectRetainerTemplates } from '../templateRegistry.js';
 import { collectRetainerFieldIssues } from '../retainerValidation.js';
-import { checkRetainerPeriod, getRetainer342TemplateCatalog, selectRetainer342Templates } from '../retainer342Service.js';
+import { checkRetainerGeneratorFields, getRetainer342TemplateCatalog, selectRetainer342Templates } from '../retainer342Service.js';
 
 /**
  * 程序性材料模板治理路由（B0-模块 5）：
@@ -74,8 +74,9 @@ export function registerTemplateRoutes(app: FastifyInstance) {
             expectedDirectory: row.directoryToken, expectedTarget: input.expectedTarget, expectedProfile: input.expectedProfile
           });
           let current = first;
-          if (caseType === 'criminal' || caseType === 'legal_counsel') {
-            const problem = await checkRetainerPeriod(input);
+          const check = checkRetainerGeneratorFields(input);
+          if (check) {
+            const problem = await check;
             if (problem) issues.push(problem);
             current = checkRetainerTarget(req.params.caseId, input.targetDir?.trim(), {
               ...first.target, expectedProfile: retainerProfileSnapshot(first.checked.profile)

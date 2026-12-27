@@ -338,13 +338,19 @@ function pureRiskDescriptionMatches(description: string, percent: number): boole
   return matches && !/百分之|%/.test(remaining);
 }
 
-/** 342 全风险合同只校验有结构化比例的请求；仅传旧描述时仍交给原生成器。 */
+/** 342 全风险的结构化值在此核对。旧描述的完整比例由预检和出件共同调用原生成器解析。 */
 export function resolveRetainerPureRiskFee(request: Partial<RetainerGenerateRequest>) {
   const issues: RetainerFieldIssue[] = [];
   const rate = request.riskRate;
-  if (rate == null || (typeof rate === 'string' && !rate.trim())) return { issues };
-  if (text(request.feeAmount) || text(request.upfrontFee)) {
-    issues.push(issue(text(request.feeAmount) ? 'feeAmount' : 'upfrontFee', '律师费', '全风险收费不填写前期金额，只填风险比例（例如 回款额的15%）'));
+  for (const field of ['feeAmount', 'upfrontFee'] as const) {
+    const value = request[field];
+    if (value != null && (typeof value !== 'string' || value.trim())) {
+      issues.push(issue(field, '律师费', '全风险收费不填写前期金额，只填风险比例（例如 回款额的15%）'));
+    }
+  }
+  if (rate == null || (typeof rate === 'string' && !rate.trim())) {
+    if (!text(request.feeDesc)) issues.push(issue('feeDesc', '费用描述', '全风险收费必须填写风险比例'));
+    return { issues };
   }
   if (typeof rate !== 'string') {
     issues.push(issue('riskRate', '风险比例', '风险比例必须是十进制文本，可带百分号'));
@@ -423,7 +429,7 @@ export function collectRetainerFieldIssues(input: Partial<RetainerGenerateReques
   const pureRisk342 = request.contentVersion === '342' && caseType === 'civil' && request.feeType === 'pure-risk';
   const includesCivilContract = request.documentKinds === undefined || (Array.isArray(request.documentKinds) &&
     request.documentKinds.some((kind) => kind === 'civil_contract' || kind === 'civil_contract_org'));
-  if (pureRisk342 && includesCivilContract) {
+  if (pureRisk342 && hasFee && (includesCivilContract || !text(request.riskRate))) {
     issues.push(...resolveRetainerPureRiskFee(request).issues);
   } else if (caseType && hasFee && !pureRisk342) {
     const feeType = request.feeType || 'fixed';

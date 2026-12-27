@@ -894,3 +894,41 @@ test('M5-27 旧案经明确登记、独立子案均能预检出件，父案不�
     assert.equal(listTemplateGenerationRecords(caseId, rootPath).length, 2);
   }
 });
+
+test('M5-40 仅传全风险旧描述时，预检先完整解析再给出写档条件', async () => {
+  for (const [partyType, kind] of [['individual', 'civil_contract'], ['organization', 'civil_contract_org']]) {
+    const ctx = fixture();
+    const base = { ...letter, contentVersion: '342', partyType, feeType: 'pure-risk', court: '拟改法院', documentKinds: [kind] };
+    for (const patch of [
+      { feeDesc: '回款百分之五.五' }, { feeDesc: '回款.5%' }, { feeDesc: '（17）%' },
+      { feeDesc: '前期一万元加回款5%' }, { feeDesc: '回款100.1%' }, { feeDesc: '回款0%' },
+      { feeDesc: '回款5%', upfrontFee: '1000' }, { feeDesc: '回款5%', feeAmount: '1000' },
+      { feeDesc: 5 }, { feeDesc: '回款.5%', documentKinds: ['law_firm_letter'] }
+    ]) {
+      const input = { ...base, ...patch };
+      const check = (await ctx.validate({ ...input, includeIntakeProfile: true })).json();
+      assert.equal(check.ok, false, JSON.stringify(patch));
+      assert.equal(check.target, undefined);
+      assert.equal(check.intakeProfile, undefined);
+      const expectedField = 'upfrontFee' in patch ? 'upfrontFee' : 'feeAmount' in patch ? 'feeAmount' : 'feeDesc';
+      assert.equal(check.issues[0].field, expectedField);
+      const failed = await ctx.generate(input);
+      assert.equal(failed.statusCode, 400, failed.body);
+      assert.equal(failed.json().fieldPaths[0].field, expectedField);
+      assert.equal(failed.json().message, check.issues[0].message);
+    }
+    ctx.untouched();
+    for (const feeDesc of ['按回款0.5％', '纯风险：回款额的百分之五']) {
+      const input = { ...base, feeDesc };
+      const check = (await ctx.validate({ ...input, includeIntakeProfile: true })).json();
+      assert.equal(check.ok, true);
+      assert.equal(check.intakeProfile.court, letter.court);
+      const generated = await ctx.generate({ ...input, ...check.target, expectedProfile: check.intakeProfile });
+      assert.equal(generated.statusCode, 200, generated.body);
+      const { files, recordId } = generated.json();
+      const doc = await mammoth.extractRawText({ path: path.join(ctx.rootPath, files[0].relPath) });
+      assert.ok(doc.value.includes('实际回款总额的' + (feeDesc.includes('0.5') ? '0.5%' : '5%')));
+      assert.equal(ctx.records().find((record) => record.id === recordId)?.inputsSnapshot.feeDesc, feeDesc);
+    }
+  }
+});

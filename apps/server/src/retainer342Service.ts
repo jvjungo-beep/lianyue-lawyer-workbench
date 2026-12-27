@@ -127,21 +127,26 @@ function feeDescForRequest(request: RetainerGenerateRequest, feeType: 'fixed' | 
   throw new RetainerInputError('全风险收费必须填写风险比例');
 }
 
-/** 只读预检复用生成器的阶段顺序和顾问期限互核，避免两端分别解释自然月和中文期限。 */
-export function checkRetainerPeriod(input: Partial<RetainerGenerateRequest>): Promise<RetainerFieldIssue | undefined> {
+/** 只读复用出件解析，避免重复实现旧比例语法、阶段顺序和顾问期限。 */
+export function checkRetainerGeneratorFields(input: Partial<RetainerGenerateRequest>): Promise<RetainerFieldIssue | undefined> | undefined {
   const criminal = input.caseType === 'criminal';
-  const facts = criminal
+  const oldPureRisk = input.caseType === 'civil' && input.contentVersion === '342' && input.feeType === 'pure-risk' &&
+    !text(input.riskRate) && Boolean(text(input.feeDesc));
+  if (!criminal && input.caseType !== 'legal_counsel' && !oldPureRisk) return;
+  const field = oldPureRisk ? 'feeDesc' : criminal ? 'stage' : 'counselTerm';
+  const label = oldPureRisk ? '费用描述' : criminal ? '代理阶段' : '顾问期限';
+  const facts = oldPureRisk ? { fee_desc: text(input.feeDesc) } : criminal
     ? { case_type: input.caseType, version: input.contentVersion ?? 'legacy', stage: text(input.stage) }
     : { case_type: input.caseType, counsel_start_date: text(input.counselStartDate), counsel_end_date: text(input.counselEndDate), counsel_term: text(input.counselTerm) };
   return new Promise((resolve, reject) => {
-    const child = execFilePython([SCRIPT, '--check-period'], { env: sanitizedPythonEnv(), timeout: 15000 }, (error, stdout) => {
-      if (error) return reject(new Error('委托手续阶段或期限预检失败，请检查本机 Python 环境后重试'));
+    const child = execFilePython([SCRIPT, oldPureRisk ? '--check-pure-risk' : '--check-period'], { env: sanitizedPythonEnv(), timeout: 15000 }, (error, stdout) => {
+      if (error) return reject(new Error(label + '预检失败，请检查本机 Python 环境后重试'));
       try {
         const { message } = JSON.parse(stdout);
         if (typeof message !== 'string') throw new Error();
-        resolve(message ? { field: criminal ? 'stage' : 'counselTerm', label: criminal ? '代理阶段' : '顾问期限', message } : undefined);
+        resolve(message ? { field, label, message } : undefined);
       } catch {
-        reject(new Error('未取得阶段或期限核对结果，请重试'));
+        reject(new Error('未取得' + label + '核对结果，请重试'));
       }
     });
     child.stdin?.on('error', reject);
@@ -251,7 +256,7 @@ export async function generateRetainer342Documents(request: RetainerGenerationRe
   const structuredSemiRisk = feeType === 'semi_risk' && includesContract &&
     [request.feeAmount, request.upfrontFee, request.riskRate].some((value) => value != null && (typeof value !== 'string' || value.trim()));
   const risk = structuredSemiRisk ? resolveRetainerRiskFee(input)
-    : feeType === 'pure_risk' && includesContract ? resolveRetainerPureRiskFee(input) : undefined;
+    : feeType === 'pure_risk' && (includesContract || !text(input.riskRate)) ? resolveRetainerPureRiskFee(input) : undefined;
   if (risk?.issues.length) throw new RetainerInputError(risk.issues[0].message, { fieldPaths: risk.issues });
   const feeDesc = withoutFee ? '' : risk?.feeDesc ?? feeDescForRequest(request, feeType);
   const targetDirInput = text(request.targetDir);
