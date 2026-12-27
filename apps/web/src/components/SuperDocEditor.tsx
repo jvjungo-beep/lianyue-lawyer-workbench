@@ -3,17 +3,20 @@ import { Loader2, Save } from 'lucide-react';
 import { SuperDoc } from 'superdoc';
 import type { CaseDocument } from '@litigation/shared';
 import { ApiError, api } from '../api';
+import { useRetainerEditRecovery } from './useRetainerEditRecovery';
 import 'superdoc/style.css';
 import './SuperDocEditor.css';
 
 interface SuperDocEditorProps {
   doc: CaseDocument;
   onSaved: (doc: CaseDocument) => void;
+  onBackgroundSave?: (refresh: (current: CaseDocument) => CaseDocument) => void;
   onNotify: (message: string) => void;
   onDirtyChange?: (dirty: boolean) => void;
 }
 
-export const SuperDocEditor: React.FC<SuperDocEditorProps> = ({ doc, onSaved, onNotify, onDirtyChange }) => {
+export const SuperDocEditor: React.FC<SuperDocEditorProps> = ({ doc, onSaved, onNotify, onDirtyChange, onBackgroundSave }) => {
+  const recovery = useRetainerEditRecovery(doc, onBackgroundSave);
   const hostRef = useRef<HTMLDivElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const instanceRef = useRef<SuperDoc | null>(null);
@@ -122,7 +125,7 @@ export const SuperDocEditor: React.FC<SuperDocEditorProps> = ({ doc, onSaved, on
   const handleSave = async () => {
     const instance = instanceRef.current;
     const expectedSha = sourceShaRef.current;
-    if (!instance || !ready || saving || !expectedSha) return;
+    if (!instance || !ready || saving || recovery.blocked || !expectedSha) return;
     setSaving(true);
     setError('');
     setConflict(false);
@@ -138,6 +141,17 @@ export const SuperDocEditor: React.FC<SuperDocEditorProps> = ({ doc, onSaved, on
       onNotify('格式微调已保存，原件已自动备份，预览与索引已同步');
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
+      if (recovery.offer(err, result => {
+        sourceShaRef.current = result.document.sha256;
+        if (editVersionRef.current === saveVersion) setDirty(false);
+        setError('');
+        onSaved(result.document);
+        onNotify('磁盘编辑稿已重新登记，后续编辑仍需另行保存。');
+      })) {
+        setError(message);
+        onNotify(message);
+        return;
+      }
       const isConflict = (err instanceof ApiError && err.status === 409) || message.includes('修改') || message.includes('409');
       if (isConflict) {
         setConflict(true);
@@ -158,13 +172,13 @@ export const SuperDocEditor: React.FC<SuperDocEditorProps> = ({ doc, onSaved, on
           <div className="truncate font-medium text-[#17243a]" title={doc.fileName}>{doc.fileName}</div>
           <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-slate-500">
             <span className={`h-1.5 w-1.5 rounded-full ${dirty ? 'bg-amber-500' : 'bg-emerald-500'}`} />
-            {dirty ? '有未保存修改' : '轻量格式微调 · 复杂排版请用 WPS／Word'}
+            {recovery.blocked ? '登记待核对' : dirty ? '有未保存修改' : '轻量格式微调 · 复杂排版请用 WPS／Word'}
           </div>
         </div>
         <button
           type="button"
           aria-label="保存轻量编辑"
-          disabled={!ready || saving || !dirty}
+          disabled={!ready || saving || recovery.blocked || !dirty}
           onClick={() => void handleSave()}
           className="word-save-button flex shrink-0 items-center gap-1.5 rounded px-3 py-1.5 cursor-pointer disabled:cursor-default"
         >
@@ -186,6 +200,7 @@ export const SuperDocEditor: React.FC<SuperDocEditorProps> = ({ doc, onSaved, on
           )}
         </div>
       )}
+      {recovery.control}
       <div ref={toolbarRef} className="word-editor-toolbar shrink-0 border-b border-[#e5e7eb]" />
       <div className="relative min-h-0 flex-1 bg-[#f6f7f9]">
         <div ref={hostRef} className="h-full min-h-0 w-full" />

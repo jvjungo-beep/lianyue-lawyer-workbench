@@ -15,7 +15,8 @@ import {
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { CaseDocument, DocumentPage } from '@litigation/shared';
-import { ApiError, api } from '../api';
+import { api } from '../api';
+import { useRetainerEditRecovery } from './useRetainerEditRecovery';
 import { isInvalidDocxBlobError, normalizeDocxNestedPageBreakRuns, readBlobPrefix, bytesToHex, validateDocxPreviewBlob } from '../docxPreview';
 import { PdfContinuousViewer } from './PdfContinuousViewer';
 
@@ -58,6 +59,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
 }) => {
   const [viewMode, setViewMode] = useState<'native' | 'word' | 'office'>('native');
   const [openAction, setOpenAction] = useState<'preview' | 'editor' | 'office' | 'local' | 'folder'>('preview');
+  const recovery = useRetainerEditRecovery(viewMode === 'word' ? doc : null, onBackgroundSave);
   const [wordDraft, setWordDraft] = useState('');
   const [loadedWordDraft, setLoadedWordDraft] = useState('');
   const [officeDirty, setOfficeDirty] = useState(false);
@@ -208,6 +210,10 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
         const legacy = !marked && initial.status === 409 &&
           (await initial.json().catch(() => null))?.code === 'RETAINER_FILE_CONFLICT';
         const response = legacy ? await loadCurrent() : initial;
+        if (response.status === 409 && (await response.json().catch(() => null))?.code === 'RETAINER_FILE_CONFLICT') {
+          if (!cancelled) setRenderError('当前文档暂不支持快速预览。手续文件与登记版本不一致，请先核对本案磁盘文件和备份，勿重复保存。');
+          return;
+        }
         if (!response.ok) throw new Error('无法加载 Word 预览内容');
         sourceBlob = await response.blob();
         await validateDocxPreviewBlob(sourceBlob);
@@ -347,7 +353,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   };
 
   const handleSaveWord = async () => {
-    if (!doc || !sourceSha || savingWord || currentWordSave.current) return;
+    if (!doc || !sourceSha || savingWord || recovery.blocked || currentWordSave.current) return;
     const targetDocId = doc.id;
     const savedDraft = wordDraft;
     const request = Symbol();
@@ -376,7 +382,13 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     } catch (err) {
       if (currentWordSave.current !== request) return;
       const message = err instanceof Error ? err.message : String(err);
-      if (!isText && err instanceof ApiError && err.status === 500 && err.code === 'RETAINER_EDIT_INDEX_FAILED') {
+      if (!isText && recovery.offer(err, result => {
+        setPages(result.pages);
+        setSourceSha(result.document.sha256);
+        setLoadedWordDraft(savedDraft);
+        setWordNotice('磁盘编辑稿已重新登记，后续编辑仍需另行保存。');
+        onReparseDone(result.document);
+      })) {
         setWordNotice(message);
         onNotify(message);
         return;
@@ -542,7 +554,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       <div ref={previewBodyRef} className={`flex-1 min-h-0 ${viewMode === 'office' ? 'overflow-hidden bg-white' : 'overflow-auto thin-scroll bg-[#edf0f4] p-4'} ${isDocx && viewMode === 'native' ? 'word-preview-body' : ''}`}>
         {viewMode === 'office' ? (
           <React.Suspense fallback={<div className="flex h-full items-center justify-center gap-2 text-xs text-slate-500"><Loader2 className="h-4 w-4 animate-spin" />正在加载轻量编辑器…</div>}>
-            <SuperDocEditor key={doc.id} doc={doc} onSaved={onReparseDone} onNotify={onNotify} onDirtyChange={setOfficeDirty} />
+            <SuperDocEditor key={doc.id} doc={doc} onSaved={onReparseDone} onBackgroundSave={onBackgroundSave} onNotify={onNotify} onDirtyChange={setOfficeDirty} />
           </React.Suspense>
         ) : viewMode === 'word' ? (
           <div className="max-w-3xl mx-auto rounded-lg bg-white border border-slate-200 p-4 space-y-3 shadow-xs">
@@ -563,9 +575,10 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
               />
             )}
             <p className="text-[11px] leading-5 text-slate-500">{wordNotice}</p>
+            {recovery.control}
             <div className="flex justify-end">
               <button
-                disabled={savingWord || loadingWord || !sourceSha}
+                disabled={savingWord || loadingWord || recovery.blocked || !sourceSha}
                 onClick={handleSaveWord}
                 aria-label={isText ? '保存纯文本' : '保存 Word 正文'}
                 className="brand-primary flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50 cursor-pointer"

@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { CaseDocument } from '@litigation/shared';
 import { getCaseRow, getDocument, saveDocumentPages, upsertDocument, withDocumentTransaction } from './db.js';
 import { confirmedRetainerEdit, withRetainerDownloadEvidence } from './retainerDownload.js';
+import { RetainerEditIndexError } from './retainerEditRecovery.js';
 import { caseEvents } from './caseManager.js';
 import {
   DocumentConflictError,
@@ -125,9 +126,7 @@ export function storeParsedDocumentResult(
     });
   } catch (error) {
     if (options.wordBackup && confirmedRetainerEdit(updated, options.wordBackup)) {
-      throw Object.assign(new Error('手续编辑稿已写入磁盘，保存前的文件已备份，但本机索引登记失败。请勿重复保存，请先核对本案文件，再重新登记。'), {
-        statusCode: 500, code: 'RETAINER_EDIT_INDEX_FAILED', cause: error
-      });
+      throw new RetainerEditIndexError(doc, updated, parsed, error);
     }
     throw error;
   }
