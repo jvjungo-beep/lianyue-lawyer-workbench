@@ -604,7 +604,8 @@ def _normalize_stages(stage_text: str, version="legacy"):
     stages = []
     for part in parts:
         for segment in re.split(r"[\r\n／/|]+", part.strip()):
-            label = re.sub(r"(?:阶段)+$", "", re.sub(r"\s+", "", segment))
+            label = re.sub(r"^(?:代理)?阶段[:：]?", "", re.sub(r"\s+", "", segment))
+            label = re.sub(r"(?:阶段)+$", "", label)
             if _is_placeholder(label) or label in {"待定", "暂缺", "占位"}:
                 raise ValidationError("代理阶段不能为空或使用占位内容，请逐项核对真实代理阶段")
         stage = part.strip().removesuffix("阶段").strip()

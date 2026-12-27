@@ -16,7 +16,8 @@ export function validRetainerStage(value: string, version: 'legacy' | '342' = 'l
   const stages = value.split(version === '342' ? /[、，,；;\/]/ : /[、，,；;]/);
   // 自由文本中的换行、全角斜线等仍可能分隔出占位词，只核验，不改变版本各自的出件分段。
   return stages.every((item) => item.trim().split(/[\r\n／/|]+/).every((part) => {
-    const stage = part.replace(/\s+/g, '').replace(/(?:阶段)+$/, '');
+    // 标签和后缀仅供核验时剥离，不能让“代理阶段：待填”变成有效事实。
+    const stage = part.replace(/\s+/g, '').replace(/^(?:代理)?阶段[:：]?/, '').replace(/(?:阶段)+$/, '');
     return !!stage && !stage.includes('______') && !/^(待填|待补充|待核实|待定|暂缺|占位)$/.test(stage);
   }));
 }
