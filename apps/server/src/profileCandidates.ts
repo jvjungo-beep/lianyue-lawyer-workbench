@@ -3,6 +3,7 @@ import path from 'node:path';
 import {
   PROFILE_EXTRACTION_FIELDS,
   PROFILE_FIELD_LABELS,
+  normalizeCaseNumber,
   type CaseProfile,
   type PartyInfo,
   type ProfileCandidate,
@@ -11,7 +12,7 @@ import {
 } from '@litigation/shared';
 import { getCaseRow, getDb, getDocument, withDocumentTransaction } from './db.js';
 import { normalizeQuoteText } from './extraction/quoteVerify.js';
-import { candidateBasis, profileSourceVersion, type CandidateBasis, type ProfileSourceVersion } from './modules/caseAnalysis/profileSource.js';
+import { candidateBasis, profileSourceVersion, type CandidateBasis, type ProfileSourceSnapshot } from './modules/caseAnalysis/profileSource.js';
 import { updateCaseProfile } from './caseManager.js';
 import { sourceLabel } from './modules/caseAnalysis/sourceLabel.js';
 import {
@@ -338,40 +339,63 @@ export function getProfileCandidate(caseId: string, candidateIdValue: string): S
   return row ? mapCandidateRow(row) : null;
 }
 
-type SourceCache = Map<string, ProfileSourceVersion | undefined>;
+function needsLegacyDiskText(candidate: StoredProfileCandidate): boolean {
+  return candidate.status === 'pending' && !candidate.basis && candidate.pageNumber > 0 &&
+    (candidate.sourceKind === 'disk_preview' || (!candidate.docId && candidate.sourceKind === 'case_number_cluster')) &&
+    /\.(txt|md|csv|json)$/i.test(candidate.source);
+}
+
+interface SourceCache {
+  files: Map<string, ProfileSourceSnapshot | undefined>;
+  textPaths?: Set<string>;
+}
+
+export function listProfileCandidateViews(caseId: string, status?: string | null): StoredProfileCandidateView[] {
+  const candidates = listProfileCandidates(caseId, status);
+  // 同一来源可能同时有新旧候选。先标明需要原页的路径，避免先核摘要、再读一次文本。
+  const textPaths = new Set(candidates.filter(needsLegacyDiskText).map(item => item.source.normalize('NFC')));
+  const cache: SourceCache = { files: new Map(), textPaths };
+  return candidates.map(candidate => toProfileCandidateView(candidate, cache));
+}
 
 function candidateSourceIssue(candidate: StoredProfileCandidate, cache?: SourceCache): string | undefined {
   if (candidate.status !== 'pending') return;
-  const { caseId, docId, pageNumber, source, basis, field, quote } = candidate;
-  const doc = docId ? getDocument(docId) : undefined;
-  // 旧手工候选和未登记的磁盘补读没有可据以回查的版本，明确来自登记页的则须有现件。
-  if (!basis && !doc && !candidate.sourceKind) return;
-  if (!basis && !docId && candidate.sourceKind !== 'document_text') return;
+  const { caseId, docId, pageNumber, source, basis, field, quote, sourceKind } = candidate;
+  const doc = docId ? getDocument(docId) ?? undefined : undefined;
+  const legacyDisk = needsLegacyDiskText(candidate);
+  if (!basis && !doc && !sourceKind) return;
+  if (!basis && !docId && sourceKind !== 'document_text' && !legacyDisk) return;
   const changed = '候选依据已变更或不可用，请核对材料和登记页后重新提取';
   const row = getCaseRow(caseId);
   if (!row || (docId && doc?.caseId !== caseId)) return changed;
-  if (candidate.sourceKind === 'document_text' && doc?.parseStatus !== 'ready') return changed;
+  if (sourceKind === 'document_text' && doc?.parseStatus !== 'ready') return changed;
   const relPath = source || doc?.relPath || '';
-  const key = JSON.stringify([caseId, docId, relPath.normalize('NFC')]);
-  // 列表内按来源复用，实际采纳不传缓存，重新核对这一份原件。
-  const version = cache?.has(key) ? cache.get(key)
-    : profileSourceVersion(row.rootPath, relPath, doc ?? undefined, cache ? basis : undefined);
-  cache?.set(key, version);
-  if (!version) return changed;
-  const registeredPage = doc && pageNumber > 0 && candidate.sourceKind !== 'disk_preview'
+  const key = relPath.normalize('NFC');
+  // 旧补读和后登记的候选可指向同一路径。共享限额内的实件，登记是否相符逐条判断。
+  const readText = legacyDisk || cache?.textPaths?.has(key);
+  const version = cache?.files.has(key) ? cache.files.get(key)
+    : profileSourceVersion(row.rootPath, relPath, readText ? undefined : doc, cache ? basis : undefined, readText);
+  cache?.files.set(key, version);
+  if (!version || (doc && (sourcePath(doc.relPath) !== key || doc.sha256 !== version.sha))) return changed;
+  const registeredPage = doc && pageNumber > 0 && sourceKind !== 'disk_preview'
     ? getDb().prepare('SELECT text FROM document_pages WHERE case_id = ? AND doc_id = ? AND page_number = ?')
       .get(caseId, docId, pageNumber)?.text : undefined;
-  const text = typeof registeredPage === 'string' ? registeredPage : undefined;
+  const text = legacyDisk ? version.pages?.[pageNumber - 1]?.text
+    : typeof registeredPage === 'string' ? registeredPage : undefined;
   if (basis && (version.sha !== basis.sha || candidateBasis(version, text, field, row.profile.ourPosition).context !== basis.context)) {
     return PARTY_FIELDS.has(field) ? '材料或我方诉讼地位已变更，请核对后重新提取当事人' : changed;
   }
-  if (doc && candidate.sourceKind !== 'disk_preview' && pageNumber > 0) {
-    if (!text && (!basis || candidate.sourceKind === 'document_text')) return changed;
+  if (legacyDisk || (doc && sourceKind !== 'disk_preview' && pageNumber > 0)) {
+    if (!text && (!basis || sourceKind === 'document_text')) return changed;
     if (text && quote && !normalizeQuoteText(text).includes(normalizeQuoteText(quote))) return changed;
+    if (text && !basis && !quote && (legacyDisk || sourceKind === 'document_text' || sourceKind === 'case_number_cluster')) {
+      const normalize = field === 'caseNumber' ? normalizeCaseNumber : normalizeCandidateValue;
+      if (!normalize(text).includes(normalize(candidate.value))) return changed;
+    }
   }
 }
 
-export function toProfileCandidateView(candidate: StoredProfileCandidate, cache: SourceCache = new Map()): StoredProfileCandidateView {
+export function toProfileCandidateView(candidate: StoredProfileCandidate, cache: SourceCache = { files: new Map() }): StoredProfileCandidateView {
   const status: ProfileCandidateStatus = candidate.status === 'accepted'
     ? 'confirmed'
     : candidate.status === 'rejected'

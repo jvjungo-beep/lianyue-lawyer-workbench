@@ -226,6 +226,84 @@ test('无登记候选按分组和原件复核，手工采纳无引文候选仍�
   assert.equal(accepted.json().profile.court, '合成法院');
 });
 
+test('旧登记候选没有单列引文时核对原页取值，换件后不采纳，恢复同值仍可判断', async () => {
+  const { profile: { caseId }, rootPath } = createCase('合成旧登记来源');
+  const source = '通知书.txt';
+  const register = async (text: string) => {
+    fs.writeFileSync(path.join(rootPath, source), text);
+    return (await registerCaseFile(caseId, source, { previewOnly: true })).document;
+  };
+  const doc = await register('甲区人民法院');
+  const [candidate] = upsertProfileCandidates(caseId, [{
+    field: 'court', value: '甲区人民法院', docId: doc.id, page: 1, source, sourceKind: 'document_text', confidence: 0.3
+  }]);
+  const url = `/api/cases/${caseId}/profile-candidates/${candidate.id}/accept`;
+  const accept = () => app.inject({ method: 'POST', url, headers: UI_HEADERS, payload: {} });
+  assert.equal((await register('乙区人民法院')).id, doc.id);
+  assert.equal((await accept()).json().code, 'PROFILE_CANDIDATE_SOURCE_CHANGED');
+  assert.equal(getCaseRow(caseId)?.profile.court, '');
+  await register('受理机关：甲区 人民法院。');
+  assert.equal((await accept()).json().profile.court, '甲区人民法院');
+});
+
+test('旧磁盘来源按原页核对引文或聚类案号，单条恢复和待选列表一致', async () => {
+  const { profile: { caseId }, rootPath } = createCase('合成旧磁盘来源');
+  const source = '受理通知.md';
+  const file = path.join(rootPath, source);
+  const quote = '受理机关：甲区人民法院';
+  const number = '〔2026〕沪0115民初523号';
+  const fill = '甲'.repeat(2200);
+  fs.writeFileSync(file, fill + '\n' + quote + '。' + number);
+  const item = { source, page: 2, confidence: 0.3, locatorType: 'line_range', startLine: 2, endLine: 2 };
+  const [court, cluster] = upsertProfileCandidates(caseId, [
+    { ...item, sourceKind: 'disk_preview', field: 'court', value: '甲区人民法院', quote },
+    { ...item, sourceKind: 'case_number_cluster', field: 'caseNumber', value: '（2026）沪0115民初523号' }
+  ]);
+  const base = `/api/cases/${caseId}/profile-candidates`;
+  const act = (id: string, action: string) => app.inject({ method: 'POST', url: `${base}/${id}/${action}`, headers: UI_HEADERS, payload: {} });
+  const list = async () => (await app.inject({ method: 'GET', url: base + '?status=pending', headers: UI_HEADERS })).json().candidates;
+  assert.equal((await act(court.id, 'reject')).statusCode, 200);
+  const reopened = (await act(court.id, 'reopen')).json().candidate;
+  assert.equal(reopened.quoteVerified, true);
+  assert.deepEqual((await list())[1], reopened);
+  // 值仍在第 2 页，但原句只在第 1 页，不能降级为只核对值。
+  fs.writeFileSync(file, quote + fill + '\n甲区人民法院。' + number);
+  assert.equal((await list())[1].quoteVerified, false);
+  assert.equal((await act(court.id, 'accept')).statusCode, 409);
+  fs.writeFileSync(file, number + fill + '\n〔2026〕沪0115民初524号');
+  assert.equal((await act(cluster.id, 'accept')).statusCode, 409);
+  fs.writeFileSync(file, fill + '\n' + number);
+  assert.equal((await act(cluster.id, 'accept')).statusCode, 200);
+  fs.renameSync(file, file + '.bak');
+  assert.equal((await act(cluster.id, 'accept')).statusCode, 200);
+});
+
+test('同路径先补读后登记，登记失效不遮蔽仍可核实的旧磁盘来源', async () => {
+  const { profile: { caseId }, rootPath } = createCase('合成补登记');
+  const source = '受理通知书.txt';
+  const file = path.join(rootPath, source);
+  const court = '甲区人民法院';
+  const caseNumber = '（2026）沪0115民初523号';
+  fs.writeFileSync(file, court);
+  const [old] = upsertProfileCandidates(caseId, [{
+    field: 'court', value: court, quote: court, page: 1, source, sourceKind: 'disk_preview', confidence: 0.3
+  }]);
+  fs.writeFileSync(file, court + '。案号：' + caseNumber);
+  await registerCaseFile(caseId, source, { previewOnly: true });
+  await extractCaseProfileFromMaterials(caseId, async () => ({
+    caseNumber, confidence: 0.3, evidence: [{ field: 'caseNumber', quote: caseNumber }]
+  }));
+  fs.writeFileSync(file, court);
+  const base = `/api/cases/${caseId}/profile-candidates`;
+  const [number, pending] = (await app.inject({ method: 'GET', url: base + '?status=pending', headers: UI_HEADERS })).json().candidates;
+  assert.equal(number.field, 'caseNumber');
+  assert.equal(number.quoteVerified, false);
+  assert.equal(pending.id, old.id);
+  assert.equal(pending.quoteVerified, true);
+  const response = await app.inject({ method: 'POST', url: `${base}/${old.id}/accept`, headers: UI_HEADERS, payload: {} });
+  assert.equal(response.json().profile.court, court);
+});
+
 test('候选回读区分已知行段、无范围旧行段和文档结构，不把段序作为页码', async () => {
   const { profile: { caseId } } = createCase('虚构来源定位');
   const base = { field: 'court', value: '虚构法院', page: 2, confidence: 0.2 };

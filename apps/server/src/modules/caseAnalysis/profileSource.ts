@@ -1,9 +1,12 @@
 import { createHash } from 'node:crypto';
 import type { Stats } from 'node:fs';
-import type { CaseDocument, PartyPosition, ProfileExtractionField } from '@litigation/shared';
+import type { CaseDocument, DocumentPage, PartyPosition, ProfileExtractionField } from '@litigation/shared';
 import { inspectSafeCasePath, readSafeCaseFile } from '../../caseFiles.js';
+import { splitPlainTextByLines } from '../../docParser.js';
 
+export const MAX_PROFILE_DISK_BYTES = 20 * 1024 * 1024;
 export interface ProfileSourceVersion { sha: string; stamp: string }
+export interface ProfileSourceSnapshot extends ProfileSourceVersion { pages?: DocumentPage[] }
 export interface CandidateBasis extends ProfileSourceVersion { context: string }
 
 export function fileStamp(stat: Stats): string {
@@ -12,15 +15,21 @@ export function fileStamp(stat: Stats): string {
 
 /** 文件状态未变时可沿用上次摘要。同步只改了文件时间时，以复读后的字节为准。 */
 export function profileSourceVersion(
-  rootPath: string, source: string, doc?: CaseDocument, previous?: ProfileSourceVersion
-): ProfileSourceVersion | undefined {
+  rootPath: string, source: string, doc?: CaseDocument, previous?: ProfileSourceVersion, readText = false
+): ProfileSourceSnapshot | undefined {
   try {
     if (doc && doc.relPath.replace(/\\/g, '/').normalize('NFC') !== source.normalize('NFC')) return;
     const stat = inspectSafeCasePath(rootPath, source, 'file')!.stat;
     if (doc && stat.size !== doc.sizeBytes) return;
     const stamp = fileStamp(stat);
-    const sha = previous?.stamp === stamp ? previous.sha : readSafeCaseFile(rootPath, source).sourceSha;
+    if (readText && stat.size > MAX_PROFILE_DISK_BYTES) return;
+    if (!readText && previous?.stamp === stamp) {
+      return doc && previous.sha !== doc.sha256 ? undefined : { sha: previous.sha, stamp };
+    }
+    const snapshot = readSafeCaseFile(rootPath, source);
+    const sha = snapshot.sourceSha;
     if (doc && sha !== doc.sha256) return;
+    if (readText) return { sha, stamp, pages: splitPlainTextByLines(snapshot.buffer.toString('utf-8')) };
     return { sha, stamp };
   } catch {
     return;

@@ -22,7 +22,7 @@ import {
   validateCaseNumberWithCourt
 } from '@litigation/shared';
 import { getCaseRow, getDb, getDocument, getDocumentPages, listDocuments } from './db.js';
-import { candidateBasis, fileStamp, partyGrouping, profileSourceVersion, type ProfileSourceVersion } from './modules/caseAnalysis/profileSource.js';
+import { candidateBasis, fileStamp, MAX_PROFILE_DISK_BYTES, partyGrouping, profileSourceVersion, type ProfileSourceVersion } from './modules/caseAnalysis/profileSource.js';
 import { isIgnoredSyncNoiseFile } from './nutstoreGuard.js';
 import { updateCaseProfile } from './caseManager.js';
 import { parseDocumentForUse } from './documentAccess.js';
@@ -45,7 +45,6 @@ import { readProfileFieldManualEdits, type ProfileFieldManualEdits } from './pro
 const MAX_MATERIALS = 8;
 const MAX_MODEL_MATERIALS = 4;
 const MIN_CONFIDENCE = 0.55;
-const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const SUPPORTED_EXTENSIONS = new Set(['.txt', '.md', '.csv', '.json', '.docx', '.doc', '.wps', '.rtf', '.pdf', '.png', '.jpg', '.jpeg', '.webp']);
 const SKIP_FILE_NAMES = new Set(['case_profile.json', '_案件摘要.md', '_案件元数据.json', '_案件标识.md', '_并非案件项目.md']);
 const INFORMATIVE_FILE_PATTERN = /起诉状|答辩状|上诉状|合同|协议|传票|受理通知|应诉通知|判决书|裁定书|委托书|尽职调查|法律意见|章程|结算|催款|担保|借款|运输|租赁|买卖/i;
@@ -220,7 +219,7 @@ function collectDiskCandidates(rootPath: string, excluded: Set<string>): Array<{
         if (excluded.has(materialPathKey(name))) continue;
         try {
           const stat = fs.statSync(absPath);
-          if (stat.size > 0 && stat.size <= MAX_FILE_BYTES) {
+          if (stat.size > 0 && stat.size <= MAX_PROFILE_DISK_BYTES) {
             candidates.push({ name, absPath, informative: INFORMATIVE_FILE_PATTERN.test(name) });
           }
         } catch { /* Skip unreadable files. */ }

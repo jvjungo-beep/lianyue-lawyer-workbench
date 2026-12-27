@@ -12,7 +12,7 @@ import type { ProfileCandidate, ProfileConflict } from '@litigation/shared';
 import {
   acceptProfileCandidate,
   getProfileCandidate,
-  listProfileCandidates,
+  listProfileCandidateViews,
   normalizeCandidateValue,
   rejectProfileCandidate,
   reopenProfileCandidate,
@@ -104,9 +104,7 @@ export function registerCaseAnalysisRoutes(app: FastifyInstance): void {
 
   app.get<{ Params: { caseId: string }; Querystring: { status?: string } }>('/api/cases/:caseId/profile-candidates', async (req, reply) => {
     if (!getCaseRow(req.params.caseId)) return reply.code(404).send({ error: '案件不存在' });
-    const sources = new Map();
-    const candidates = listProfileCandidates(req.params.caseId, req.query.status ?? null)
-      .map(candidate => toProfileCandidateView(candidate, sources));
+    const candidates = listProfileCandidateViews(req.params.caseId, req.query.status ?? null);
     return { caseId: req.params.caseId, candidates };
   });
 
