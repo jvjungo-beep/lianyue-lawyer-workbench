@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { changedLawyerFields } from './components/LawyerRosterPanel';
 import { intakeDocumentError, intakePartyText, parseIntakePartyNames, planIntakeProfileSync, resolveSelectedLawyerIds, retainerSelectionMatches, selectedRetainerLawyers, type IntakeProfile } from './intake';
 import {
@@ -333,6 +334,18 @@ test('向导在更新资料前拦截倒序常法日期，允许同日与正序',
   assert.match(intakeDocumentError({ ...base, counselEnd: '2026-04-30' }), /结束日不得早于开始日/);
   for (const counselEnd of ['2026-05-01', '2026-05-02']) {
     assert.equal(intakeDocumentError({ ...base, counselEnd }), '');
+  }
+});
+
+test('名册保存等待期间，当前行输入、取消与切换编辑均受忙碌状态保护', () => {
+  const panel = readFileSync(new URL('./components/LawyerRosterPanel.tsx', import.meta.url), 'utf8');
+  for (const field of ['editName', 'editPhone', 'editTitle']) {
+    const control = panel.match(new RegExp('<(?:input|select)\\s[^>]*value=\\{' + field + '\\}[^>]*>'))?.[0];
+    assert.ok(control?.includes('disabled={busy}'), field);
+  }
+  for (const label of ['保存', '取消', '编辑']) {
+    const buttons = panel.match(/<button\b[^<]*<\/button>/g)?.filter((button) => button.includes('>' + label + '</button>'));
+    assert.ok(buttons?.length && buttons.every((button) => button.includes('disabled={busy}')), label);
   }
 });
 

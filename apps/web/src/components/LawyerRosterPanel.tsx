@@ -59,7 +59,7 @@ export const LawyerRosterPanel: React.FC<LawyerRosterPanelProps> = ({ onNotify }
   };
 
   const saveEdit = async () => {
-    if (!editing) return;
+    if (!editing || busy) return;
     const patch = changedLawyerFields(editing, { name: editName, phone: editPhone, title: editTitle });
     const changed = Object.keys(patch).length > 0;
     setBusy(true);
@@ -144,21 +144,21 @@ export const LawyerRosterPanel: React.FC<LawyerRosterPanelProps> = ({ onNotify }
                 <tr key={lawyer.id} className="border-t border-slate-100">
                   <td className="px-3 py-2">
                     {editingId === lawyer.id ? (
-                      <input value={editName} onChange={(e) => setEditName(e.target.value)} className="w-28 rounded border border-slate-300 px-1.5 py-1" />
+                      <input disabled={busy} value={editName} onChange={(e) => setEditName(e.target.value)} className="w-28 rounded border border-slate-300 px-1.5 py-1" />
                     ) : (
                       <span className="font-medium text-slate-800">{lawyer.name}</span>
                     )}
                   </td>
                   <td className="px-3 py-2">
                     {editingId === lawyer.id ? (
-                      <input value={editPhone} onChange={(e) => setEditPhone(e.target.value)} className="w-32 rounded border border-slate-300 px-1.5 py-1" />
+                      <input disabled={busy} value={editPhone} onChange={(e) => setEditPhone(e.target.value)} className="w-32 rounded border border-slate-300 px-1.5 py-1" />
                     ) : (
                       <span className="text-slate-600">{lawyer.phone || '—'}</span>
                     )}
                   </td>
                   <td className="px-3 py-2">
                     {editingId === lawyer.id ? (
-                      <select value={editTitle} onChange={(e) => setEditTitle(e.target.value as LawyerTitle)} className="select-control rounded border border-slate-300 px-1.5 py-1">
+                      <select disabled={busy} value={editTitle} onChange={(e) => setEditTitle(e.target.value as LawyerTitle)} className="select-control rounded border border-slate-300 px-1.5 py-1">
                         <option value="律师">律师</option>
                         <option value="实习律师">实习律师</option>
                       </select>
@@ -177,11 +177,11 @@ export const LawyerRosterPanel: React.FC<LawyerRosterPanelProps> = ({ onNotify }
                     {editingId === lawyer.id ? (
                       <span className="space-x-2">
                         <button type="button" disabled={busy} onClick={() => void saveEdit()} className="text-[11px] text-[#a61e3c] hover:underline cursor-pointer">保存</button>
-                        <button type="button" onClick={() => setEditing(null)} className="text-[11px] text-slate-400 hover:underline cursor-pointer">取消</button>
+                        <button type="button" disabled={busy} onClick={() => setEditing(null)} className="text-[11px] text-slate-400 hover:underline cursor-pointer">取消</button>
                       </span>
                     ) : (
                       <span className="space-x-2">
-                        <button type="button" onClick={() => { setConfirmDeleteId(null); setEditing(lawyer); setEditName(lawyer.name); setEditPhone(lawyer.phone); setEditTitle(lawyer.title); }} className="text-[11px] text-slate-500 hover:text-[#a61e3c] cursor-pointer">编辑</button>
+                        <button type="button" disabled={busy} onClick={() => { setConfirmDeleteId(null); setEditing(lawyer); setEditName(lawyer.name); setEditPhone(lawyer.phone); setEditTitle(lawyer.title); }} className="text-[11px] text-slate-500 hover:text-[#a61e3c] cursor-pointer">编辑</button>
                         {confirmDeleteId === lawyer.id ? (
                           <>
                             <button type="button" disabled={busy} onClick={() => void removeLawyer(lawyer)} className="text-[11px] font-medium text-rose-700 hover:underline cursor-pointer">确认删除</button>
