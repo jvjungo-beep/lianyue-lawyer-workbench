@@ -114,6 +114,34 @@ test('证据提取失败保留旧候选、勾选和理由，成功空结果可�
   assert.equal(cleared.sources, old.sources);
 });
 
+test('M7-23 地址标签内的软空白、右括号和相邻说明不让整串进入姓名候选或记忆', () => {
+  const fields = fieldsFor(['原告：【姓名】，金额：【金额（元）】']);
+  for (const [value, label] of [
+    ['甲（曾用名：乙）住所地：乙街', '住所地'],
+    ['甲(曾用名:乙)送 达 地 址 :乙街', '送达地址'],
+    ['甲（住　所\t地：乙街）', '住所地'],
+    ['甲【地址：乙街】', '地址'],
+    ['甲（曾用名：乙）【办 公 地 址】：乙街', '办公地址'],
+    ['甲（曾用名：乙）金 额（元）：200', '金额（元）'],
+  ]) {
+    const material = [{ name: '材料', text: value }];
+    const json = JSON.stringify([{ index: 0, value, quote: value, source: 0 }]);
+    assert.equal(nameFieldConflict(fields, 0, value), label, value);
+    assert.equal(confirmedFieldKey(fields, 0, {}, value), '');
+    assert.deepEqual(evidence(json, material, ['姓名', '金额（元）'], fields), []);
+  }
+  const pure = fieldsFor(['原告：【姓名】，住所地：【住所地】']);
+  const raw = '甲（华南）公司，住 所 地：甲街';
+  const rows = ['甲（设备、材料）有限公司', '甲（说明：华南）公司', raw].map(value => ({ value, quote: value, source: 0, index: 0 }));
+  rows.push({ value: '甲街', quote: raw, source: 0, index: 1 });
+  const material = [{ name: '材料', text: rows.map(r => r.quote).join('\n') }];
+  const labels = pure.map(f => f.label);
+  assert.deepEqual(evidence(JSON.stringify(rows), material, labels, pure).map(h => h.value),
+    ['甲（设备、材料）有限公司', '甲（说明：华南）公司', '甲街']);
+  assert.deepEqual(evidence(JSON.stringify(rows), material, labels, pure, i => i === 0).map(h => h.value),
+    rows.map(r => r.value));
+});
+
 test('材料实际变化使旧候选引用失效，迟到的旧材料结果不得写回', () => {
   const old: EvidenceReviewState = {
     materialKey: 'material-v1',

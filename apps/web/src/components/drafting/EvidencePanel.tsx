@@ -223,10 +223,10 @@ export function EvidencePanel({
     const requestSources = review.sources;
     run(async () => {
       const result = await draftingApi.assist('fields', text, '');
-      const found = evidence(result.text, requestSources, labels);
+      const found = evidence(result.text, requestSources, labels, fields, i => !!identity(i));
       dispatch({ type: 'extract/succeeded', materialKey: requestMaterialKey, hits: found });
       reviewed(true);
-      notify('通过原文匹配 ' + found.length + ' 项。请核对身份、案号和语境，未匹配内容已排除。');
+      notify('通过原文匹配 ' + found.length + ' 项。请核对身份、案号和语境。姓名含独立栏位时仅可整段核对，其他情况请逐栏填写。');
     }, () => dispatch({ type: 'extract/failed' }));
   }
   function reuse() {

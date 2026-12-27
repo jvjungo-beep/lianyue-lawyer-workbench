@@ -328,6 +328,19 @@ test('只要已切换整段身份就跳过整行，不把其他案号当本案�
   assert.deepEqual(share([a, b], 0)[1].values, ['', '']);
 });
 
+test('M7-23 核对来源及目标各自的独立栏，保留姓名原文和手填地址，仅分享独立案号', () => {
+  const a = doc('来源', ['原告：【姓名】，金额：【金额】元', '【案号】']);
+  const b = doc('目标', ['原告：【姓名】，住所地：【住所地】，联系部门：【联系部门】', '【案号】']);
+  b.values[1] = '甲街';
+  for (const value of ['甲（曾用名：乙）住所地：乙街', '甲（住 所 地：乙街）',
+    '甲(曾用名:乙)联 系 部 门:财务', '甲【办公地址：乙街】']) {
+    a.values = [value, '100', '本号'];
+    const docs = share([a, b], 0);
+    assert.deepEqual(docs[0].values, [value, '100', '本号']);
+    assert.deepEqual(docs[1].values, ['', '甲街', '', '本号']);
+  }
+});
+
 test('批量离开 dirty 聚合 values、parties 和已核对版本，空白未处理文书不提示', () => {
   const dirty = (batchModel as unknown as { isBatchDraftingDirty?: (docs: ReturnType<typeof doc>[]) => boolean })
     .isBatchDraftingDirty;
