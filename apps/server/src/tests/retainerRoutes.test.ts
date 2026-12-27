@@ -203,6 +203,46 @@ test('两版仅在出具法定代表人身份证明时要求多位委托方逐�
   }
 });
 
+test('342 直接出件与预检按分核对固定收费和二审金额，规范值入合同，原文留痕', async () => {
+  const ctx = fixture();
+  const base = { ...letter, contentVersion: '342', feeType: 'fixed', documentKinds: ['civil_contract'], feeAmount: '2000' };
+  for (const [patch, field] of [
+    [{ feeAmount: '2千元' }, 'feeAmount'], [{ feeAmount: '1亿' }, 'feeAmount'],
+    [{ feeAmount: '1万5' }, 'feeAmount'], [{ feeAmount: '0' }, 'feeAmount'],
+    [{ feeDesc: '9000元' }, 'feeDesc'], [{ feeDesc: '2000.01' }, 'feeDesc'], [{ feeDesc: '2千元' }, 'feeDesc'],
+    [{ feeAmount: 9000, feeDesc: '2000元' }, 'feeAmount'], [{ feeDesc: 9000 }, 'feeDesc'],
+    [{ secondInstanceFee: '1,23' }, 'secondInstanceFee'], [{ secondInstanceFee: '0' }, 'secondInstanceFee'],
+    [{ secondInstanceFee: '2千元' }, 'secondInstanceFee'], [{ secondInstanceFee: '1.001' }, 'secondInstanceFee'],
+    [{ secondInstanceFee: 9000 }, 'secondInstanceFee']
+  ] as const) {
+    const input = { ...base, ...patch };
+    const check = await ctx.validate(input);
+    assert.equal(check.json().issues[0]?.field, field, check.body);
+    const result = await ctx.generate(input);
+    assert.equal(result.statusCode, 400, result.body);
+    assert.equal(result.json().fieldPaths[0]?.field, field);
+  }
+  ctx.untouched();
+  for (const [feeAmount, feeDesc, secondInstanceFee, first, second] of [
+    ['8，000', '0.8万元', '6，000.25', '8000', '6000.25'],
+    ['2000.01', '2,000.01元', '0.01', '2000.01', '0.01'],
+    ['', '3万元', '0.5万', '30000', '5000']
+  ]) {
+    const input = { ...base, feeAmount, feeDesc, secondInstanceFee };
+    const check = await ctx.validate(input);
+    assert.equal(check.json().ok, true, check.body);
+    const result = await ctx.generate(input);
+    assert.equal(result.statusCode, 200, result.body);
+    const { files, recordId } = result.json();
+    const doc = await mammoth.extractRawText({ path: path.join(ctx.rootPath, files[0].relPath) });
+    assert.ok(doc.value.includes('一审阶段律师费' + first + '元'));
+    assert.ok(doc.value.includes('二审阶段律师费' + second + '元'));
+    const snapshot = ctx.records().find((item) => item.id === recordId)?.inputsSnapshot;
+    assert.equal(snapshot?.feeDesc, feeAmount || feeDesc);
+    assert.equal(snapshot?.secondInstanceFee, secondInstanceFee);
+  }
+});
+
 test('刑事阶段预检和生成均拒绝未知、重复和倒序，342 合同与授权期限同序', async () => {
   const ctx = fixture();
   const request = {

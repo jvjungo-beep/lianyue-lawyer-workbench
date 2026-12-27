@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { RetainerFieldIssue, RetainerGenerateRequest, RetainerGenerateResult, RetainerPartyFact, RetainerTemplateGenerationRecord, RetainerTemplateSnapshot } from '@litigation/shared';
 import { getCaseRow } from './db.js';
-import { collectRetainerFactIssues, collectRetainerSelectionIssues } from './retainerValidation.js';
+import { collectRetainerFactIssues, collectRetainerSelectionIssues, hasRetainerFeeInput, resolveRetainerFixedFees } from './retainerValidation.js';
 import { normalizeRetainerParties, registerGeneratedDocs, resolveCaseNo, resolveRetainerLawyers, type RetainerGenerationRequest, RetainerInputError, sanitizedPythonEnv, type GenerateJsonResult } from './retainerService.js';
 import { writeTemplateGenerationRecord } from './templateRegistry.js';
 
@@ -104,20 +104,12 @@ function normalizeFeeType(value: unknown, caseType: string): 'fixed' | 'semi_ris
   return normalized as 'fixed' | 'semi_risk' | 'pure_risk';
 }
 
-function feeDescForRequest(request: RetainerGenerateRequest, feeType: 'fixed' | 'semi_risk' | 'pure_risk', caseType: string): string {
+function feeDescForRequest(request: RetainerGenerateRequest, feeType: 'fixed' | 'semi_risk' | 'pure_risk'): string {
   const amount = text(request.feeAmount);
   const upfront = text(request.upfrontFee);
   const risk = text(request.riskRate);
-  const secondInstance = text(request.secondInstanceFee);
   const description = text(request.feeDesc);
-  if (secondInstance && feeType !== 'fixed') throw new RetainerInputError('二审阶段律师费仅适用于固定收费，请清空该字段或改选固定收费');
-  if (secondInstance && caseType !== 'civil') throw new RetainerInputError('二审阶段律师费仅适用于民事固定收费，请清空该字段或改选民事委托');
-  if (feeType === 'fixed') {
-    if (upfront || risk) throw new RetainerInputError('固定收费与风险前期金额、风险比例互斥，请清空风险字段');
-    const value = amount || description;
-    if (!value) throw new RetainerInputError('固定律师费金额不能为空');
-    return value;
-  }
+  if (feeType === 'fixed') return amount || description;
   if (feeType === 'semi_risk') {
     if (amount) throw new RetainerInputError('半风险收费与固定收费金额互斥，请改填前期金额和风险比例');
     if (upfront && risk) return `前期${upfront}+${risk}%`;
@@ -276,10 +268,11 @@ export async function generateRetainer342Documents(request: RetainerGenerationRe
   const letterOnly = caseType === 'civil' && Array.isArray(request.documentKinds) && request.documentKinds.length > 0 && request.documentKinds.every((kind) => kind === 'law_firm_letter');
   if (letterOnly && !court) throw new RetainerInputError('办案机关不能为空');
   const caseNo = caseType === 'legal_counsel' ? '' : resolveCaseNo(request.caseNo, row.profile.caseNumber);
-  const hasFee = [request.feeDesc, request.feeAmount, request.upfrontFee, request.riskRate, request.secondInstanceFee].some((value) => Boolean(text(value)));
-  const withoutFee = letterOnly && !hasFee;
+  const withoutFee = letterOnly && !hasRetainerFeeInput(input);
   const feeType = normalizeFeeType(withoutFee ? 'fixed' : request.feeType, caseType);
-  const feeDesc = withoutFee ? '' : feeDescForRequest(request, feeType, caseType);
+  const fixed = !withoutFee && feeType === 'fixed' ? resolveRetainerFixedFees(input) : undefined;
+  if (fixed?.issues.length) throw new RetainerInputError(fixed.issues[0].message, { fieldPaths: fixed.issues });
+  const feeDesc = withoutFee ? '' : feeDescForRequest(request, feeType);
   const selection = selectRetainer342Templates({ ...request, partyType });
   if (selection.issues.length) throw new RetainerInputError(selection.issues[0].message, { fieldPaths: selection.issues });
   const { group, selectedCore, proceduralIds, proceduralEntries } = selection;
@@ -297,8 +290,8 @@ export async function generateRetainer342Documents(request: RetainerGenerationRe
     fs.writeFileSync(inputFile, JSON.stringify({
       case_type: caseType, party_type: partyType ?? 'individual', plaintiff, defendant, cause, stage, case_no: caseNo,
       court, detention, legal_rep: legalRep, legal_rep_position: legalRepPosition,
-      fee_type: feeType, fee_desc: feeDesc, letter_only: withoutFee,
-      second_instance_fee: text(request.secondInstanceFee),
+      fee_type: feeType, fee_desc: fixed?.feeDesc ?? feeDesc, letter_only: withoutFee,
+      second_instance_fee: fixed?.secondInstanceFee ?? '',
       lawyers: lawyers.map((lawyer) => ({ name: lawyer.name, phone: lawyer.phone, title: lawyer.title })),
       parties: normalizedParties,
       client_id_no: text(request.clientIdNo), client_phone: text(request.clientPhone), client_relationship: text(request.clientRelationship),

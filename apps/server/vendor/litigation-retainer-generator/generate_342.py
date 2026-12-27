@@ -75,6 +75,9 @@ def _parse_chinese_rate(text):
 
 def parse_fee_342(desc, fee_type):
     s = str(desc or '').strip().replace('％', '%').replace('萬', '万')
+    if fee_type == 'fixed':
+        # 固定收费是完整金额，不能从带未知单位的描述中截取一个数字。
+        return {**_money(s), 'risk_rate': '百分之___（___%）'}
     numeric = re.findall(r'(\d+(?:\.\d+)?)\s*%', s)
     chinese = re.findall(r'百分之([零〇一二两三四五六七八九十百点\d.]+)', s)
     if len(numeric) + len(chinese) > 1:
@@ -98,15 +101,10 @@ def parse_fee_342(desc, fee_type):
     if len(amounts) != 1:
         fail('请提供一个明确金额')
     m = _money(amounts[0])
-    if fee_type == 'semi_risk':
-        if rate is None or Decimal(rate) <= 0 or Decimal(rate) > 100:
-            fail('半风险收费需要前期金额和 0 至 100 之间的费率')
-        m['risk_rate'] = _rate_text(rate)
-        m['risk_rate_num'] = rate
-    else:
-        if rate is not None or re.search(r'风险|回款|分成', s):
-            fail('固定收费（含刑事模板）不接受比例或结果收费')
-        m['risk_rate'] = '百分之___（___%）'
+    if rate is None or Decimal(rate) <= 0 or Decimal(rate) > 100:
+        fail('半风险收费需要前期金额和 0 至 100 之间的费率')
+    m['risk_rate'] = _rate_text(rate)
+    m['risk_rate_num'] = rate
     return m
 
 

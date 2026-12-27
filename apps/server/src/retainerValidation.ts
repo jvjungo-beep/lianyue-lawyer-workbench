@@ -2,7 +2,6 @@ import {
   RETAINER_DOCUMENT_KINDS,
   normalizeCaseNumber,
   parseCaseNumber,
-  parseMoneyToCents,
   resolveFilingFee,
   type RetainerDocumentKind,
   type RetainerFieldIssue,
@@ -142,6 +141,13 @@ export function retainerCaseNoIssue(input: unknown): RetainerFieldIssue | undefi
 /** 仅核对实际写入的事实。342 刑事模板沿用 cause 优先、crime 兼容的取值方式。 */
 export function collectRetainerFactIssues(request: Partial<RetainerGenerateRequest>): RetainerFieldIssue[] {
   const issues: RetainerFieldIssue[] = [];
+  if (request.contentVersion === '342' && text(request.secondInstanceFee)) {
+    if (request.feeType && request.feeType !== 'fixed') {
+      issues.push(issue('secondInstanceFee', '二审阶段律师费', '二审阶段律师费仅适用于固定收费，请清空该字段或改选固定收费'));
+    } else if (request.caseType !== 'civil') {
+      issues.push(issue('secondInstanceFee', '二审阶段律师费', '二审阶段律师费仅适用于民事固定收费，请清空该字段或改选民事委托'));
+    }
+  }
   // 与向导建档的 parseIntakePartyNames 一致。空字段和民事逐人明细仍由原有必填、合并规则处理。
   const partyCount = (value: string) => value.split(/[、;；\n]/).filter((name) => name.trim()).length;
   const plaintiff = text(request.plaintiff);
@@ -182,6 +188,41 @@ export function collectRetainerFactIssues(request: Partial<RetainerGenerateReque
   return issues;
 }
 
+export function hasRetainerFeeInput(request: Partial<RetainerGenerateRequest>): boolean {
+  const values = [request.feeDesc, request.feeAmount, request.upfrontFee, request.riskRate];
+  if (request.contentVersion === '342') values.push(request.secondInstanceFee);
+  return values.some((value) => value != null && (typeof value !== 'string' || Boolean(value.trim())));
+}
+
+/** 预检和 342 固定收费出件共用整值解析。仅将规范金额交给生成器，留痕仍取请求原文。 */
+export function resolveRetainerFixedFees(request: Partial<RetainerGenerateRequest>) {
+  const issues: RetainerFieldIssue[] = [];
+  const parse = (field: 'feeAmount' | 'feeDesc' | 'secondInstanceFee', label: string) => {
+    const value = request[field];
+    if (value == null || (typeof value === 'string' && !value.trim())) return;
+    if (typeof value !== 'string') {
+      issues.push(issue(field, label, label + '必须是金额文本'));
+      return;
+    }
+    try {
+      return resolveFilingFee({ feeMode: 'fixed', feeAmount: value, upfrontFee: '', riskRate: '' });
+    } catch (error) {
+      issues.push(issue(field, label, label + '：' + (error instanceof Error ? error.message : String(error))));
+    }
+  };
+  if (text(request.upfrontFee) || text(request.riskRate)) {
+    issues.push(issue('feeAmount', '律师费', '固定收费与半风险前期金额、风险比例互斥，请清空风险字段'));
+  }
+  const amount = parse('feeAmount', '律师费');
+  const described = parse('feeDesc', '费用描述');
+  if (amount && described && amount.feeAmountCents !== described.feeAmountCents) {
+    issues.push(issue('feeDesc', '费用描述', '费用描述与结构化固定收费金额矛盾'));
+  }
+  if (!amount && !described && !issues.length) issues.push(issue('feeAmount', '律师费', '固定律师费金额不能为空'));
+  const second = request.contentVersion === '342' && request.caseType === 'civil' ? parse('secondInstanceFee', '二审阶段律师费') : undefined;
+  return { issues, feeDesc: (amount ?? described)?.feeDesc, secondInstanceFee: second?.feeDesc };
+}
+
 /** 生成前收集多个缺项和格式问题，真正生成时保留各版本的适用规则。 */
 export function collectRetainerFieldIssues(input: Partial<RetainerGenerateRequest>): RetainerFieldValidationResult {
   const request = input || {};
@@ -202,7 +243,7 @@ export function collectRetainerFieldIssues(input: Partial<RetainerGenerateReques
   }
   const letterOnly = caseType === 'civil' && Array.isArray(request.documentKinds) && request.documentKinds.length > 0 &&
     request.documentKinds.every((kind) => kind === 'law_firm_letter');
-  const hasFee = [request.feeDesc, request.feeAmount, request.upfrontFee, request.riskRate].some((value) => Boolean(text(value)));
+  const hasFee = hasRetainerFeeInput(request);
   const court = text(request.court);
 
   let partyType = request.partyType;
@@ -286,26 +327,7 @@ export function collectRetainerFieldIssues(input: Partial<RetainerGenerateReques
         }
       }
     } else {
-      const upfrontFee = text(request.upfrontFee);
-      const riskRate = text(request.riskRate);
-      const feeAmount = text(request.feeAmount);
-      const feeDesc = text(request.feeDesc);
-      if (upfrontFee || riskRate) add(issue('feeAmount', '律师费', '固定收费与半风险前期金额、风险比例互斥，请清空风险字段'));
-      const structuredAmount = feeAmount || feeDesc;
-      if (!structuredAmount) add(issue('feeAmount', '律师费', '固定律师费金额不能为空'));
-      else if (!upfrontFee && !riskRate) {
-        try {
-          const fee = resolveFilingFee({ feeMode: 'fixed', feeAmount: structuredAmount, upfrontFee: '', riskRate: '' });
-          if (feeAmount && feeDesc) {
-            const describedAmount = parseMoneyToCents(feeDesc);
-            if (describedAmount === null || describedAmount !== fee.feeAmountCents) {
-              add(issue('feeDesc', '费用描述', '费用描述与结构化固定收费金额矛盾'));
-            }
-          }
-        } catch (error) {
-          add(issue('feeAmount', '律师费', error instanceof Error ? error.message : String(error)));
-        }
-      }
+      issues.push(...resolveRetainerFixedFees(request).issues);
     }
   }
   return { ok: issues.length === 0, issues };
