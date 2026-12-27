@@ -610,7 +610,10 @@ def version_paths(source_docx,out_dir=None):
     from pathlib import Path
     source=Path(source_docx).resolve()
     directory=Path(out_dir).resolve() if out_dir else source.parent
-    return [str(directory/(source.stem+'_审查修订版.docx')),str(directory/(source.stem+'_审查清洁版.docx'))]
+    # Keep the suffix and drop only a partial final UTF-8 character at the byte limit.
+    stem = source.stem.encode('utf-8')
+    return [str(directory / (stem[:255 - len(suffix.encode('utf-8'))].decode('utf-8', 'ignore') + suffix))
+            for suffix in ('_审查修订版.docx', '_审查清洁版.docx')]
 
 
 def emit_versions(source_docx,result,out_dir=None,plan=None):

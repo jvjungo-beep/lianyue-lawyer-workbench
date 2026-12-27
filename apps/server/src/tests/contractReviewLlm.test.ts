@@ -623,6 +623,26 @@ test('下载名按完整字符截断，八十位边界两侧均可编码', async
   }
 });
 
+test('初审长名为两版文件留足后缀空间，取件、原件及下载显示名保持一致', async () => {
+  __setContractReviewCompletionForTests(async () => draftText(baseDraft()));
+  const buffer = await makeContract();
+  for (const [stem, kept] of [['a'.repeat(250), 'a'.repeat(234)], ['b'.repeat(232) + '😀', 'b'.repeat(232)]]) {
+    const fileName = stem + '.docx';
+    const review = await submitContractReview({ fileName, buffer, role: '乙方', mode: 'full-fix' });
+    const row = getDb().prepare('SELECT * FROM contract_reviews WHERE id = ?').get(review.id)!;
+    assert.equal(row.original_file_name, fileName);
+    assert.equal(row.original_sha256, crypto.createHash('sha256').update(buffer).digest('hex'));
+    for (const [kind, suffix] of [['redline', '_审查修订版.docx'], ['clean', '_审查清洁版.docx']]) {
+      assert.equal(path.basename(String(row[kind + '_path'])), kept + suffix);
+      const download = await app.inject({ method: 'GET', url: `/api/contract-reviews/${review.id}/download?kind=${kind}` });
+      assert.equal(download.statusCode, 200);
+      assert.equal(crypto.createHash('sha256').update(download.rawPayload).digest('hex'), row[kind + '_sha256']);
+      const display = String(download.headers['content-disposition']).split("filename*=UTF-8''")[1];
+      assert.equal(decodeURIComponent(display), stem.slice(0, 80) + suffix);
+    }
+  }
+});
+
 async function supplementFixture(fileName: string, answer = '验收期限为七日。') {
   __setContractReviewCompletionForTests(async () => draftText(baseDraft()));
   const review = await submitContractReview({ fileName, buffer: await makeContract(), role: '乙方', mode: 'full-fix' });

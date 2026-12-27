@@ -380,6 +380,22 @@ class Redline(unittest.TestCase):
         with self.assertRaises(FileExistsError): dr.emit_versions(str(src),self.result(src),str(self.root))
         self.assertFalse(Path(paths[0]).exists()); self.assertEqual(Path(paths[1]).read_bytes(),b'existing')
 
+    def test_version_names_reserve_suffix_bytes_and_keep_exclusive_publication(self):
+        suffixes = ('_审查修订版.docx', '_审查清洁版.docx')
+        budget = 255 - len(suffixes[0].encode())
+        prefix = 'a' * (budget - 2)
+        for end, kept in [('ab', 'ab'), ('abc', 'ab'), ('😀', ''), ('合同', '')]:
+            src = self.source('乙方对损失概不负责。', prefix + end + '.docx')
+            paths = dr.version_paths(src, self.root)
+            self.assertEqual([Path(path).name for path in paths], [prefix + kept + suffix for suffix in suffixes])
+        before = file_hash(src)
+        Path(paths[1]).write_bytes(b'existing')
+        with self.assertRaises(FileExistsError):
+            dr.emit_versions(src, self.result(src), self.root)
+        self.assertFalse(Path(paths[0]).exists())
+        self.assertEqual(Path(paths[1]).read_bytes(), b'existing')
+        self.assertEqual(file_hash(src), before)
+
     def test_masked_numeric_temp_directory_does_not_change_staging_path(self):
         src = self.source('乙方对任何损失概不负责。')
         stage = self.root / '编号10000000000'

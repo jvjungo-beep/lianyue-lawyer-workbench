@@ -810,8 +810,17 @@ function readValidatedOutput(input: {
     // emitted.path is masked for display. Use the writer's version_paths convention
     // and check the actual paths and bytes, including when the directory was masked.
     const stem = path.parse(originalPath).name;
-    redlinePath = path.join(path.dirname(reportPath), stem + '_审查修订版.docx');
-    cleanPath = path.join(path.dirname(reportPath), stem + '_审查清洁版.docx');
+    const versionPath = (suffix: string) => {
+      const fitted = fitFileStem(stem, 255 - Buffer.byteLength(suffix));
+      const current = path.join(path.dirname(reportPath), fitted + suffix);
+      // 旧补审预览可能已按完整名称写出。仅兼容该固定位置，仍核验目录和两版摘要。
+      if (input.expectedReportSha && fitted !== stem && !fs.existsSync(current)) {
+        return path.join(path.dirname(reportPath), stem + suffix);
+      }
+      return current;
+    };
+    redlinePath = versionPath('_审查修订版.docx');
+    cleanPath = versionPath('_审查清洁版.docx');
     const outputsRoot = fs.realpathSync(projectRoot);
     assertContractOutputInsideProject(outputsRoot, redlinePath, 'CONTRACT_REDLINE_MISSING');
     assertContractOutputInsideProject(outputsRoot, cleanPath, 'CONTRACT_CLEAN_INVALID');
@@ -1035,17 +1044,20 @@ interface TransferFile {
 // choose the same name in any process, even at the 255-byte component limit.
 const TRANSFER_NAME_BYTES = 255 - (3 + 10 + 36 + 4);
 
-function transferFileName(stem: string, suffix: string): string {
-  const name = normalizeSyncNameNFC(stem + suffix);
-  if (Buffer.byteLength(name) <= TRANSFER_NAME_BYTES) return name;
-  let remaining = TRANSFER_NAME_BYTES - Buffer.byteLength(suffix);
+function fitFileStem(stem: string, remaining: number): string {
+  if (Buffer.byteLength(stem) <= remaining) return stem;
   let shortened = '';
-  for (const char of name.slice(0, -suffix.length)) {
+  for (const char of stem) {
     remaining -= Buffer.byteLength(char);
     if (remaining < 0) break;
     shortened += char;
   }
-  return shortened + suffix;
+  return shortened;
+}
+
+function transferFileName(stem: string, suffix: string): string {
+  const name = normalizeSyncNameNFC(stem + suffix);
+  return fitFileStem(name.slice(0, -suffix.length), TRANSFER_NAME_BYTES - Buffer.byteLength(suffix)) + suffix;
 }
 
 /** Rewrite only machine references in the case copy, never the local report or user text. */
