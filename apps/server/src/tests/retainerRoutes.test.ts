@@ -167,6 +167,33 @@ test('两版出件与预检均拒绝空名单和刑事多签约方，保留民�
   }
 });
 
+test('3.4.2 刑事与常顾预检、直接生成均拒绝当事人明细，省略与空数组照常出件', async () => {
+  const common = { contentVersion: '342', lawyerIds: [lawyer.id], plaintiff: '合成甲方', feeAmount: '8000' };
+  for (const request of [
+    { ...common, caseType: 'criminal', crime: '盗窃罪', stage: '一审', defendant: '合成乙方', documentKinds: ['criminal_authorization'] },
+    { ...common, caseType: 'legal_counsel', counselStartDate: '2027-01-01', counselEndDate: '2027-12-31', counselTerm: '壹年' }
+  ]) {
+    const ctx = fixture();
+    for (const parties of [[{ name: '合成另一人', partyType: 'individual' }], '合成甲方、合成另一人', {}]) {
+      const input = { ...request, parties };
+      const problem = (await ctx.validate(input)).json().issues[0];
+      assert.equal(problem.field, 'parties');
+      const result = await ctx.generate(input);
+      assert.equal(result.statusCode, 400, result.body);
+      assert.equal(result.json().message, problem.message);
+    }
+    ctx.untouched();
+    for (const input of [request, { ...request, parties: [] }]) {
+      assert.equal((await ctx.validate(input)).json().ok, true);
+      const result = await ctx.generate(input);
+      assert.equal(result.statusCode, 200, result.body);
+      const doc = await mammoth.extractRawText({ path: path.join(ctx.rootPath, result.json().files[0].relPath) });
+      assert.ok(doc.value.includes(common.plaintiff));
+    }
+    assert.equal(ctx.records().length, 2);
+  }
+});
+
 test('3.4.2 民事代理阶段在预检时按生成器清洗，保留有内容的自由填写项和旧版规则', async () => {
   const ctx = fixture();
   const input = { ...letter, contentVersion: '342', includeIntakeProfile: true };

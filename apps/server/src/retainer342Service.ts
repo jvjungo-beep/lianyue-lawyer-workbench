@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { RetainerFieldIssue, RetainerGenerateRequest, RetainerGenerateResult, RetainerPartyFact, RetainerTemplateGenerationRecord, RetainerTemplateSnapshot } from '@litigation/shared';
+import type { RetainerFieldIssue, RetainerGenerateRequest, RetainerGenerateResult, RetainerTemplateGenerationRecord, RetainerTemplateSnapshot } from '@litigation/shared';
 import { getCaseRow } from './db.js';
 import { collectRetainerFactIssues, collectRetainerSelectionIssues, hasRetainerFeeInput, resolveRetainerFixedFees, resolveRetainerPartyNames, resolveRetainerRiskFee } from './retainerValidation.js';
 import { normalizeRetainerParties, registerGeneratedDocs, resolveCaseNo, resolveRetainerTarget, resolveRetainerLawyers, retainerPendingItems, type RetainerGenerationRequest, RetainerInputError, sanitizedPythonEnv, type GenerateJsonResult } from './retainerService.js';
@@ -181,13 +181,13 @@ export async function generateRetainer342Documents(request: RetainerGenerationRe
   if (request.contentVersion === 'legacy') throw new RetainerInputError('342 生成入口不支持旧模板版本');
   const rawLawyerIds = request.lawyerIds.map((id) => id.trim());
   const lawyers = resolveRetainerLawyers(request);
+  const parties = normalizeRetainerParties(request.parties, caseType);
 
   let partyType: 'individual' | 'organization' | undefined;
   let plaintiff = '';
   let defendant = '';
   let cause = '';
   let stage = '';
-  let parties: RetainerPartyFact[] = [];
   let counselStartDate = '';
   let counselEndDate = '';
   let counselTerm = '';
@@ -203,7 +203,6 @@ export async function generateRetainer342Documents(request: RetainerGenerationRe
     cause = requiredText(request.cause || request.crime, '涉嫌罪名');
     stage = requiredText(request.stage, '代理阶段');
   } else {
-    parties = normalizeRetainerParties(request.parties, caseType);
     if (parties.length) {
       const names = parties.map((party) => party.name).join('、');
       const declared = text(request.plaintiff);
