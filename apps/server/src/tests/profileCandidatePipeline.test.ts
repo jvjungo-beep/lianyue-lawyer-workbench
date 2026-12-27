@@ -1,5 +1,6 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -65,6 +66,43 @@ test('概况读取登记页和磁盘时只跳过本案转正清单的三类审�
     assert.deepEqual(seen.sort(), [artifacts[0].caseRelPath, ...extra].sort());
     assert.equal(report.diskReadCount, registered ? 0 : 3);
     assert.equal(getCaseRow(caseId)?.profile.court, '合成甲区人民法院');
+  }
+});
+
+test('概况在取材限额和案号聚类前排除本案原出件，保留异目录、换稿与独立通知', async () => {
+  const record = getDb().prepare(`INSERT INTO template_generation_records
+    (id, case_id, registry_version, template_snapshot_json, inputs_snapshot_json, output_files_json, batch_dir_rel_path, created_at)
+    VALUES (?, ?, 'test', '[]', '{}', ?, '', '2026-12-27')`);
+  const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+  const old = '委托合同。案号：（2026）沪0115民初123号，合成旧区人民法院。';
+  const notice = '受理通知书，合成新区人民法院已受理。';
+  for (const registered of [false, true]) {
+    const { profile: { caseId }, rootPath } = createNewCase({ caseName: '合成出件取材' + registered });
+    const files = Array.from({ length: 10 }, (_, index) => ({
+      relPath: `手续/${index}委托合同.txt`, sha256: digest(old)
+    }));
+    for (const file of files) {
+      writeMaterial(rootPath, file.relPath, old);
+      if (registered) await registerCaseFile(caseId, file.relPath, { previewOnly: true });
+    }
+    const outputs = [...files, { ...files[1], sha256: digest('另一批次') }, { relPath: '受理通知书.txt' }];
+    record.run(caseId, caseId, JSON.stringify(outputs));
+    record.run(caseId + '-other', '另一案件', JSON.stringify([{ relPath: '受理通知书.txt', sha256: digest(notice) }]));
+    const expected = [files[0].relPath, '其他/0委托合同.txt', '受理通知书.txt'];
+    for (const rel of expected) writeMaterial(rootPath, rel, notice);
+    if (registered) await registerCaseFile(caseId, expected[2], { previewOnly: true });
+    const seen: string[] = [];
+    const report = await extractCaseProfileFromMaterials(caseId, async ({ materials }) => {
+      seen.push(materials.split('】')[0].slice(4));
+      return extraction({ court: '合成新区人民法院' });
+    });
+    assert.deepEqual(seen.sort(), expected.sort());
+    assert.equal(report.profile.court, '合成新区人民法院');
+    assert.equal(report.profile.caseNumber, '');
+    assert.deepEqual(report.candidates, []);
+    assert.equal(report.truncated, false);
+    assert.equal(getDb().prepare('SELECT output_files_json FROM template_generation_records WHERE case_id = ?')
+      .get(caseId)?.output_files_json, JSON.stringify(outputs));
   }
 });
 

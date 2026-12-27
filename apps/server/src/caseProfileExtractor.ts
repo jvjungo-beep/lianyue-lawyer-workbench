@@ -202,7 +202,36 @@ function convertedReviewOutputs(caseId: string): Set<string> {
   return paths;
 }
 
-function collectDiskCandidates(rootPath: string, excluded: Set<string>): Array<{ name: string; absPath: string }> {
+/** 取材只读本案已有出件记录，不调用会回填旧留痕的列表接口。 */
+function profileOutputFilter(caseId: string, rootPath: string) {
+  const excluded = convertedReviewOutputs(caseId);
+  const outputs = new Map<string, Set<string>>();
+  const rows = getDb().prepare('SELECT output_files_json FROM template_generation_records WHERE case_id = ?').all(caseId);
+  for (const row of rows) {
+    let files: unknown;
+    try { files = JSON.parse(String(row.output_files_json)); } catch { continue; }
+    if (!Array.isArray(files)) continue;
+    for (const file of files) {
+      if (!file?.relPath || typeof file.relPath !== 'string' ||
+          typeof file.sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(file.sha256)) continue;
+      const key = materialPathKey(file.relPath);
+      const digests = outputs.get(key) ?? new Set<string>();
+      digests.add(file.sha256.toLowerCase());
+      outputs.set(key, digests);
+    }
+  }
+  return (source: string, registeredSha?: string): boolean => {
+    const key = materialPathKey(source);
+    if (excluded.has(key)) return true;
+    const digests = outputs.get(key);
+    if (!digests) return false;
+    // 登记页对应登记时的版本。补读同一路径时按当前文件判断，允许独立新稿。
+    const sha = registeredSha ?? profileSourceVersion(rootPath, source)?.sha;
+    return !!sha && digests.has(sha.toLowerCase());
+  };
+}
+
+function collectDiskCandidates(rootPath: string, isOutput: (source: string) => boolean): Array<{ name: string; absPath: string }> {
   const candidates: Array<{ name: string; absPath: string; informative: boolean }> = [];
   const walk = (directory: string, depth: number) => {
     if (depth > 5 || candidates.length >= 80) return;
@@ -216,10 +245,9 @@ function collectDiskCandidates(rootPath: string, excluded: Set<string>): Array<{
         walk(absPath, depth + 1);
       } else if (entry.isFile() && !SKIP_FILE_NAMES.has(entry.name) && SUPPORTED_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) {
         const name = path.relative(rootPath, absPath).split(path.sep).join('/');
-        if (excluded.has(materialPathKey(name))) continue;
         try {
           const stat = fs.statSync(absPath);
-          if (stat.size > 0 && stat.size <= MAX_PROFILE_DISK_BYTES) {
+          if (stat.size > 0 && stat.size <= MAX_PROFILE_DISK_BYTES && !isOutput(name)) {
             candidates.push({ name, absPath, informative: INFORMATIVE_FILE_PATTERN.test(name) });
           }
         } catch { /* Skip unreadable files. */ }
@@ -262,9 +290,9 @@ async function gatherMaterials(
   rootPath: string,
   warnings: string[]
 ): Promise<{ materials: ExtractionMaterial[]; truncated: boolean }> {
-  const excluded = convertedReviewOutputs(caseId);
+  const isOutput = profileOutputFilter(caseId, rootPath);
   const docs = prioritizeDocuments(listDocuments(caseId).filter((doc) =>
-    !excluded.has(materialPathKey(doc.relPath)) && !doc.relPath.split(/[\\/]/).some(isIgnoredSyncNoiseFile)
+    !doc.relPath.split(/[\\/]/).some(isIgnoredSyncNoiseFile) && !isOutput(doc.relPath, doc.sha256)
   ));
   const docByRel = new Map<string, CaseDocument>();
   for (const doc of docs) docByRel.set(doc.relPath.replace(/\\/g, '/'), doc);
@@ -305,7 +333,7 @@ async function gatherMaterials(
   }
 
   if (materials.length < MAX_MATERIALS) {
-    for (const candidate of collectDiskCandidates(rootPath, excluded)) {
+    for (const candidate of collectDiskCandidates(rootPath, isOutput)) {
       if (materials.length >= MAX_MATERIALS) { truncated = true; break; }
       const source = candidate.name.replace(/\\/g, '/');
       if (seenSources.has(source)) continue;
@@ -329,6 +357,7 @@ async function gatherMaterials(
           continue;
         }
         const version = profileSourceVersion(rootPath, source, matchedDoc);
+        if (version && isOutput(source, version.sha)) continue;
         const kind = classifyDocumentKind({
           docType: matchedDoc?.docType,
           fileName: path.basename(candidate.absPath),
