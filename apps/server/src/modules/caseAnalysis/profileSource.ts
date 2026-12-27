@@ -4,7 +4,10 @@ import { readdirSync, type Stats } from 'node:fs';
 import { getDocumentAtPath } from '../../db.js';
 import type { CaseDocument, DocumentPage, PartyPosition, ProfileExtractionField } from '@litigation/shared';
 import { inspectSafeCasePath, readSafeCaseFile } from '../../caseFiles.js';
-import { ocrOutputBasis, isEditedOcrOutput, readOcrOutputOrigin, type ProtectedCaseOcrFileEntry, type OcrSourceRun, OCR_MANIFEST_REL, OCR_OUTPUT_DIR } from '../../caseOcrService.js';
+import {
+  ocrOutputBasis, isOcrOutputBasis, isEditedOcrOutput, readOcrOutputOrigin,
+  type ProtectedCaseOcrFileEntry, type OcrSourceRun, OCR_MANIFEST_REL, OCR_OUTPUT_DIR
+} from '../../caseOcrService.js';
 import { isIgnoredSyncNoiseFile } from '../../nutstoreGuard.js';
 import { listTemplateGenerationRecords } from '../../templateRegistry.js';
 import { splitMarkdownIntoPages, splitPlainTextByLines } from '../../docParser.js';
@@ -66,6 +69,25 @@ function priorOcrBasis(caseId: string, root: string, source: string, current: st
   }
 }
 
+/** 残缺记录继续找同版依据。完整记录相互矛盾时只能另核同版原稿，不按顺序选边。 */
+function recordedOcrBasis(
+  initial: ProtectedCaseOcrFileEntry['outputBasis'], runs: OcrSourceRun[], pdf: string, source: string, original: string
+) {
+  let found = isOcrOutputBasis(initial) ? initial : undefined;
+  for (const run of runs) {
+    if (!Array.isArray(run?.outputs)) continue;
+    for (const row of run.outputs) {
+      if (row?.outputSha256 !== original || row.sourceRelPath !== pdf || row.outputRelPath !== source ||
+          !isOcrOutputBasis(row.basis)) continue;
+      const basis = row.basis;
+      if (found && (found.headerSha !== basis.headerSha || found.textSha !== basis.textSha ||
+          found.textLength !== basis.textLength)) return;
+      found = basis;
+    }
+  }
+  return found;
+}
+
 /** 清单可证明是人工改稿时按独立材料处理。其余系统稿以生成时的来源头核对原 PDF。 */
 function profileOcrOrigin(
   caseId: string, rootPath: string, source: string, output: Buffer, sha: string, previous?: OcrOrigin
@@ -88,17 +110,10 @@ function profileOcrOrigin(
   if (origin && record && record.sourceRelPath !== origin.path) throw new Error('OCR 来源路径不一致');
   if (record && typeof original === 'string' && /^[a-f0-9]{64}$/i.test(original) && original.toLowerCase() !== sha) {
     // 仅使用同案、同源、同输出路径和同一系统版的依据，不能借用另一次识别的正文。
-    let basis = entry?.outputBasis ?? prior?.priorOutputBases?.[source];
-    if (!basis) {
-      for (const run of runs) {
-        if (!Array.isArray(run?.outputs)) continue;
-        basis = run.outputs.find(item => item?.outputSha256 === original.toLowerCase() &&
-          item.sourceRelPath === record.sourceRelPath && item.outputRelPath === source)?.basis;
-        if (basis) break;
-      }
-    }
-    basis ??= priorOcrBasis(caseId, rootPath, source, sha, original.toLowerCase(), record.sourceRelPath);
-    if (isEditedOcrOutput(output, original.toLowerCase(), basis)) return;
+    const digest = original.toLowerCase();
+    const basis = recordedOcrBasis(entry?.outputBasis ?? prior?.priorOutputBases?.[source], runs,
+      record.sourceRelPath, source, digest) ?? priorOcrBasis(caseId, rootPath, source, sha, digest, record.sourceRelPath);
+    if (isEditedOcrOutput(output, digest, basis)) return;
   }
   if (!origin) {
     if (prior || entry?.lastOcrAt || entry?.outputSha256 || entry?.status === 'done') throw new Error('OCR 来源头缺失');

@@ -1053,3 +1053,49 @@ test('M6-43 仅存旧整稿摘要时，删段、移行和未知改动均须核�
     assert.equal(fs.readFileSync(path.join(rootPath, OCR_MANIFEST_REL), 'utf8'), manifest);
   }
 });
+
+test('M6-43 残缺依据不遮挡同版记录或编辑备份，依据冲突不单凭改版推断手改', async () => {
+  const source = '卷/通知书.pdf', old = '合成甲区人民法院', court = '合成乙区人民法院';
+  const pdf = await PDFDocument.create();
+  pdf.addPage();
+  const one = await pdf.save();
+  pdf.addPage();
+  const two = await pdf.save();
+  const { saveTextContent } = await import('../textEditor.js');
+  for (const mode of ['entry', 'run', 'second', 'saved', 'layout', 'none', 'conflict', 'wrong']) {
+    const { profile: { caseId }, rootPath } = createNewCase({ caseName: '合成残缺依据' + mode });
+    const file = path.join(rootPath, source);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, one);
+    await runCaseIncrementalOcr(caseId, { folderRelPath: '卷', selectedPaths: [source] }, {
+      parsePdf: async () => ({ pageCount: 1, markdown: old + '\n受理通知书\n\n经审查，予以受理。' })
+    });
+    const data = JSON.parse(fs.readFileSync(path.join(rootPath, OCR_MANIFEST_REL), 'utf8'));
+    const entry = data.entries[0], row = data.runs[0].outputs[0], md = entry.outputRelPath;
+    const auto = fs.readFileSync(path.join(rootPath, md), 'utf8');
+    const text = mode === 'conflict' || mode === 'layout' ? auto.replace('书\n\n', '书\n') : auto.replace(old, court);
+    if (mode === 'conflict') entry.outputBasis.textSha = '0'.repeat(64);
+    else delete entry.outputBasis.textSha;
+    if (mode === 'second') data.runs[0].outputs.unshift({ ...row, basis: { ...row.basis, headerSha: [] } });
+    if (mode === 'wrong') row.outputRelPath = '其他/通知书.md';
+    if (['run', 'none', 'layout'].includes(mode)) row.basis.textLength = 0;
+    if (mode === 'saved') row.basis.textSha = [row.basis.textSha];
+    const manifest = JSON.stringify(data);
+    writeMaterial(rootPath, OCR_MANIFEST_REL, manifest);
+    if (['run', 'saved', 'layout'].includes(mode)) {
+      const { document } = await registerCaseFile(caseId, md, { previewOnly: true });
+      await saveTextContent(document.id, text, entry.outputSha256);
+    } else writeMaterial(rootPath, md, text);
+    const value = text.includes(court) ? court : old;
+    const before = await extractCaseProfileFromMaterials(caseId, async ({ materials }) => materials.includes(value)
+      ? extraction({ court: value, confidence: 0.28, evidence: [{ field: 'court', quote: value }] }) : {});
+    assert.equal(before.candidates.length, 1, mode);
+    fs.writeFileSync(file, two);
+    const usable = ['entry', 'run', 'second', 'saved'].includes(mode);
+    assert.equal(listProfileCandidateViews(caseId)[0].quoteVerified, usable, mode);
+    assert.equal(acceptProfileCandidate(caseId, before.candidates[0].id).ok, usable, mode);
+    assert.equal(getCaseRow(caseId)!.profile.court, usable ? court : '', mode);
+    assert.equal(fs.readFileSync(path.join(rootPath, md), 'utf8'), text);
+    assert.equal(fs.readFileSync(path.join(rootPath, OCR_MANIFEST_REL), 'utf8'), manifest);
+  }
+});

@@ -438,6 +438,13 @@ export function ocrOutputBasis(output: string): OcrOutputBasis {
   return { headerSha: textDigest(header), textSha: textDigest(text), textLength: text.length };
 }
 
+/** 识别清单来自磁盘。缺项、类型不符或异常长度均不能占用有效依据的位置。 */
+export function isOcrOutputBasis(value: OcrOutputBasis | undefined): value is OcrOutputBasis {
+  return !!value && Number.isSafeInteger(value.textLength) && value.textLength > 0 &&
+    typeof value.textSha === 'string' && /^[a-f0-9]{64}$/.test(value.textSha) &&
+    typeof value.headerSha === 'string' && /^[a-f0-9]{64}$/.test(value.headerSha);
+}
+
 const pendingNote = /(?:待|未|需|尚未|未经)(?:再次|再|复|重新|人工|进一步)*(?:核|确认|校)/;
 function confirmedEdit(note: string) {
   return !pendingNote.test(note) && /人工(?:核对|校对|修订|修正|修改|改)?[稿版]|已(?:核对|校对|复核|确认)/.test(note);
@@ -462,10 +469,10 @@ export function isEditedOcrOutput(
     if (!header || !note || !confirmedEdit(note)) return false;
     return textDigest(output.slice(0, -note.length).trimEnd() + '\n') === originalSha;
   }
-  if (!Number.isSafeInteger(basis.textLength) || basis.textLength <= 0 ||
-      !/^[a-f0-9]{64}$/.test(basis.textSha) || !/^[a-f0-9]{64}$/.test(basis.headerSha)) return false;
+  if (!isOcrOutputBasis(basis)) return false;
   if (header && basis.headerSha !== textDigest(header)) return false;
   const body = ocrComparableText(raw);
+  if (textDigest(body) === basis.textSha) return false;
   if (textDigest(body.slice(0, basis.textLength)) === basis.textSha) {
     return confirmedEdit(body.slice(basis.textLength));
   }
