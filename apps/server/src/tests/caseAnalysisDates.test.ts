@@ -297,6 +297,29 @@ test('M6-54 期限从、期限为和冒号区间核对两端，换行不串同�
   }
 });
 
+test('M6-54 起算修饰不能遮住非法或倒序起点，补件及担保文书不计措施', () => {
+  const house = '查封乙方房产，期限至2028年4月19日。';
+  const bank = '冻结甲银行存款，冻结期限为：从';
+  const expected = expiries(house);
+  for (const suffix of ['开始', '（含）', '起算，', '起（含）', '（含当日）起算，\n', '开始计算', '(含)', '零时起', '上午十时起计算', '开始执行（含首日）']) {
+    const end = suffix + '至2028年3月10日止。';
+    for (const start of ['2029年3月9日', '2027年2月30日']) {
+      assert.deepEqual(expiries(bank + start + end + house), expected, suffix);
+    }
+    const valid = bank + '2028年2月29日' + end;
+    const found = expiries(valid + house);
+    assert.deepEqual(found.map(e => e.eventDate), ['2028-03-10', '2028-04-19'], suffix);
+    assert.equal(found[0].quote, valid.slice(0, -1));
+  }
+  for (const document of ['财产保全申请的补件', '财产保全担保函的提交', '请补交以下材料：\n1.财产保全担保书，',
+    '提交下列材料：\n一、财产保全担保函，', '请提交材料：\n（一）财产保全申请书；\n（二）财产保全担保函，']) {
+    const note = document + '期限至2028年3月10日';
+    assert.deepEqual(expiries(note + '。' + house), expected, note);
+    assert.deepEqual(expiries(note + '，另' + house).map(e => e.eventDate), ['2028-04-19']);
+  }
+  assert.deepEqual(expiries('财产保全申请获准，' + house), expected);
+});
+
 test('M6-54 跨行申请材料截止时间不当作措施期限，同日两个真实对象保留各自出处', () => {
   const valid = '查封乙房产，期限至2027年4月8日，冻结丙账户，期限至2027年4月8日。';
   const expected = expiries(valid);
