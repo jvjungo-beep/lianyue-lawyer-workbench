@@ -134,7 +134,22 @@ def _citation_page_number(token):
 
 def _without_citation_name(position, name):
     # 文件名前可有中文说明，文件名后可紧接页号。两侧分别识别原有页码格式。
-    return "\n".join(part.lstrip(" \t\r\n　:：,，、;；|｜") for part in position.split(name))
+    return "\n".join(part.lstrip(' \t\r\n　:：,，、;；|｜”"》」') for part in position.split(name))
+
+
+# 仅对去掉材料名的检测副本做等长替换，避免影响原引文及后续说明的偏移。
+_PAGE_WIDTH = str.maketrans("ＰｐＡａＧｇＥｅ．：，－～／", "PpAaGgEe.:,-~/")
+_PAGE_TOKEN = r"[\d零〇一二三四五六七八九十百千]+"
+_PAGE_SEPARATOR = r"[、,及和~—–至到-]"
+_CHINESE_PAGES = re.compile(
+    rf"(?:第|^)\s*({_PAGE_TOKEN}(?:\s*(?:页\s*)?{_PAGE_SEPARATOR}\s*第?\s*{_PAGE_TOKEN})*)"
+    rf"(?:\s*/\s*{_PAGE_TOKEN})?\s*页", re.M
+)
+_LABELLED_PAGES = re.compile(
+    rf"(?<![A-Za-z0-9])(?:p(?:age)?\.?|页码)\s*:?\s*"
+    rf"(\d+(?:\s*{_PAGE_SEPARATOR}\s*\d+(?=$|[\s、,。;；)）页]|{_PAGE_SEPARATOR}))*)(?![A-Za-z0-9])",
+    re.I,
+)
 
 
 def _citation_page(key, record, pages, material_names):
@@ -155,7 +170,11 @@ def _citation_page(key, record, pages, material_names):
     if name:
         # 明示的文件名也可能在页码之后，须与引文所在材料一致。
         for label in re.finditer(r'文件名\s*[:：]\s*["“《「]?', position):
-            if not re.match(re.escape(name) + r"(?=$|[^\w.]|第|\d+页|[Pp]\.?\d)", position[label.end():]):
+            labelled = position[label.end():]
+            suffix = labelled[len(name):].translate(_PAGE_WIDTH)
+            if not labelled.startswith(name) or not re.match(
+                r"(?:$|[^\w.]|第|\d+页|(?:p(?:age)?\.?|页码)\s*:?\s*\d)", suffix, re.I
+            ):
                 raise FragmentValidationError("CITATION_ERROR", "来源 %s 标注文件与引文所属材料不符" % key)
         # 以本卷完整名称为准。长名先匹配，不能把“补交收据.txt”认作“收据.txt”。
         names = {item for item in material_names if item and item in position}
@@ -175,21 +194,19 @@ def _citation_page(key, record, pages, material_names):
                 raise FragmentValidationError("CITATION_ERROR", "来源 %s 标注文件与引文所属材料不符" % key)
             locator = "%s %s" % (name, locator)
     # “第1/2页”的分母是总页数；范围或多个标注不能代替唯一页码。
-    page_token = r"[\d零〇一二三四五六七八九十百千]+"
+    position = position.translate(_PAGE_WIDTH)
     numbers = set()
     last_page_end = 0
-    for match in re.finditer(
-        rf"(?:第|^)\s*({page_token})(?:\s*([/／~～—–至到-])\s*第?\s*({page_token}))?\s*页", position, re.M
-    ):
-        number, separator, end = match.groups()
-        page_no = _citation_page_number(number)
-        if not page_no or (end and separator not in ("/", "／")):
-            raise FragmentValidationError("CITATION_ERROR", "来源 %s 标注页码无法唯一核实" % key)
-        numbers.add(page_no)
-        last_page_end = match.end()
-    for match in re.finditer(r"(?<![A-Za-z0-9])(?:p(?:age)?\.?|页码[：:]?)\s*(\d+)(?!\d)", position, re.I):
-        numbers.add(int(match[1]))
-        last_page_end = max(last_page_end, match.end())
+    for pattern in (_CHINESE_PAGES, _LABELLED_PAGES):
+        for match in pattern.finditer(position):
+            if re.search(r"[~—–至到-]", match[1]):
+                raise FragmentValidationError("CITATION_ERROR", "来源 %s 标注页码无法唯一核实" % key)
+            for token in re.findall(_PAGE_TOKEN, match[1]):
+                page_no = _citation_page_number(token)
+                if not page_no:
+                    raise FragmentValidationError("CITATION_ERROR", "来源 %s 标注页码无法唯一核实" % key)
+                numbers.add(page_no)
+            last_page_end = max(last_page_end, match.end())
     if mention:
         # 本件和页码后的连续说明须连同另件名命中引文。另件后再标页码时该区间为空。
         item, before = mention

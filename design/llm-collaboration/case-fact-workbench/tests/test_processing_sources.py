@@ -142,6 +142,9 @@ class ProcessingSources(unittest.TestCase):
             "A.txt 第2页", "A.txt 第 2 页", "A.txt P2", "A.txt 第二页", "A.txt 第2/2页",
             "A.txt 第2～3页", "A.txt 第1至2页", "A.txt 2页", "A.txt 第1页、第二页",
             "A.txt：2页", "A.txt，2页",
+            "A.txt 页码 ：２", "A.txt Ｐ２", "A.txt Ｐａｇｅ ２", "文件名：“A.txt” 2页",
+            "A.txt 第1、2页", "A.txt 第1页、2页", "A.txt 第一、二页", "A.txt 第1，1，2页",
+            "A.txt P1-2", "A.txt Page 1–2", "A.txt 页码：1、2", "A.txt 第1页至2页",
         )):
             with self.subTest(locator=locator):
                 self.provider.add("A", ["2026年6月1日 签收", "第二页"], "v%d" % index)
@@ -247,7 +250,11 @@ class ProcessingSources(unittest.TestCase):
         self.assertIn("第1页摘录.txt 第2页", markdown)
 
     def test_unique_quote_allows_nonpage_and_matching_page_locators(self):
-        for index, locator in enumerate(("A.txt 签收段", "A.txt 第一页", "A.txt 第1/2页", "A.txt 第1页（共2页）", "A.txt：1页")):
+        for index, locator in enumerate((
+            "A.txt 签收段", "A.txt 第一页", "A.txt 第1/2页", "A.txt 第1页（共2页）", "A.txt：1页",
+            "A.txt Ｐ１", "A.txt 页码 ：１", "文件名：A.txtＰ１", "A.txt P1，2026年收件（编号 XP2）",
+            "A.txt 第1页 第2段", "A.txt 第1页，2万元收据",
+        )):
             with self.subTest(locator=locator):
                 self.provider.add("A", ["签收", "寄出"], "v%d" % index)
                 self.assertEqual(self.sync_with_locator(locator)["job"]["state"], "completed")
