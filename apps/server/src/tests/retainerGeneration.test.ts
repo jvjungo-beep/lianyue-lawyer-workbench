@@ -1197,3 +1197,50 @@ test('M5-33 旧链接只读取材不回填，依据暂不可保存须提示，�
   fs.writeFileSync(source, bytes);
   assert.deepEqual((await get()).rawPayload, bytes);
 });
+
+test('M5-27 默认手续目录缺一层或两层，先在已核实的现有祖先检查能力，恢复后可建', t => {
+  for (const depth of [1, 2]) {
+    const { profile, rootPath } = newCase();
+    const parent = path.join(rootPath, '01_基础信息与代理手续');
+    const target = path.join(parent, '01_委托合同与授权委托书');
+    const ancestor = depth === 1 ? parent : rootPath;
+    fs.renameSync(depth === 1 ? target : parent, path.join(root, '移出-' + profile.caseId));
+    const original = fs.statSync(ancestor, { bigint: true });
+    const snapshot = () => fs.readdirSync(rootPath, { recursive: true }).sort();
+    const before = snapshot();
+    const unavailable = Object.assign(new Error('缺少清理能力'), { statusCode: 503 });
+    const probe = t.mock.method(syncFileCleanup, 'prepare', (stable: string) => {
+      const actual = fs.statSync(stable, { bigint: true });
+      assert.deepEqual([actual.dev, actual.ino], [original.dev, original.ino]);
+      throw unavailable;
+    });
+    try {
+      assert.throws(() => resolveRetainerTarget(profile.caseId, rootPath, ''), unavailable);
+      assert.equal(probe.mock.callCount(), 1);
+      assert.deepEqual(snapshot(), before);
+    } finally {
+      probe.mock.restore();
+    }
+    assert.equal(resolveRetainerTarget(profile.caseId, rootPath, '').targetDirAbs, fs.realpathSync.native(target));
+    assert.deepEqual(fs.readdirSync(target), []);
+  }
+});
+
+test('M5-27 能力检查中默认目录的祖先换主，两边均不建目录或补删文件', t => {
+  const { profile, rootPath } = newCase();
+  const parent = path.join(rootPath, '01_基础信息与代理手续');
+  const target = path.join(parent, '01_委托合同与授权委托书');
+  const moved = path.join(root, '已移走-' + profile.caseId);
+  fs.renameSync(target, path.join(root, '旧目标-' + profile.caseId));
+  const prior = fs.readdirSync(parent).sort();
+  const hook = t.mock.method(syncFileCleanup, 'prepare', () => {
+    fs.renameSync(parent, moved);
+    fs.mkdirSync(parent);
+    fs.writeFileSync(path.join(parent, '外来稿'), '保留');
+  });
+  assert.throws(() => resolveRetainerTarget(profile.caseId, rootPath, ''), { statusCode: 409 });
+  assert.equal(hook.mock.callCount(), 1);
+  assert.deepEqual(fs.readdirSync(moved).sort(), prior);
+  assert.deepEqual(fs.readdirSync(parent), ['外来稿']);
+  assert.equal(fs.readFileSync(path.join(parent, '外来稿'), 'utf8'), '保留');
+});

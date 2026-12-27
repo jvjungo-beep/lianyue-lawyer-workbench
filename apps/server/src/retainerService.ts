@@ -10,6 +10,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { deleteDocumentRow, getDb, upsertDocument, withDocumentTransaction } from './db.js';
 import { assertCheckedProfileExpected, caseEvents } from './caseManager.js';
 import { verifyCaseDirectory } from './caseDirectoryGuard.js';
+import { syncFileCleanup } from './syncFileCleanup.js';
 import { retainerProfileSnapshot, type RetainerTargetSnapshot } from '@litigation/shared';
 import { listLawyers, resolveLawyersByIds } from './lawyerService.js';
 import {
@@ -326,7 +327,12 @@ export function resolveRetainerTarget(caseId: string, caseRootPath: string, targ
     for (const dir of [path.dirname(target.targetDir), target.targetDir]) {
       if (fs.existsSync(dir)) continue;
       const check = () => assertCheckedProfileExpected(verifyCaseDirectory(caseId, target), expected);
-      withVerifiedSyncDirectory(path.dirname(dir), check, (parent) => fs.mkdirSync(path.join(parent, path.basename(dir))));
+      withVerifiedSyncDirectory(path.dirname(dir), check, parent => {
+        // 先在已有祖先实测发布所需能力，复核期间换主则停止，不沿旧路径补删。
+        syncFileCleanup.prepare(parent);
+        check();
+        fs.mkdirSync(path.join(parent, path.basename(dir)));
+      });
       target.expectedTarget = verifyCaseDirectory(caseId, target).targetToken;
     }
   }
