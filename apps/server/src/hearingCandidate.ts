@@ -12,6 +12,12 @@ const HEARING_REFERENCE = /^(?:本次|该次|此次|上述|本案|第[一二三�
 const HEARING_NUMBER = /第[一二三四五六七八九十\d]+次(?=开庭|庭审|庭前会议|听证|庭询|法庭调查)/;
 // “取消开庭前提交材料的要求”中，开庭只是提交的时间限定。
 const HEARING_SUBJECT = /^(开庭|庭审|庭前会议|听证|庭询|法庭调查)(?!(?:会|的|相关|证据)*(?:材料|申请|证据)|前(?:提交|补交|递交))(?:时间|日期)?/;
+// 在动作前剥离法院主体、时间连接词和明确原因，不能跳过“申请、要求”等非决定性动作。
+const CHANGE_REASON = /^(?:因故|(?:由于|因)(?:审判|审理|庭审|本院)?(?:工作安排|工作需要|排期调整|安排冲突|特殊情况|故障|不可抗力))/;
+function changeLead(value: string) {
+  return value.replace(/^(?:随后|后又|后|之后|现又)?(?:本院|法院)?(?:现将|将)?/, '')
+    .replace(CHANGE_REASON, '').replace(/^(?:本院|法院)/, '');
+}
 const CHANGE = /^(?:因故|临时|已|现|决定|予以?|再次|又|再)*(取消|另行通知|待定|(?:改期|延期|推迟)(?:至|到|为)?|(?:变更|调整)(?:为|至)?|改为|改至|改在|重新定于|现定于)/;
 const DATE = /20\d{2}\s*[-年/.]\s*\d{1,2}\s*[-月/.]\s*\d{1,2}/g;
 const COMPLETED_HEARING_DOC_RE = /(?:民事|行政|刑事)?(?:判决书|裁定书|调解书|庭审笔录|询问笔录|谈话笔录)/;
@@ -31,16 +37,18 @@ function hearingClauses(page: DocumentPage) {
   const clauses: Array<{ page: DocumentPage; context: string }> = [];
   const text = page.text.replace(DATE, date => date.replace(/\s*\n\s*/g, ' '))
     .replace(/(开|庭前|法庭|进)\s*\n\s*(庭|会议|调查|行)/g, '$1$2')
+    .replace(/(开庭|庭审|庭前会议|听证|庭询|法庭调查)\s*\n\s*(?=时间|日期)/g, '$1')
+    .replace(/(时|日)\s*\n\s*(?=间|期)/g, '$1')
     .replace(/(定|将|安排)\s*\n\s*于/g, '$1于')
-    .replace(/(应到时间|应到日期|开庭时间|开庭日期|改期至|延期至|变更为|调整为|改为|定于)([：:]?)\s*\n\s*(?=20\d{2})/g, '$1$2 ');
+    .replace(/(应到时间|应到日期|开庭时间|开庭日期|(?:改期|延期|推迟)(?:至|到|为)|(?:变更|调整)(?:为|至)|改为|改至|改在|定于)([：:]?)\s*\n\s*(?=20\d{2})/g, '$1$2 ');
   for (const sentence of text.split(/[。；;！!]/)) {
     // 保留日期与开庭地点间的逗号，只在另起取消、改期或材料动作时断开。
-    const pieces = sentence.split(/\n|[，,](?=\s*(?:(?:因故|本次|该次|此次|上述|本案)[^，,\n]{0,8}[，,\n]\s*)?[^，,\n]{0,18}(?:取消|延期|改期|推迟|变更为|调整为|改为|改至|待定|另行通知|重新定于|现定于|提交|补交|递交|收到|收取))/)
+    const pieces = sentence.split(/\n|[，,](?=\s*(?:(?:因故|本次|该次|此次|上述|本案)[^，,\n]{0,8}[，,\n]\s*)?[^，,\n]{0,18}(?:取消|延期|改期|推迟|(?:变更|调整)(?:至|为)|改为|改至|改在|待定|另行通知|重新定于|现定于|提交|补交|递交|收到|收取))/)
       .map(item => cleanCjkSpaces(item) || '').filter(Boolean);
     for (let index = 0; index < pieces.length; index++) {
       let context = pieces[index];
-      if (/^(?:因故|(?:本次|该次|此次|上述|本案)?(?:开庭(?:审理)?|庭审|庭前会议|听证|庭询|法庭调查)(?:时间|日期)?(?:因故)?)$/.test(context)
-          && CHANGE.test(pieces[index + 1] || '')) {
+      const lead = context.replace(HEARING_REFERENCE, '').replace(HEARING_SUBJECT, '').replace(/^审理/, '');
+      if (!lead.replace(CHANGE_REASON, '') && CHANGE.test(changeLead(pieces[index + 1] || ''))) {
         context += pieces[++index];
       }
       if (CHANGE.exec(context)?.[0] === context &&
@@ -55,13 +63,13 @@ function hearingClauses(page: DocumentPage) {
 
 /** 变更可以先说动作也可以先点明庭次，不能拿提交要求或延期申请当作庭次。 */
 function hearingChange(context: string) {
-  const clause = context.replace(/^因故/, '').replace(HEARING_REFERENCE, '');
+  const clause = changeLead(context).replace(HEARING_REFERENCE, '');
   const before = clause.match(HEARING_SUBJECT);
-  const tail = clause.slice(before?.[0].length ?? 0).replace(/^审理/, '');
+  const tail = changeLead(clause.slice(before?.[0].length ?? 0).replace(/^审理/, ''));
   const action = tail.match(CHANGE);
   if (!action) return;
   const rest = tail.slice(action[0].length).replace(/^[：:\s]*/, '');
-  if (/^(?:申请|材料|要求|请求)/.test(rest)) return;
+  if (/^(?:申请|材料|要求|请求|(?:提前)?(?:提交|补交|递交))/.test(rest)) return;
   const after = rest.replace(HEARING_REFERENCE, '').match(HEARING_SUBJECT);
   const subject = before?.[1] || after?.[1];
   const changedDate = /(?:至|为|到|在|定于)$/.test(action[1]);
@@ -70,6 +78,21 @@ function hearingChange(context: string) {
     title: subject ? (subject === '庭审' ? '开庭' : subject) : changedDate ? hearingTitle(rest) : undefined,
     replacement: changedDate && /^20\d{2}/.test(rest) ? rest : undefined
   };
+}
+
+/** 折行只影响分析。能在原页按非空白字符定位时，保留实际引文。 */
+function hearingQuote(text: string, context: string) {
+  if (text.includes(context)) return context;
+  const compact = context.replace(/\s/g, '');
+  const offset = text.replace(/\s/g, '').indexOf(compact);
+  if (offset < 0) return context;
+  let start = 0, seen = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (/\s/.test(text[i])) continue;
+    if (seen === offset) start = i;
+    if (++seen === offset + compact.length) return text.slice(start, i + 1);
+  }
+  return context;
 }
 
 function scheduledHearing(page: DocumentPage, title: string, context: string, dateText: string) {
@@ -82,7 +105,7 @@ function scheduledHearing(page: DocumentPage, title: string, context: string, da
   return {
     ...draft,
     ...(place !== undefined ? { place } : {}),
-    title, eventType: '开庭', sourcePage: page.pageNumber, sourceLabel: sourceLabel(page), quote: context
+    title, eventType: '开庭', sourcePage: page.pageNumber, sourceLabel: sourceLabel(page), quote: hearingQuote(page.text, context)
   };
 }
 

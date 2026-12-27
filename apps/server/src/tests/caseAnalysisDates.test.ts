@@ -248,6 +248,30 @@ test('M6-53 同一庭次连续变更、夹地点后撤销、再确定，只引�
   assert.equal(changed?.sourcePage, 2);
 });
 
+test('M6-53 改期后同句或下句取消、庭次折行只保留最后有效安排', () => {
+  const arranged = '本院定于2028年3月14日上午9时开庭审理。';
+  const amended = arranged + '本次开庭时间改期至：2028年3月16日';
+  for (const cancellation of [
+    '，后因故取消本次开庭。', '。本次开庭因审判工作安排取消。',
+    '。关于本案，本院决定取消本次开庭。', '，随后本院决定取消该次开庭。',
+    '。本次开庭因工作安排，现予取消。', '。本院现决定取消本次开庭。'
+  ]) {
+    assert.equal(hearing(amended + cancellation), undefined, cancellation);
+    assert.equal(hearing(amended + cancellation + '现重新定于2028年3月19日10时开庭。')?.eventDate, '2028-03-19');
+  }
+  for (const folded of ['本次开庭\n时间调整为', '本次开庭日\n期改为', '现将本次开庭\n时间调整至：\n']) {
+    const result = hearing(arranged + folded + '2028年3月16日10时。');
+    assert.equal(result?.eventDate, '2028-03-16', folded);
+    assert.ok(result?.quote.includes(folded));
+    assert.equal(result?.eventTime, '10:00');
+    assert.doesNotMatch(result?.quote || '', /3月14/);
+  }
+  for (const other of ['本院决定取消本次庭前会议。', '本次开庭因故取消提前提交材料的要求。',
+    '后因故取消本次开庭前提交证据的要求。', '原告因工作安排申请取消本次开庭。']) {
+    assert.equal(hearing(arranged + other)?.eventDate, '2028-03-14', other);
+  }
+});
+
 test('M6-53 同名不同庭次的变更或取消按序号关联，折行日期仍可核实', () => {
   const two = '第一次开庭时间为2027年4月3日。第二次开庭时间为2027年4月10日。';
   assert.equal(hearing(two + '取消第二次开庭。')?.eventDate, '2027-04-03');
