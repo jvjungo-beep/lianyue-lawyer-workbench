@@ -48,6 +48,47 @@ test('根目录首次同名识别预留日志路径，子目录同名件仍按�
   assert.equal((await run()).run, null);
 });
 
+for (const [label, source, reserved, existingLog = false] of [
+  ['小写', '_ocr识别日志.pdf', true],
+  ['混合大小写', '_Ocr识别日志.pdf', true],
+  ['已有日志', '_ocr识别日志.pdf', true, true],
+  ['近似名', '_ocr识别日志复核.pdf', false],
+  ['子目录', '卷/_ocr识别日志.pdf', false]
+] as const) {
+  test(`日志名占位（${label}）保留正文及同案后续识别`, async () => {
+    const { rootPath, profile } = createNewCase({ caseName: '合成日志占位' + label });
+    const calls: string[] = [];
+    const run = (rel: string) => runCaseIncrementalOcr(profile.caseId, {
+      folderRelPath: path.posix.dirname(rel), allowRootFolder: true, restrictToSelectedPaths: true, selectedPaths: [rel]
+    }, { parsePdf: async buffer => {
+      calls.push(buffer.toString());
+      return { markdown: '合成正文' + buffer.toString(), pageCount: 1 };
+    } });
+    const prior = '卷/先前.pdf';
+    const next = '卷/正常.pdf';
+    fs.mkdirSync(path.join(rootPath, '卷'), { recursive: true });
+    for (const rel of [prior, source, next]) fs.writeFileSync(path.join(rootPath, rel), rel);
+    if (existingLog) assert.equal((await run(prior)).run?.convertedCount, 1);
+    assert.equal((await run(source)).run?.convertedCount, 1);
+    assert.equal((await run(next)).run?.convertedCount, 1);
+    assert.equal((await run(source)).run, null);
+    assert.deepEqual(calls, existingLog ? [prior, source, next] : [source, next]);
+
+    const log = fs.readFileSync(path.join(rootPath, OCR_LOG_REL), 'utf8');
+    assert.doesNotMatch(log, /合成正文/);
+    const manifest = JSON.parse(fs.readFileSync(path.join(rootPath, OCR_MANIFEST_REL), 'utf8'));
+    const entry = (manifest.entries as ManifestEntryWithOutputProtection[]).find(item => item.sourceRelPath === source)!;
+    assert.equal(entry.status, 'done');
+    assert.equal(entry.preservedManualRelPath, undefined);
+    if (reserved) assert.match(entry.outputRelPath, /^OCR_Markdown\/_ocr识别日志_系统更新_/i);
+    else assert.equal(entry.outputRelPath, 'OCR_Markdown/' + source.replace(/\.pdf$/, '.md'));
+    assert.ok(log.includes(entry.outputRelPath));
+    const bytes = fs.readFileSync(path.join(rootPath, entry.outputRelPath));
+    assert.ok(bytes.toString().includes('合成正文' + source));
+    assert.equal(entry.outputSha256, computeSha256(bytes));
+  });
+}
+
 test('无登记同名文件、识别失败后重试和旧清单无摘要均不覆盖人工文件', async () => {
   const { rootPath, profile } = createNewCase({ caseName: '虚构旧文件保护' });
   const source = '卷/甲.pdf';

@@ -520,9 +520,9 @@ function nextSystemUpdatePath(rootPath: string, outputRelPath: string, nowIso: s
 }
 
 function protectHumanModifiedOutput(rootPath: string, entry: ProtectedCaseOcrFileEntry, nowIso: string): void {
-  // 首次转换时日志可能还不存在，仍须为本批次落盘预留固定路径。
-  if (entry.outputRelPath === OCR_LOG_REL) {
-    entry.outputRelPath = nextSystemUpdatePath(rootPath, OCR_LOG_REL, nowIso);
+  // 仅在分配正文名时预留根目录日志的大小写别名，避免已有日志被按别名检查。
+  if (entry.outputRelPath.toLowerCase() === OCR_LOG_REL.toLowerCase()) {
+    entry.outputRelPath = nextSystemUpdatePath(rootPath, entry.outputRelPath, nowIso);
     entry.outputSha256 = undefined;
     return;
   }
