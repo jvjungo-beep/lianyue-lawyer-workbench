@@ -254,13 +254,16 @@ export async function authorizeLog(input: {
   }
 
   let policyVersion = policy ? Number(policy.policy_revision) : policyVersionBase;
+  const workspaceSyncProbe = action === 'read' && !resource.logId
+    && (resource.portableCaseId === undefined || resource.portableCaseId === null)
+    && input.purpose === 'sync';
   if (action === 'append' && !log) {
     if (typeof resource.portableCaseId !== 'string' || !resource.portableCaseId) {
       return deny('SCOPE_REQUIRED', policyVersion);
     }
     portableCaseId = resource.portableCaseId;
   }
-  if (!portableCaseId && action !== 'audit_read') return deny('SCOPE_REQUIRED', policyVersion);
+  if (!portableCaseId && action !== 'audit_read' && !workspaceSyncProbe) return deny('SCOPE_REQUIRED', policyVersion);
 
   if (portableCaseId) {
     const binding = await client.query<{ status: string }>(
@@ -273,8 +276,13 @@ export async function authorizeLog(input: {
       [auth.workspaceId, portableCaseId]
     );
     if (casePolicy.rows[0]) {
-      if (casePolicy.rows[0].status === 'frozen') return deny('CASE_FROZEN', policyVersion);
-      if (casePolicy.rows[0].status === 'archived') return deny('CASE_ARCHIVED', policyVersion);
+      const writeActions: ReadonlySet<WorkLogActionV2> = new Set([
+        'append', 'edit', 'delete', 'restore', 'mark_client', 'share_external'
+      ]);
+      if (writeActions.has(action)) {
+        if (casePolicy.rows[0].status === 'frozen') return deny('CASE_FROZEN', policyVersion);
+        if (casePolicy.rows[0].status === 'archived') return deny('CASE_ARCHIVED', policyVersion);
+      }
       policyVersion = Math.max(policyVersion, Number(casePolicy.rows[0].revision));
     }
   }
@@ -284,6 +292,13 @@ export async function authorizeLog(input: {
     return deny('NOT_OWNER', policyVersion);
   }
   const logContext = { logId: resource.logId, portableCaseId, revision: resource.revision, channelId: resource.channelId };
+  // P1-7：同步/工作区级 read 探针，仅验证所有者身份、开关与工作区级拒绝；不要求具体案件范围。
+  if (workspaceSyncProbe) {
+    return {
+      allow: true, reasonCode: 'OK', policyVersion, validUntil: null,
+      fieldMask: ['sync']
+    };
+  }
 
   if (action === 'ai_use') return deny('AI_USE_DISABLED', policyVersion);
   if (action === 'share_external') return deny('ACTION_NOT_GRANTED', policyVersion);

@@ -315,4 +315,89 @@ describe('M2.1 V2 快照、增量、跨页一致性、撤权与确认', { timeou
     assert.equal(disabled.statusCode, 403, disabled.body);
     assert.equal(parseJson(disabled).error.code, 'FEATURE_DISABLED');
   });
+
+  test('P1-7 events 1000 行分块边界自动补齐跨边界多事件事务，不截断且完整标记', async () => {
+    const owner = await seededOwner(SYNTHETIC_ACCOUNTS.F);
+    const snapshot = parseJson(await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/snapshot?purpose=sync`, owner.token));
+    const baseSeq = Number(snapshot.watermark);
+    const tx = randomUUID();
+    const opId = `bigtx-${randomUUID()}`;
+    const logId = `bigtx-log-${randomUUID()}`;
+    const eventId = randomUUID();
+    const transactionCount = 1001;
+    const seq1 = baseSeq + 1;
+    const lastSeq = baseSeq + transactionCount;
+    const client = await env.poolA.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(`
+        INSERT INTO collab_operations(
+          workspace_id, operation_id, actor_member_uuid, operation_type, target_type, target_id,
+          original_epoch, request_authz_version, request_fingerprint, execution_id, status,
+          receipt, last_seq, completed_at
+        ) VALUES ($1,$2,$3,'work_log','work_log',$4,1,1,$5,$6,'committed','{}'::jsonb,$7,now())
+      `, [owner.workspaceId, opId, owner.memberUuid, logId, '0'.repeat(64), randomUUID(), lastSeq]);
+      const payload = {
+        logId, portableCaseId: SYNTHETIC_CASES.jia.portableCaseId, caseName: '合成甲案', caseNumber: 'SYN-JIA-001',
+        logDate: '2026-12-24', content: '大事务唯一可见正文', authorMemberUuid: owner.memberUuid,
+        revision: 1, deleted: false, audience: 'personal', clientVisible: false, lastSeq: seq1
+      };
+      await client.query(`
+        INSERT INTO collab_events(
+          workspace_id, seq, event_id, transaction_id, transaction_index, transaction_count,
+          operation_id, object_type, object_id, previous_revision, new_revision, action,
+          actor_member_uuid, payload
+        ) VALUES ($1,$2,$3,$4,1,$5,$6,'work_log',$7,NULL,1,'created',$8,$9::jsonb)
+      `, [owner.workspaceId, seq1, eventId, tx, transactionCount, opId, logId, owner.memberUuid, JSON.stringify(payload)]);
+      // 同一事务 2..1001 为隐藏事务事件（非 work_log）。
+      await client.query(`
+        INSERT INTO collab_events(
+          workspace_id, seq, event_id, transaction_id, transaction_index, transaction_count,
+          operation_id, object_type, object_id, action, actor_member_uuid, payload
+        )
+        SELECT $1, $2 + g + 1, gen_random_uuid(), $3, g + 1, $4, $5, 'team_todo', 'hidden-' || g, 'hidden',
+          $6, '{}'::jsonb
+        FROM generate_series(1, $7) g
+      `, [owner.workspaceId, baseSeq, tx, transactionCount, opId, owner.memberUuid, transactionCount - 1]);
+      await client.query(`
+        INSERT INTO work_logs(
+          workspace_id, log_id, portable_case_id, case_name, case_number, log_date, content,
+          author_member_uuid, current_revision, deleted, last_seq, client_visible, audience
+        ) VALUES ($1,$2,$3,'合成甲案','SYN-JIA-001','2026-12-24','大事务唯一可见正文',$4,1,false,$5,false,'personal')
+      `, [owner.workspaceId, logId, SYNTHETIC_CASES.jia.portableCaseId, owner.memberUuid, seq1]);
+      await client.query(`
+        INSERT INTO work_log_versions(
+          workspace_id, log_id, revision, event_id, portable_case_id, case_name, case_number,
+          log_date, content, author_member_uuid, operator_member_uuid, deleted
+        ) VALUES ($1,$2,1,$3,$4,'合成甲案','SYN-JIA-001','2026-12-24','大事务唯一可见正文',$5,$5,false)
+      `, [owner.workspaceId, logId, eventId, SYNTHETIC_CASES.jia.portableCaseId, owner.memberUuid]);
+      await client.query(`
+        INSERT INTO log_policy_versions(
+          workspace_id, log_id, revision, event_id, audience, client_visible, classification,
+          policy_revision, writer_member_uuid, actor_member_uuid
+        ) VALUES ($1,$2,1,$3,'personal',false,'internal',1,$4,$4)
+      `, [owner.workspaceId, logId, eventId, owner.memberUuid]);
+      await client.query(`
+        UPDATE workspace_heads SET head_seq = $2, durable_seq = $2, updated_at = now() WHERE workspace_id = $1
+      `, [owner.workspaceId, lastSeq]);
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    } finally { client.release(); }
+    const events = await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/events?after=${encodeURIComponent(snapshot.resumeCursor)}&limit=200`, owner.token);
+    assertOk(events, 'boundary transaction events');
+    const body = parseJson(events);
+    assert.equal(body.events.length, 1);
+    assert.equal(body.events[0].objectId, logId);
+    assert.equal(body.events[0].transactionCount, transactionCount);
+    assert.equal(body.events[0].transactionLastSeq, lastSeq, '跨 1000 行边界的事务必须补齐全部事件');
+    assert.equal(body.events[0].visibleTransactionLastSeq, seq1);
+    assert.equal(body.events[0].visibleTransactionComplete, true);
+    assert.equal(body.scannedThrough, lastSeq);
+    assert.equal(body.hasMore, false);
+  });
+
 });

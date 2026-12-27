@@ -41,7 +41,7 @@ const revokeSchema = z.object({
   operationId: stableIdSchema,
   expectedRevision: z.number().int().positive(),
   confirmation: z.object({
-    kind: z.literal('user_double_check'),
+    kind: z.enum(['user_double_check', 'member_session_double_check']),
     acknowledgement: z.literal('CONFIRM'),
     confirmedAt: z.string().datetime({ offset: true }),
     proof: z.string().regex(/^[a-f0-9]{64}$/)
@@ -57,11 +57,13 @@ export function deviceRevokeProof(
     expectedRevision: number;
     confirmedAt: string;
     acknowledgement: string;
+    kind?: 'user_double_check' | 'member_session_double_check';
   }
 ): string {
   return createHmac('sha256', secret).update(canonicalJson({
     confirmationProofVersion: 2,
     action: 'revoke_device',
+    kind: input.kind ?? 'user_double_check',
     workspaceId: input.workspaceId,
     memberUuid: input.memberUuid,
     deviceId: input.deviceId,
@@ -347,7 +349,10 @@ export function registerLogSessionRoutes(app: FastifyInstance, pool: DbPool, con
     const auth = requireAuth(request);
     const params = parseWith(z.object({ workspaceId: z.string(), deviceId: deviceIdSchema }).strict(), request.params);
     const body = parseWith(revokeSchema, request.body);
-    const expected = deviceRevokeProof(config.confirmationSecret, {
+    const revokeSecret = body.confirmation.kind === 'member_session_double_check'
+      ? auth.tokenHash : config.confirmationSecret;
+    const expected = deviceRevokeProof(revokeSecret, {
+      kind: body.confirmation.kind,
       workspaceId: auth.workspaceId, memberUuid: auth.memberUuid, deviceId: params.deviceId,
       expectedRevision: body.expectedRevision, confirmedAt: body.confirmation.confirmedAt,
       acknowledgement: body.confirmation.acknowledgement

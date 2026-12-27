@@ -383,6 +383,15 @@ export function registerWorkLogRoutesV2(app: FastifyInstance, pool: DbPool, conf
       pool, request, auth, action: 'restore', resource: { logId: params.logId }, purpose: 'restore_preview'
     });
     const current = access.log!;
+    // P1-4：restore_version 需 history + restore；restore_deleted 另需 view_deleted，先败不泄露历史正文。
+    await requireAllowed({
+      pool, request, auth, action: 'history', resource: { logId: params.logId }, purpose: 'restore_preview'
+    });
+    if (current.deleted) {
+      await requireAllowed({
+        pool, request, auth, action: 'view_deleted', resource: { logId: params.logId }, purpose: 'restore_preview'
+      });
+    }
     if (Number(current.current_revision) !== body.expectedRevision) {
       throw new AppError(409, 'REVISION_CONFLICT', 'The current log changed; reload history before previewing.');
     }
@@ -522,17 +531,34 @@ export function registerWorkLogRoutesV2(app: FastifyInstance, pool: DbPool, conf
       pool, request, auth, action: 'view_deleted', resource: { portableCaseId: query.portableCaseId },
       purpose: 'list_deleted', objectType: 'work_log_list'
     });
+    const versions = await workspaceVersions(pool, auth.workspaceId);
+    const limit = query.limit ?? 50;
+    let afterLogId = '';
+    if (query.pageToken) {
+      const token = verifyToken<{
+        kind: 'deleted_page'; protocolVersion: number; workspaceId: string; memberUuid: string;
+        deviceId: string; epoch: number; authzVersion: number; portableCaseId: string; afterLogId: string;
+      }>(config.cursorSecret, query.pageToken, 'deleted_page');
+      if (token.protocolVersion !== 2 || token.workspaceId !== auth.workspaceId
+        || token.memberUuid !== auth.memberUuid || token.deviceId !== auth.deviceId
+        || token.epoch !== versions.epoch || token.authzVersion !== versions.authzVersion
+        || token.portableCaseId !== query.portableCaseId) {
+        throw new AppError(410, 'CURSOR_EXPIRED', 'The deleted-log page token is no longer valid.');
+      }
+      afterLogId = token.afterLogId;
+    }
     const rows = await pool.query<{ log_id: string }>(`
       SELECT l.log_id FROM work_logs l
       JOIN LATERAL (
         SELECT audience FROM log_policy_versions p
         WHERE p.workspace_id = l.workspace_id AND p.log_id = l.log_id ORDER BY p.revision DESC LIMIT 1
       ) p ON true
-      WHERE l.workspace_id = $1 AND l.portable_case_id = $2 AND l.deleted = true AND p.audience = 'personal'
+      WHERE l.workspace_id = $1 AND l.portable_case_id = $2 AND l.deleted = true
+        AND p.audience = 'personal' AND l.log_id > $4
       ORDER BY l.log_id LIMIT $3
-    `, [auth.workspaceId, query.portableCaseId, (query.limit ?? 50) + 1]);
+    `, [auth.workspaceId, query.portableCaseId, limit + 1, afterLogId]);
     const logs = [];
-    for (const row of rows.rows.slice(0, query.limit ?? 50)) {
+    for (const row of rows.rows.slice(0, limit)) {
       const check = await authorizeLog({ client: pool, auth, action: 'view_deleted', resource: { logId: row.log_id } });
       if (!check.allow) continue;
       logs.push({
@@ -547,13 +573,15 @@ export function registerWorkLogRoutesV2(app: FastifyInstance, pool: DbPool, conf
       reasonCode: 'OK', purpose: 'list_deleted', objectType: 'work_log_list', objectId: query.portableCaseId,
       visibleCount: logs.length, policyVersionBefore: access.policyVersion
     });
+    const hasMore = rows.rows.length > limit;
     return {
       logs,
-      nextPageToken: rows.rows.length > (query.limit ?? 50) && logs.length
+      nextPageToken: hasMore && logs.length
         ? signToken(config.cursorSecret, {
-          kind: 'work_log_page', workspaceId: auth.workspaceId, memberUuid: auth.memberUuid,
-          deviceId: auth.deviceId ?? '', epoch: 0, authzVersion: 0,
-          beforeLogDate: '', beforeLogId: logs.at(-1)!.logId, protocolVersion: 2
+          kind: 'deleted_page', protocolVersion: 2, workspaceId: auth.workspaceId,
+          memberUuid: auth.memberUuid, deviceId: auth.deviceId ?? '',
+          epoch: versions.epoch, authzVersion: versions.authzVersion,
+          portableCaseId: query.portableCaseId, afterLogId: logs.at(-1)!.logId
         }) : null
     };
   });

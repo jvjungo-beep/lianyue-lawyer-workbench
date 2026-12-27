@@ -401,15 +401,37 @@ export function registerV2ConfirmationRoutes(app: FastifyInstance, pool: DbPool,
     assertV2ConfirmationProof(config, auth, raw);
     await requireFeatureFlag(pool, auth.workspaceId, 'personalSync');
     const access = await authorizeLog({ client: pool, auth, action: raw.action === 'delete_log' ? 'delete' : 'restore', resource: { logId: raw.logId } });
-    if (!access.allow) {
+    const preLog = await pool.query<{ deleted: boolean }>(
+      'SELECT deleted FROM work_logs WHERE workspace_id = $1 AND log_id = $2', [auth.workspaceId, raw.logId]
+    );
+    let additionalDenied: { allow: false; reasonCode: string; policyVersion: number } | null = null;
+    if (access.allow && raw.action === 'restore_log') {
+      if (!preLog.rows[0]) {
+        additionalDenied = { allow: false, reasonCode: 'LOG_NOT_FOUND', policyVersion: access.policyVersion };
+      } else if (!preLog.rows[0].deleted) {
+        throw new AppError(409, 'CONFIRMATION_INVALID', 'Restore confirmation requires a deleted log.');
+      } else {
+        const history = await authorizeLog({ client: pool, auth, action: 'history', resource: { logId: raw.logId } });
+        if (!history.allow) additionalDenied = history as any;
+        else {
+          const deletedRead = await authorizeLog({ client: pool, auth, action: 'view_deleted', resource: { logId: raw.logId } });
+          if (!deletedRead.allow) additionalDenied = deletedRead as any;
+        }
+      }
+    }
+    if (access.allow && raw.action === 'delete_log' && preLog.rows[0]?.deleted) {
+      throw new AppError(410, 'DELETED', 'The log is already deleted.');
+    }
+    const denial = !access.allow ? access : additionalDenied;
+    if (denial) {
       await recordAccessAudit({
         client: pool, workspaceId: auth.workspaceId, requestId: request.id, actorMemberUuid: auth.memberUuid,
         deviceId: auth.deviceId, channel: 'http', action: `confirm_${raw.action}`, result: 'deny',
-        reasonCode: access.reasonCode, objectType: 'work_log', objectId: raw.logId,
-        policyVersionBefore: access.policyVersion
+        reasonCode: denial.reasonCode, objectType: 'work_log', objectId: raw.logId,
+        policyVersionBefore: denial.policyVersion
       });
-      throw new AppError(access.reasonCode === 'LOG_NOT_FOUND' ? 404 : 403,
-        access.reasonCode === 'LOG_NOT_FOUND' ? 'NOT_FOUND' : 'FORBIDDEN', 'The confirmation target is not authorized.');
+      throw new AppError(denial.reasonCode === 'LOG_NOT_FOUND' ? 404 : 403,
+        denial.reasonCode === 'LOG_NOT_FOUND' ? 'NOT_FOUND' : 'FORBIDDEN', 'The confirmation target is not authorized.');
     }
     return executeWrite({
       pool, config, request, rawBody: request.body, body: raw,
@@ -422,6 +444,33 @@ export function registerV2ConfirmationRoutes(app: FastifyInstance, pool: DbPool,
         }>('SELECT current_revision, deleted FROM work_logs WHERE workspace_id = $1 AND log_id = $2',
           [context.auth.workspaceId, raw.logId]);
         if (!log.rows[0]) throw new AppError(404, 'NOT_FOUND', 'Log not found.');
+        // P1-4：写锁内重新完整鉴权（含 history 与已删 view_deleted），拒绝规则不能在锁内被绕过。
+        const lockedRestore = await authorizeLog({
+          client: context.client, auth: context.auth,
+          action: raw.action === 'delete_log' ? 'delete' : 'restore',
+          resource: { logId: raw.logId }
+        });
+        if (!lockedRestore.allow) {
+          throw new AppError(lockedRestore.reasonCode === 'LOG_NOT_FOUND' ? 404 : 403,
+            lockedRestore.reasonCode === 'LOG_NOT_FOUND' ? 'NOT_FOUND' : 'FORBIDDEN', 'The confirmation target is not authorized.');
+        }
+        if (raw.action === 'restore_log') {
+          if (!log.rows[0].deleted) {
+            throw new AppError(409, 'CONFIRMATION_INVALID', 'Restore confirmation requires a deleted log.');
+          }
+          const lockedHistory = await authorizeLog({
+            client: context.client, auth: context.auth, action: 'history', resource: { logId: raw.logId }
+          });
+          if (!lockedHistory.allow) {
+            throw new AppError(403, 'FORBIDDEN', 'The confirmation target history is not authorized.');
+          }
+          const lockedDeleted = await authorizeLog({
+            client: context.client, auth: context.auth, action: 'view_deleted', resource: { logId: raw.logId }
+          });
+          if (!lockedDeleted.allow) {
+            throw new AppError(403, 'FORBIDDEN', 'The confirmation target deleted history is not authorized.');
+          }
+        }
         if (Number(log.rows[0].current_revision) !== raw.expectedRevision) {
           throw new AppError(409, 'REVISION_CONFLICT', 'The log changed before confirmation.');
         }

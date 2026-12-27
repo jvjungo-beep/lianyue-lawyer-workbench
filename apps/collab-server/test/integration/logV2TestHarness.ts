@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import pg from 'pg';
 import type { FastifyInstance } from 'fastify';
 import type { WorkLogFeatureFlag } from '@litigation/shared';
@@ -202,49 +202,6 @@ export function assertOk(response: { statusCode: number; body: string }, label =
   assert.ok(response.statusCode >= 200 && response.statusCode < 300, `${label} ${response.statusCode}: ${response.body}`);
 }
 
-export function confirmationBody(input: {
-  operationId: string;
-  targetOperationId: string;
-  action: 'delete_log' | 'restore_log';
-  logId: string;
-  expectedRevision: number;
-  epoch: number;
-  authzVersion: number;
-  reason: string;
-  sourceRevision?: number | null;
-  sourceDigest?: string | null;
-  confirmedAt?: Date;
-}): V2ConfirmationBody {
-  const confirmedAt = (input.confirmedAt ?? new Date()).toISOString();
-  const base: Omit<V2ConfirmationBody, 'approval'> = {
-    protocolVersion: 2,
-    operationId: input.operationId,
-    epoch: input.epoch,
-    authzVersion: input.authzVersion,
-    targetOperationId: input.targetOperationId,
-    action: input.action,
-    logId: input.logId,
-    expectedRevision: input.expectedRevision,
-    ...(input.sourceRevision !== undefined ? { sourceRevision: input.sourceRevision } : {}),
-    ...(input.sourceDigest !== undefined ? { sourceDigest: input.sourceDigest } : {}),
-    reason: input.reason
-  };
-  const approval = {
-    kind: 'user_double_check' as const,
-    acknowledgement: 'CONFIRM' as const,
-    confirmedAt,
-    proof: ''
-  };
-  const proof = v2ConfirmationProof(TEST_CONFIRMATION_SECRET, {
-    workspaceId: '',
-    memberUuid: '',
-    deviceId: ''
-  } as any, { ...base, approval });
-  // 调用方必须用真实 session 重新计算 proof；这里仅保持类型完整。
-  void proof;
-  return { ...base, approval };
-}
-
 export async function postConfirmation(
   app: FastifyInstance,
   session: V2Session,
@@ -280,7 +237,10 @@ export async function postConfirmation(
       proof: ''
     }
   };
-  base.approval.proof = v2ConfirmationProof(TEST_CONFIRMATION_SECRET, {
+  // 使用会话令牌哈希签名（与真实工作台/本机代理一致），不依赖客户端持有服务端 confirmationSecret。
+  const tokenHash = createHash('sha256').update(session.token, 'utf8').digest('hex');
+  (base.approval as { kind: string }).kind = 'member_session_double_check';
+  base.approval.proof = v2ConfirmationProof(tokenHash, {
     workspaceId: session.workspaceId, memberUuid: session.memberUuid, deviceId: session.deviceId
   }, base);
   const response = await v2Write(app, 'POST', `/v2/workspaces/${session.workspaceId}/confirmations`, session.token, base as any);

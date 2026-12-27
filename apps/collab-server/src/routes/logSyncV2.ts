@@ -75,43 +75,108 @@ async function workspaceHead(client: DbPool | DbClient, workspaceId: string): Pr
   };
 }
 
+/**
+ * P0-1：快照与 verify 只从 seq <= watermark 的不可变 collab_events / work_log_versions /
+ * log_policy_versions 重建，绝不读取可变 work_logs 当前表，避免并发编辑改变历史快照。
+ */
+async function withSnapshotTransaction<T>(
+  pool: DbPool,
+  fn: (client: import('pg').PoolClient) => Promise<T>
+): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+    const value = await fn(client);
+    await client.query('COMMIT');
+    return value;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 async function loadPersonalLogs(
   client: DbPool | DbClient,
   workspaceId: string,
   watermark: number,
   portableCaseId?: string
 ): Promise<Array<{ log: PolicyLogRow; policy: LogPolicyRow }>> {
-  const logs = await client.query<PolicyLogRow>(`
-    SELECT l.* FROM work_logs l
-    JOIN LATERAL (
-      SELECT audience FROM log_policy_versions p
-      WHERE p.workspace_id = l.workspace_id AND p.log_id = l.log_id
-      ORDER BY p.revision DESC LIMIT 1
-    ) p ON true
-    WHERE l.workspace_id = $1 AND l.last_seq <= $2 AND p.audience = 'personal'
-      AND ($3::text IS NULL OR l.portable_case_id = $3)
-    ORDER BY l.portable_case_id NULLS FIRST, l.log_date, l.log_id
-  `, [workspaceId, watermark, portableCaseId ?? null]);
+  const latestEvents = await client.query<{
+    seq: string; event_id: string; object_id: string; new_revision: string | null;
+    action: string; committed_at: Date;
+  }>(`
+    SELECT seq, event_id, object_id, new_revision, action, committed_at FROM (
+      SELECT e.seq, e.event_id, e.object_id, e.new_revision, e.action, e.committed_at,
+        row_number() OVER (PARTITION BY e.object_id ORDER BY e.seq DESC) AS rn
+      FROM collab_events e
+      WHERE e.workspace_id = $1 AND e.seq <= $2 AND e.object_type = 'work_log'
+    ) latest WHERE rn = 1
+  `, [workspaceId, watermark]);
   const result: Array<{ log: PolicyLogRow; policy: LogPolicyRow }> = [];
-  for (const log of logs.rows) {
-    const policyRow = await client.query<LogPolicyRow>(`
-      SELECT * FROM log_policy_versions
-      WHERE workspace_id = $1 AND log_id = $2 AND revision <= $3
-      ORDER BY revision DESC LIMIT 1
-    `, [workspaceId, log.log_id, Number(log.current_revision)]);
-    if (policyRow.rows[0]) result.push({ log, policy: policyRow.rows[0] });
+  for (const event of latestEvents.rows) {
+    if (event.new_revision === null) continue;
+    const revision = Number(event.new_revision);
+    if (!Number.isSafeInteger(revision) || revision < 1) continue;
+    const versionRow = await client.query<{
+      portable_case_id: string | null; case_name: string | null; case_number: string | null;
+      log_date: string; content: string | null; author_member_uuid: string; deleted: boolean;
+      source_todo_id: string | null; source_reference: string | null; source_daily_item_id: string | null;
+    }>(`
+      SELECT portable_case_id, case_name, case_number, log_date::text AS log_date, content,
+        author_member_uuid, deleted, source_todo_id, source_reference, source_daily_item_id
+      FROM work_log_versions
+      WHERE workspace_id = $1 AND log_id = $2 AND revision = $3
+    `, [workspaceId, event.object_id, revision]);
+    const version = versionRow.rows[0];
+    if (!version) continue;
+    if (portableCaseId && version.portable_case_id !== portableCaseId) continue;
+    const policyRow = await client.query<LogPolicyRow>(
+      'SELECT * FROM log_policy_versions WHERE workspace_id = $1 AND log_id = $2 AND revision = $3',
+      [workspaceId, event.object_id, revision]
+    );
+    const policy = policyRow.rows[0];
+    if (!policy || policy.audience !== 'personal') continue;
+    const log: PolicyLogRow = {
+      log_id: event.object_id,
+      portable_case_id: version.portable_case_id,
+      case_name: version.case_name,
+      case_number: version.case_number,
+      log_date: version.log_date,
+      content: version.deleted ? null : version.content,
+      author_member_uuid: version.author_member_uuid,
+      current_revision: String(revision),
+      deleted: version.deleted,
+      source_todo_id: version.source_todo_id ?? null,
+      source_reference: version.source_reference ?? null,
+      source_daily_item_id: version.source_daily_item_id ?? null,
+      last_seq: event.seq,
+      client_visible: policy.client_visible,
+      audience: policy.audience,
+      updated_at: event.committed_at,
+      deleted_at: version.deleted ? event.committed_at : null
+    };
+    result.push({ log, policy });
   }
+  result.sort((left, right) => {
+    const caseCompare = String(left.log.portable_case_id ?? '').localeCompare(String(right.log.portable_case_id ?? ''));
+    if (caseCompare !== 0) return caseCompare;
+    const dateCompare = left.log.log_date.localeCompare(right.log.log_date);
+    if (dateCompare !== 0) return dateCompare;
+    return left.log.log_id.localeCompare(right.log.log_id);
+  });
   return result;
 }
 
 async function probeSnapshotPermission(input: {
-  pool: DbPool;
+  pool: DbPool | DbClient;
   auth: ReturnType<typeof requireAuth>;
   purpose: WorkLogPurposeV2;
   scope: SnapshotScope;
 }): Promise<void> {
   const action = input.purpose === 'client_report' ? 'client_export'
-    : input.purpose === 'log_backup' ? 'log_backup' : 'audit_read';
+    : input.purpose === 'log_backup' ? 'log_backup' : 'read';
   const result = await authorizeLog({
     client: input.pool, auth: input.auth, action,
     resource: { portableCaseId: input.scope.portableCaseId ?? null }, purpose: input.purpose
@@ -126,18 +191,18 @@ async function probeSnapshotPermission(input: {
 }
 
 async function buildSnapshot(
-  pool: DbPool,
+  client: DbPool | DbClient,
   auth: ReturnType<typeof requireAuth>,
   purpose: WorkLogPurposeV2,
   scope: SnapshotScope,
   watermark: number
 ): Promise<WorkLogV2SnapshotItem[]> {
-  const rows = await loadPersonalLogs(pool, auth.workspaceId, watermark, scope.portableCaseId);
+  const rows = await loadPersonalLogs(client, auth.workspaceId, watermark, scope.portableCaseId);
   const items: WorkLogV2SnapshotItem[] = [];
   for (const { log, policy } of rows) {
     if (purpose === 'client_report') {
       if (log.deleted) continue;
-      const check = await authorizeLog({ client: pool, auth, action: 'client_export', resource: { logId: log.log_id, portableCaseId: log.portable_case_id } });
+      const check = await authorizeLog({ client, auth, action: 'client_export', resource: { logId: log.log_id, portableCaseId: log.portable_case_id } });
       if (!check.allow) continue;
       items.push({
         objectType: 'work_log', objectId: log.log_id, revision: Number(log.current_revision),
@@ -151,13 +216,13 @@ async function buildSnapshot(
       continue;
     }
     if (purpose === 'log_backup') {
-      const backup = await authorizeLog({ client: pool, auth, action: 'log_backup', resource: { logId: log.log_id, portableCaseId: log.portable_case_id } });
+      const backup = await authorizeLog({ client, auth, action: 'log_backup', resource: { logId: log.log_id, portableCaseId: log.portable_case_id } });
       if (!backup.allow) continue;
-      const history = await authorizeLog({ client: pool, auth, action: 'history', resource: { logId: log.log_id, portableCaseId: log.portable_case_id } });
+      const history = await authorizeLog({ client, auth, action: 'history', resource: { logId: log.log_id, portableCaseId: log.portable_case_id } });
       if (!history.allow) continue;
-      const viewDeleted = await authorizeLog({ client: pool, auth, action: 'view_deleted', resource: { logId: log.log_id, portableCaseId: log.portable_case_id } });
+      const viewDeleted = await authorizeLog({ client, auth, action: 'view_deleted', resource: { logId: log.log_id, portableCaseId: log.portable_case_id } });
       if (!viewDeleted.allow) continue;
-      const versions = await pool.query<{
+      const versions = await client.query<{
         revision: string; log_date: string; content: string | null; deleted: boolean;
         author_member_uuid: string; operator_member_uuid: string; source_revision: string | null;
         source_digest: string | null; reason: string | null; event_id: string; created_at: Date;
@@ -189,10 +254,10 @@ async function buildSnapshot(
     }
     // sync：当前投影（含删除标记，绝不含被删正文）
     if (log.deleted) {
-      const deletedRead = await authorizeLog({ client: pool, auth, action: 'view_deleted', resource: { logId: log.log_id, portableCaseId: log.portable_case_id } });
+      const deletedRead = await authorizeLog({ client, auth, action: 'view_deleted', resource: { logId: log.log_id, portableCaseId: log.portable_case_id } });
       if (!deletedRead.allow) continue;
     } else {
-      const read = await authorizeLog({ client: pool, auth, action: 'read', resource: { logId: log.log_id, portableCaseId: log.portable_case_id } });
+      const read = await authorizeLog({ client, auth, action: 'read', resource: { logId: log.log_id, portableCaseId: log.portable_case_id } });
       if (!read.allow) continue;
     }
     items.push({
@@ -287,35 +352,39 @@ export function registerLogSyncRoutesV2(app: FastifyInstance, pool: DbPool, conf
     parseWith(workspaceParam, request.params);
     const query = parseWith(snapshotQuerySchema, request.query);
     await requireFeatureFlag(pool, auth.workspaceId, 'personalSync');
-    const head = await workspaceHead(pool, auth.workspaceId);
     if (query.snapshotId || query.pageToken) {
       if (!query.snapshotId || !query.pageToken) {
         throw new AppError(400, 'VALIDATION_ERROR', 'snapshotId and pageToken are required together.');
       }
-      const stored = await pool.query<SnapshotRow>(
-        `SELECT * FROM sync_snapshots WHERE workspace_id = $1 AND snapshot_id = $2`,
-        [auth.workspaceId, query.snapshotId]
-      );
-      const row = stored.rows[0];
-      if (!row) throw new AppError(404, 'NOT_FOUND', 'Snapshot not found.');
-      assertSnapshotBound({ row, config, auth, head });
-      if (query.purpose !== row.purpose) {
-        throw new AppError(410, 'SNAPSHOT_EXPIRED', 'A snapshot page cannot be switched to another purpose.');
-      }
-      const token = verifyToken<{
-        kind: 'snapshot_page'; protocolVersion: number; workspaceId: string; memberUuid: string;
-        deviceId: string; snapshotId: string; epoch: number; authzVersion: number;
-        offset: number; pageSize: number; manifestDigest: string;
-      }>(config.cursorSecret, query.pageToken, 'snapshot_page');
-      if (token.protocolVersion !== 2 || token.workspaceId !== auth.workspaceId
-        || token.memberUuid !== auth.memberUuid || token.deviceId !== auth.deviceId
-        || token.snapshotId !== row.snapshot_id || token.epoch !== Number(row.epoch)
-        || token.authzVersion !== Number(row.authz_version) || token.manifestDigest !== row.manifest_digest) {
-        throw new AppError(410, 'SNAPSHOT_EXPIRED', 'The snapshot page token is invalid for this identity or snapshot.');
-      }
-      // 每一页都重新核验当前权限；失权立即中止且不返回残余条目。
-      await probeSnapshotPermission({ pool, auth, purpose: row.purpose, scope: row.scope });
-      return snapshotResponse({ config, auth, row, offset: token.offset, pageSize: token.pageSize });
+      const snapshotId = query.snapshotId;
+      const pageToken = query.pageToken;
+      // 续页只读已固定快照与当前身份；每次重新核验权限，失权立即中止。
+      return withSnapshotTransaction(pool, async (client) => {
+        const head = await workspaceHead(client, auth.workspaceId);
+        const stored = await client.query<SnapshotRow>(
+          `SELECT * FROM sync_snapshots WHERE workspace_id = $1 AND snapshot_id = $2`,
+          [auth.workspaceId, snapshotId]
+        );
+        const row = stored.rows[0];
+        if (!row) throw new AppError(404, 'NOT_FOUND', 'Snapshot not found.');
+        assertSnapshotBound({ row, config, auth, head });
+        if (query.purpose !== row.purpose) {
+          throw new AppError(410, 'SNAPSHOT_EXPIRED', 'A snapshot page cannot be switched to another purpose.');
+        }
+        const token = verifyToken<{
+          kind: 'snapshot_page'; protocolVersion: number; workspaceId: string; memberUuid: string;
+          deviceId: string; snapshotId: string; epoch: number; authzVersion: number;
+          offset: number; pageSize: number; manifestDigest: string;
+        }>(config.cursorSecret, pageToken, 'snapshot_page');
+        if (token.protocolVersion !== 2 || token.workspaceId !== auth.workspaceId
+          || token.memberUuid !== auth.memberUuid || token.deviceId !== auth.deviceId
+          || token.snapshotId !== row.snapshot_id || token.epoch !== Number(row.epoch)
+          || token.authzVersion !== Number(row.authz_version) || token.manifestDigest !== row.manifest_digest) {
+          throw new AppError(410, 'SNAPSHOT_EXPIRED', 'The snapshot page token is invalid for this identity or snapshot.');
+        }
+        await probeSnapshotPermission({ pool: client, auth, purpose: row.purpose, scope: row.scope });
+        return snapshotResponse({ config, auth, row, offset: token.offset, pageSize: token.pageSize });
+      });
     }
 
     const purpose: WorkLogPurposeV2 = query.purpose ?? 'sync';
@@ -329,39 +398,42 @@ export function registerLogSyncRoutesV2(app: FastifyInstance, pool: DbPool, conf
       deviceId: auth.deviceId ?? '',
       ...(query.portableCaseId ? { portableCaseId: query.portableCaseId } : {})
     };
-    await probeSnapshotPermission({ pool, auth, purpose, scope });
-    // 一致性读视图：快照固定在 H（durable_seq）。
-    const manifest = await buildSnapshot(pool, auth, purpose, scope, head.watermark);
-    if (purpose === 'client_report' && manifest.length === 0) {
-      throw new AppError(403, 'FORBIDDEN', 'No log in scope is approved for client delivery.', {
-        reason: 'CLIENT_VISIBLE_REQUIRED'
+    // P0-1：head 读取、权限探针、不可变事件重建清单与快照落盘全部在同一 REPEATABLE READ 事务中。
+    return withSnapshotTransaction(pool, async (client) => {
+      const head = await workspaceHead(client, auth.workspaceId);
+      await probeSnapshotPermission({ pool: client, auth, purpose, scope });
+      const manifest = await buildSnapshot(client, auth, purpose, scope, head.watermark);
+      if (purpose === 'client_report' && manifest.length === 0) {
+        throw new AppError(403, 'FORBIDDEN', 'No log in scope is approved for client delivery.', {
+          reason: 'CLIENT_VISIBLE_REQUIRED'
+        });
+      }
+      const digest = manifestDigest(manifest);
+      const snapshotId = randomUUID();
+      const resumeCursor = snapshotResumeCursor(config, auth, head.epoch, head.authzVersion, head.watermark);
+      const inserted = await client.query<SnapshotRow>(`
+        INSERT INTO sync_snapshots(
+          workspace_id, snapshot_id, member_uuid, epoch, authz_version, watermark, purpose, scope,
+          manifest, manifest_digest, expires_at, device_id, server_instance_id, scope_digest,
+          resume_cursor, protocol_version
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10,now() + ($11::text || ' milliseconds')::interval,
+          $12,$13,$14,$15,2)
+        RETURNING *
+      `, [
+        auth.workspaceId, snapshotId, auth.memberUuid, head.epoch, head.authzVersion, head.watermark,
+        purpose, JSON.stringify(scope), JSON.stringify(manifest), digest, String(config.snapshotTtlMs),
+        auth.deviceId ?? '', config.serverInstanceId, digest, resumeCursor
+      ]);
+      await recordAccessAudit({
+        client, workspaceId: auth.workspaceId, requestId: request.id, actorMemberUuid: auth.memberUuid,
+        deviceId: auth.deviceId, channel: 'http', action: 'worklog.snapshot.create', result: 'allow',
+        reasonCode: 'OK', purpose, objectType: 'snapshot', objectId: snapshotId,
+        visibleCount: manifest.length, policyVersionBefore: head.authzVersion,
+        metadata: { counts: { visible: manifest.length, total: manifest.length }, fromSeq: head.watermark }
       });
-    }
-    const digest = manifestDigest(manifest);
-    const snapshotId = randomUUID();
-    const resumeCursor = snapshotResumeCursor(config, auth, head.epoch, head.authzVersion, head.watermark);
-    const inserted = await pool.query<SnapshotRow>(`
-      INSERT INTO sync_snapshots(
-        workspace_id, snapshot_id, member_uuid, epoch, authz_version, watermark, purpose, scope,
-        manifest, manifest_digest, expires_at, device_id, server_instance_id, scope_digest,
-        resume_cursor, protocol_version
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10,now() + ($11::text || ' milliseconds')::interval,
-        $12,$13,$14,$15,2)
-      RETURNING *
-    `, [
-      auth.workspaceId, snapshotId, auth.memberUuid, head.epoch, head.authzVersion, head.watermark,
-      purpose, JSON.stringify(scope), JSON.stringify(manifest), digest, String(config.snapshotTtlMs),
-      auth.deviceId ?? '', config.serverInstanceId, digest, resumeCursor
-    ]);
-    await recordAccessAudit({
-      client: pool, workspaceId: auth.workspaceId, requestId: request.id, actorMemberUuid: auth.memberUuid,
-      deviceId: auth.deviceId, channel: 'http', action: 'worklog.snapshot.create', result: 'allow',
-      reasonCode: 'OK', purpose, objectType: 'snapshot', objectId: snapshotId,
-      visibleCount: manifest.length, policyVersionBefore: head.authzVersion,
-      metadata: { counts: { visible: manifest.length, total: manifest.length }, fromSeq: head.watermark }
-    });
-    return snapshotResponse({
-      config, auth, row: inserted.rows[0]!, offset: 0, pageSize: query.pageSize ?? WORK_LOG_SNAPSHOT_PAGE_SIZE
+      return snapshotResponse({
+        config, auth, row: inserted.rows[0]!, offset: 0, pageSize: query.pageSize ?? WORK_LOG_SNAPSHOT_PAGE_SIZE
+      });
     });
   });
 
@@ -369,32 +441,33 @@ export function registerLogSyncRoutesV2(app: FastifyInstance, pool: DbPool, conf
     const auth = requireAuth(request);
     const params = parseWith(z.object({ workspaceId: z.string().min(1).max(120), snapshotId: z.string().uuid() }).strict(), request.params);
     await requireFeatureFlag(pool, auth.workspaceId, 'personalSync');
-    const head = await workspaceHead(pool, auth.workspaceId);
-    const stored = await pool.query<SnapshotRow>(
-      'SELECT * FROM sync_snapshots WHERE workspace_id = $1 AND snapshot_id = $2',
-      [auth.workspaceId, params.snapshotId]
-    );
-    const row = stored.rows[0];
-    if (!row) throw new AppError(404, 'NOT_FOUND', 'Snapshot not found.');
-    assertSnapshotBound({ row, config, auth, head });
-    await probeSnapshotPermission({ pool, auth, purpose: row.purpose, scope: row.scope });
-    const fixed = await workspaceHead(pool, auth.workspaceId);
-    const rebuilt = await buildSnapshot(pool, auth, row.purpose, row.scope, Number(row.watermark));
-    const digest = manifestDigest(rebuilt);
-    if (digest !== row.manifest_digest || digest !== manifestDigest(row.manifest)) {
-      throw new AppError(409, 'SNAPSHOT_INTEGRITY_ERROR', 'Snapshot manifest verification failed; do not publish or apply it.');
-    }
-    void fixed;
-    await recordAccessAudit({
-      client: pool, workspaceId: auth.workspaceId, requestId: request.id, actorMemberUuid: auth.memberUuid,
-      deviceId: auth.deviceId, channel: 'http', action: 'worklog.snapshot.verify', result: 'allow',
-      reasonCode: 'OK', purpose: row.purpose, objectType: 'snapshot', objectId: row.snapshot_id,
-      visibleCount: rebuilt.length, policyVersionBefore: Number(row.authz_version)
+    // P0-1：verify 在 REPEATABLE READ 中按快照原 watermark 从不可变事件/版本重建，不受并发编辑影响。
+    return withSnapshotTransaction(pool, async (client) => {
+      const head = await workspaceHead(client, auth.workspaceId);
+      const stored = await client.query<SnapshotRow>(
+        'SELECT * FROM sync_snapshots WHERE workspace_id = $1 AND snapshot_id = $2',
+        [auth.workspaceId, params.snapshotId]
+      );
+      const row = stored.rows[0];
+      if (!row) throw new AppError(404, 'NOT_FOUND', 'Snapshot not found.');
+      assertSnapshotBound({ row, config, auth, head });
+      await probeSnapshotPermission({ pool: client, auth, purpose: row.purpose, scope: row.scope });
+      const rebuilt = await buildSnapshot(client, auth, row.purpose, row.scope, Number(row.watermark));
+      const digest = manifestDigest(rebuilt);
+      if (digest !== row.manifest_digest || digest !== manifestDigest(row.manifest)) {
+        throw new AppError(409, 'SNAPSHOT_INTEGRITY_ERROR', 'Snapshot manifest verification failed; do not publish or apply it.');
+      }
+      await recordAccessAudit({
+        client, workspaceId: auth.workspaceId, requestId: request.id, actorMemberUuid: auth.memberUuid,
+        deviceId: auth.deviceId, channel: 'http', action: 'worklog.snapshot.verify', result: 'allow',
+        reasonCode: 'OK', purpose: row.purpose, objectType: 'snapshot', objectId: row.snapshot_id,
+        visibleCount: rebuilt.length, policyVersionBefore: Number(row.authz_version)
+      });
+      return {
+        valid: true, snapshotId: params.snapshotId, purpose: row.purpose, scope: row.scope,
+        watermark: Number(row.watermark), manifestDigest: digest, totalCount: rebuilt.length
+      };
     });
-    return {
-      valid: true, snapshotId: params.snapshotId, purpose: row.purpose, scope: row.scope,
-      watermark: Number(row.watermark), manifestDigest: digest, totalCount: rebuilt.length
-    };
   });
 
   app.get('/v2/workspaces/:workspaceId/events', async (request) => {
@@ -419,7 +492,8 @@ export function registerLogSyncRoutesV2(app: FastifyInstance, pool: DbPool, conf
     if (cursor.afterSeq > head.watermark) {
       throw new AppError(410, 'CURSOR_EXPIRED', 'The cursor is beyond the confirmed watermark.');
     }
-    const probe = await authorizeLog({ client: pool, auth, action: 'audit_read', resource: {}, purpose: 'sync' });
+    // P1-7：使用工作区级 read 探针，不再借用 audit_read。
+    const probe = await authorizeLog({ client: pool, auth, action: 'read', resource: {}, purpose: 'sync' });
     if (!probe.allow) {
       const code = probe.reasonCode === 'FEATURE_DISABLED' ? 'FEATURE_DISABLED' : 'CURSOR_EXPIRED';
       throw new AppError(probe.reasonCode === 'FEATURE_DISABLED' ? 403 : 410, code,
@@ -430,21 +504,50 @@ export function registerLogSyncRoutesV2(app: FastifyInstance, pool: DbPool, conf
     const events: WorkLogV2Event[] = [];
     let scannedThrough = cursor.afterSeq;
     let scannedCount = 0;
-    let done = false;
-    outer:
-    for (let round = 0; round < 200 && !done; round += 1) {
+    let done = scannedThrough >= head.watermark;
+    const eventColumns = `seq, event_id, transaction_id, transaction_index, transaction_count,
+      operation_id, object_type, object_id, previous_revision, new_revision,
+      action, actor_member_uuid, payload, committed_at`;
+    const fetchCompleteChunk = async (fromSeq: number): Promise<EventRow[]> => {
       const chunk = await pool.query<EventRow>(`
-        SELECT seq, event_id, transaction_id, transaction_index, transaction_count,
-          operation_id, object_type, object_id, previous_revision, new_revision,
-          action, actor_member_uuid, payload, committed_at
+        SELECT ${eventColumns}
         FROM collab_events
         WHERE workspace_id = $1 AND seq > $2 AND seq <= $3
         ORDER BY seq
         LIMIT 1000
-      `, [auth.workspaceId, scannedThrough, head.watermark]);
-      if (!chunk.rows.length) { done = true; break; }
+      `, [auth.workspaceId, fromSeq, head.watermark]);
+      const rows = [...chunk.rows];
+      if (!rows.length) return rows;
+      // P1-7：若第 1000 行落在某个多事件事务中间，补齐该事务剩余事件，绝不截断后假报 complete。
+      let tail = rows.at(-1)!;
+      let guard = 0;
+      while (tail.transaction_index < tail.transaction_count) {
+        guard += 1;
+        if (guard > 100) {
+          throw new AppError(410, 'CURSOR_EXPIRED', '单笔事务过大或事件流损坏，必须重建授权快照。');
+        }
+        const more = await pool.query<EventRow>(`
+          SELECT ${eventColumns}
+          FROM collab_events
+          WHERE workspace_id = $1 AND transaction_id = $2 AND seq > $3 AND seq <= $4
+          ORDER BY seq
+          LIMIT 1000
+        `, [auth.workspaceId, tail.transaction_id, tail.seq, head.watermark]);
+        if (!more.rows.length) {
+          throw new AppError(410, 'CURSOR_EXPIRED', '事务事件不完整，必须重建授权快照。');
+        }
+        rows.push(...more.rows);
+        tail = rows.at(-1)!;
+      }
+      return rows;
+    };
+    const skippedObjects = new Set<string>();
+    outer:
+    for (let round = 0; round < 500 && !done; round += 1) {
+      const chunkRows = await fetchCompleteChunk(scannedThrough);
+      if (!chunkRows.length) { done = true; break; }
       const groups: EventRow[][] = [];
-      for (const row of chunk.rows) {
+      for (const row of chunkRows) {
         const group = groups.at(-1);
         if (!group || group[0]!.transaction_id !== row.transaction_id) groups.push([row]);
         else group.push(row);
@@ -452,6 +555,11 @@ export function registerLogSyncRoutesV2(app: FastifyInstance, pool: DbPool, conf
       for (const group of groups) {
         scannedCount += group.length;
         if (scannedCount > maxScan) { done = true; break outer; }
+        // 整笔事务已由 fetchCompleteChunk 补齐；防御性再校验尾部完整性。
+        const lastInGroup = group.at(-1)!;
+        if (lastInGroup.transaction_index < lastInGroup.transaction_count) {
+          throw new AppError(410, 'CURSOR_EXPIRED', '事务尾部不完整，必须重建授权快照。');
+        }
         const visibleRows: EventRow[] = [];
         for (const row of group) {
           if (row.object_type !== 'work_log') continue;
@@ -466,7 +574,20 @@ export function registerLogSyncRoutesV2(app: FastifyInstance, pool: DbPool, conf
             action: row.action === 'deleted' ? 'view_deleted' : 'read',
             resource: { logId: row.object_id, portableCaseId: null }
           });
-          if (!check.allow) continue;
+          if (!check.allow) {
+            // P0-2：当前已删除导致历史创建/编辑事件不可见时，本地无法按前序版本连续应用；
+            // 按设计 §6.3 返回 410 触发客户端锁定并重建当前快照（含删除标记）。
+            if (check.reasonCode === 'DELETED') {
+              throw new AppError(410, 'CURSOR_EXPIRED',
+                '同一对象的历史事件因当前已删除被跳过；请重建授权快照。', { reason: 'HISTORY_HIDDEN_BY_DELETION' });
+            }
+            skippedObjects.add(row.object_id);
+            continue;
+          }
+          if (skippedObjects.has(row.object_id)) {
+            throw new AppError(410, 'CURSOR_EXPIRED',
+              '同一对象存在被跳过的前序版本事件；请重建授权快照。', { reason: 'HISTORY_CHAIN_SKIPPED' });
+          }
           visibleRows.push(row);
         }
         if (!visibleRows.length) {
@@ -507,7 +628,7 @@ export function registerLogSyncRoutesV2(app: FastifyInstance, pool: DbPool, conf
         }
         scannedThrough = Number(group.at(-1)!.seq);
       }
-      if (chunk.rows.length < 1000) done = true;
+      if (scannedThrough >= head.watermark) done = true;
     }
     const fromCursor = snapshotResumeCursor(config, auth, head.epoch, head.authzVersion, cursor.afterSeq);
     const nextCursor = snapshotResumeCursor(config, auth, head.epoch, head.authzVersion, scannedThrough);

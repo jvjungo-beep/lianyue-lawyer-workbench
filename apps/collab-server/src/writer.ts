@@ -196,6 +196,13 @@ async function inspectOperationEvidence(
         'SELECT confirmation_id FROM action_confirmations WHERE workspace_id = $1 AND confirmation_id = $2',
         [workspaceId, event.object_id]
       );
+      if (result.rowCount === 0) {
+        // P2-4：V2 一次性确认写入 log_change_confirmations，同一事件类型回查需覆盖两张表。
+        result = await client.query<{ confirmation_id: string }>(
+          'SELECT confirmation_id FROM log_change_confirmations WHERE workspace_id = $1 AND confirmation_id = $2',
+          [workspaceId, event.object_id]
+        );
+      }
     } else {
       projectionsConsistent = false;
       continue;

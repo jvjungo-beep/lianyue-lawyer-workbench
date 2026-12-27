@@ -89,7 +89,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<CollabA
 
   registerAuthentication(app, pool, config.serverInstanceId);
   registerRateLimit(app, config);
-  registerOperationRoutes(app, pool);
+  registerOperationRoutes(app, pool, config);
   registerConfirmationRoutes(app, pool, config);
   registerLogRoutes(app, pool, config);
   registerTodoRoutes(app, pool, config);

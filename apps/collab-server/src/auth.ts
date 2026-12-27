@@ -215,7 +215,12 @@ export function registerAuthentication(
     if (!isV1 && !isV2Workspace) return;
     const match = request.url.match(/^\/(?:v1|v2)\/workspaces\/([^/?]+)/);
     if (!match?.[1]) throw new AppError(404, 'NOT_FOUND', 'Route not found.');
-    const workspaceId = decodeURIComponent(match[1]);
+    let workspaceId: string;
+    try {
+      workspaceId = decodeURIComponent(match[1]);
+    } catch {
+      return sendError(reply, new AppError(400, 'VALIDATION_ERROR', 'Invalid workspace id encoding.'), request.id);
+    }
     try {
       if (isV1) {
         await assertV1AllowedForWorkspace(pool, workspaceId);

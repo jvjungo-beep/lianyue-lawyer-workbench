@@ -9,7 +9,7 @@ import {
   enableSyntheticFlags, seedSyntheticCases
 } from './logBoundaryFixtures.js';
 import {
-  TEST_CONFIRMATION_SECRET, TEST_IDENTITY_SECRET, assertOk, bindPersonalSession,
+  TEST_IDENTITY_SECRET, assertOk, bindPersonalSession,
   exchangeSession, parseJson, startV2TestEnv, v2Read, v2Write,
   type V2TestEnv
 } from './logV2TestHarness.js';
@@ -42,14 +42,15 @@ describe('M1.1 V2 身份、设备、协议分流与严格空间封旧路径', { 
     assert.equal(badProof.statusCode, 403, badProof.body);
     assert.equal(parseJson(badProof).error.code, 'CONFIRMATION_INVALID');
 
-    const proof = deviceRevokeProof(TEST_CONFIRMATION_SECRET, {
+    const proof = deviceRevokeProof(hashToken(device2.token), {
+      kind: 'member_session_double_check',
       workspaceId: device1.workspaceId, memberUuid: device1.memberUuid, deviceId: 'device-1',
       expectedRevision: 1, confirmedAt, acknowledgement: 'CONFIRM'
     });
     const revoked = await v2Write(env.appA, 'POST',
       `/v2/workspaces/${device1.workspaceId}/devices/device-1/revoke`, device2.token, {
         operationId: `revoke-1-${randomUUID()}`, expectedRevision: 1,
-        confirmation: { kind: 'user_double_check', acknowledgement: 'CONFIRM', confirmedAt, proof }
+        confirmation: { kind: 'member_session_double_check', acknowledgement: 'CONFIRM', confirmedAt, proof }
       });
     assertOk(revoked, 'revoke device1');
     assert.equal(parseJson(revoked).revoked, true);
@@ -63,7 +64,7 @@ describe('M1.1 V2 身份、设备、协议分流与严格空间封旧路径', { 
     const replayRevoke = await v2Write(env.appA, 'POST',
       `/v2/workspaces/${device1.workspaceId}/devices/device-1/revoke`, device2.token, {
         operationId: `revoke-again-${randomUUID()}`, expectedRevision: 2,
-        confirmation: { kind: 'user_double_check', acknowledgement: 'CONFIRM', confirmedAt, proof }
+        confirmation: { kind: 'member_session_double_check', acknowledgement: 'CONFIRM', confirmedAt, proof }
       });
     assert.equal(replayRevoke.statusCode, 403, '旧确认凭据绑定版本，不能复用');
   });
@@ -233,6 +234,26 @@ describe('M1.1 V2 身份、设备、协议分流与严格空间封旧路径', { 
     const importsImplemented = await v2Write(env.appA, 'POST', `/v2/workspaces/${owner.workspaceId}/imports`, owner.token, {});
     assert.equal(parseJson(importsImplemented).error.details.reason, 'IMPORT_NOT_IMPLEMENTED');
   });
+
+  test('P2-4 非法 URI 编码的 workspaceId 返回 400 而非 500', async () => {
+    for (const url of ['/v1/workspaces/%E0%A4%A/whoami', '/v2/workspaces/%E0%A4%A/whoami']) {
+      const response = await env.appA.inject({ method: 'GET', url });
+      assert.equal(response.statusCode, 400, `${url}: ${response.body}`);
+      assert.notEqual(response.statusCode, 500);
+    }
+    // 直接验证认证钩子的 decode 容错：构造已通过 Fastify URL 解析但仍无法解码的编码。
+    const { registerAuthentication } = await import('../../src/auth.js');
+    const { default: Fastify } = await import('fastify');
+    const probe = Fastify({ logger: false });
+    registerAuthentication(probe, env.poolA, env.configA.serverInstanceId);
+    probe.get('/v1/workspaces/:workspaceId/whoami', async () => ({ ok: true }));
+    await probe.ready();
+    // 正常情况下 Fastify 会在更早阶段拒绝坏编码；这里确认钩子本身不把 URIError 泄露为 500。
+    const direct = await probe.inject({ method: 'GET', url: '/v1/workspaces/%E0%A4%A/whoami' });
+    assert.ok([400, 404].includes(direct.statusCode), direct.body);
+    await probe.close();
+  });
+
 });
 
 async function v1Get(env: V2TestEnv, path: string, token: string) {

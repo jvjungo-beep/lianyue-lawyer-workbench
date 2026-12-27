@@ -371,4 +371,48 @@ describe('M1.4 权限决策、拒绝优先、确认与访问审计', { timeout: 
     assert.equal(restoredLog.content, '删除前正文-绝密-恢复测试');
     assert.equal(restoredLog.clientVisible, false, '恢复内容默认不对客');
   });
+
+  test('P2-2 frozen/archived 案件仅拦截写类动作，只读/历史/备份仍可访问', async () => {
+    const owner = await ownerWithCase(SYNTHETIC_ACCOUNTS.F, `frozen-${randomUUID()}`);
+    const created = await createPersonalLog(env.appA, owner, {
+      portableCaseId: SYNTHETIC_CASES.jia.portableCaseId, content: '冻结案只读正文', clientVisible: true
+    });
+    assertOk(created.response);
+    await env.poolA.query(`
+      INSERT INTO case_policies(workspace_id, portable_case_id, mode, status, revision)
+      VALUES ($1,$2,'personal','frozen',1)
+      ON CONFLICT (workspace_id, portable_case_id) DO UPDATE SET status='frozen', updated_at=now()
+    `, [owner.workspaceId, SYNTHETIC_CASES.jia.portableCaseId]);
+    const detail = await v2Read(env.appA, `/v2/workspaces/${owner.workspaceId}/logs/${created.logId}`, owner.token);
+    assertOk(detail, 'frozen read allowed');
+    const history = await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/logs/${created.logId}/versions`, owner.token);
+    assertOk(history, 'frozen history allowed');
+    const backup = await v2Read(env.appA,
+      `/v2/workspaces/${owner.workspaceId}/snapshot?purpose=log_backup&portableCaseId=${SYNTHETIC_CASES.jia.portableCaseId}`, owner.token);
+    assertOk(backup, 'frozen backup allowed');
+    const edit = await v2Write(env.appA, 'PATCH', `/v2/workspaces/${owner.workspaceId}/logs/${created.logId}`, owner.token, {
+      protocolVersion: 2, operationId: `frozen-edit-${randomUUID()}`, epoch: owner.epoch, authzVersion: owner.authzVersion,
+      expectedRevision: 1, content: '冻结案禁写'
+    });
+    assert.equal(edit.statusCode, 403, edit.body);
+    assert.equal(parseJson(edit).error.details.reason, 'CASE_FROZEN');
+    const append = await createPersonalLog(env.appA, owner, {
+      portableCaseId: SYNTHETIC_CASES.jia.portableCaseId, content: '冻结案新增'
+    });
+    assert.equal(append.response.statusCode, 403, append.response.body);
+    assert.equal(parseJson(append.response).error.details.reason, 'CASE_FROZEN');
+    await env.poolA.query(`
+      UPDATE case_policies SET status='archived', revision=2 WHERE workspace_id=$1 AND portable_case_id=$2
+    `, [owner.workspaceId, SYNTHETIC_CASES.jia.portableCaseId]);
+    const archivedRead = await v2Read(env.appA, `/v2/workspaces/${owner.workspaceId}/logs/${created.logId}`, owner.token);
+    assertOk(archivedRead, 'archived read allowed');
+    const archivedEdit = await v2Write(env.appA, 'PATCH', `/v2/workspaces/${owner.workspaceId}/logs/${created.logId}`, owner.token, {
+      protocolVersion: 2, operationId: `archived-edit-${randomUUID()}`, epoch: owner.epoch, authzVersion: owner.authzVersion,
+      expectedRevision: 1, content: '归档案禁写'
+    });
+    assert.equal(archivedEdit.statusCode, 403, archivedEdit.body);
+    assert.equal(parseJson(archivedEdit).error.details.reason, 'CASE_ARCHIVED');
+  });
+
 });

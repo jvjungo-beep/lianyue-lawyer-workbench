@@ -130,4 +130,39 @@ describe('M1.3 持久化围栏、连续 H 与回执保护', { timeout: 180_000 }
     assert.equal(parseJson(again).status, 'committed');
     assert.equal(parseJson(again).receipt.lastSeq, receipt.lastSeq);
   });
+
+  test('P2-1 持久化围栏校验 SHOW fsync = on', async () => {
+    const config = loadConfig({
+      COLLAB_ENV: 'test', COLLAB_DATABASE_URL: 'postgresql://unused/test',
+      COLLAB_CURSOR_SECRET: 'synthetic-v2-cursor-secret-0123456789abcdef',
+      COLLAB_CONFIRMATION_SECRET: 'synthetic-v2-confirmation-secret-0123456789abcdef',
+      COLLAB_IDENTITY_SECRET: 'synthetic-v2-identity-secret-0123456789abcdef',
+      COLLAB_DURABILITY_MODE: 'postgres-sync',
+      COLLAB_DURABILITY_STANDBY_NAME: 'synthetic-standby'
+    });
+    const fakeOff = {
+      query: async (sql: string) => {
+        if (sql.includes('synchronous_commit')) return { rows: [{ synchronous_commit: 'remote_apply' }] };
+        if (sql.includes('SHOW fsync')) return { rows: [{ fsync: 'off' }] };
+        return { rows: [] };
+      }
+    } as any;
+    await assert.rejects(
+      () => assertDurability(fakeOff, config),
+      (error: any) => error.statusCode === 503 && error.code === 'DURABILITY_NOT_READY' && /fsync/.test(error.message)
+    );
+    const fakeOn = {
+      query: async (sql: string) => {
+        if (sql.includes('synchronous_commit')) return { rows: [{ synchronous_commit: 'remote_apply' }] };
+        if (sql.includes('SHOW fsync')) return { rows: [{ fsync: 'on' }] };
+        if (sql.includes('pg_stat_replication')) return { rows: [] };
+        return { rows: [] };
+      }
+    } as any;
+    await assert.rejects(
+      () => assertDurability(fakeOn, config),
+      (error: any) => error.statusCode === 503 && /replica/i.test(error.message)
+    );
+  });
+
 });
