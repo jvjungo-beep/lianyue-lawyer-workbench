@@ -427,6 +427,84 @@ class ProcessingSources(unittest.TestCase):
         self.assertEqual(paused["pause_reason"], "model_task_limit")
         self.assertEqual(len(self.gateway.calls), 1)
 
+    def legacy_year_failure(self):
+        self.sync()
+        tables, markdown = self.tables_and_markdown()
+        revision = tables["revision_id"]
+        self.service.review_revision(revision, "合成复核", True)
+        self.provider.add("B", ["2025年4月3日 补充"])
+        generate = self.gateway.generate
+
+        def with_wrong_year(request):
+            draft = generate(request)
+            draft["events"][0]["time"] = "2024年4月3日"
+            return draft
+
+        # 旧版只在独立脚本汇总时拦截，导致模型检查点已完成。
+        with patch("app.processing.service._missing_event_year", return_value=None), \
+                patch.object(self.gateway, "generate", with_wrong_year):
+            result = self.sync()
+        self.assertEqual(result["units"][-1]["error_code"], "SKILL_BUILD_FAILED")
+        self.assertEqual(result["units"][-2]["state"], "completed")
+        self.gateway.calls.clear()
+        return result["job"], revision, markdown
+
+    def test_legacy_failed_build_retries_only_unsupported_year_within_attempt_limit(self):
+        job, revision, markdown = self.legacy_year_failure()
+        self.service.max_model_attempts_per_unit = 1
+        with self.assertRaises(ProcessingConflict):
+            self.service.retry_job(job["job_id"])
+        self.assertEqual(self.gateway.calls, [])
+        self.service.max_model_attempts_per_unit = 2
+        self.service.retry_job(job["job_id"])
+        self.assertEqual(self.run_job(job)["job"]["state"], "completed")
+        self.assertEqual([r["materials"][0]["material_id"] for r in self.gateway.calls], ["B"])
+        self.assertIn("2025年4月3日", self.tables_and_markdown()[1])
+        self.assertEqual(self.service.get_export(CASE, revision)["markdown"], markdown)
+
+    def test_new_job_skips_only_the_invalid_legacy_response(self):
+        _, revision, markdown = self.legacy_year_failure()
+        self.provider.add("C", ["2026年5月1日 后续"])
+        result = self.sync()
+        self.assertEqual(result["job"]["state"], "completed")
+        self.assertEqual(result["units"][1]["state"], "reused")
+        self.assertEqual([r["materials"][0]["material_id"] for r in self.gateway.calls], ["B", "C"])
+        self.assertIn("2025年4月3日", self.tables_and_markdown()[1])
+        self.assertEqual(self.service.get_export(CASE, revision)["markdown"], markdown)
+
+    def test_legacy_year_cache_cannot_block_retry_in_another_job(self):
+        _, revision, markdown = self.legacy_year_failure()
+        self.provider.add("C", ["2026年5月1日 后续"])
+        # 模拟已在后续任务复用旧响应并被逐件校验拒绝的状态。
+        with patch.object(self.service, "_cached_year_error_tx", return_value=False):
+            result = self.sync()
+        self.assertEqual(result["units"][3]["error_code"], "CITATION_ERROR")
+        self.assertEqual([r["materials"][0]["material_id"] for r in self.gateway.calls], ["C"])
+        self.gateway.calls.clear()
+        job = result["job"]
+        self.service.retry_job(job["job_id"])
+        self.assertEqual(self.run_job(job)["job"]["state"], "completed")
+        self.assertEqual([r["materials"][0]["material_id"] for r in self.gateway.calls], ["B"])
+        self.assertIn("2025年4月3日", self.tables_and_markdown()[1])
+        self.assertEqual(self.service.get_export(CASE, revision)["markdown"], markdown)
+
+    def test_year_supported_by_resolved_filename_keeps_response_reusable(self):
+        self.provider.add("A", ["4月3日 签收"])
+        self.provider._materials["A"]["name"] = "2025年记录.txt"
+        generate = self.gateway.generate
+
+        def with_year(request):
+            draft = generate(request)
+            draft["sources"]["S1"]["locator"] = "第1页"
+            draft["events"][0]["time"] = "2025-04-03"
+            return draft
+
+        with patch.object(self.gateway, "generate", with_year):
+            self.assertEqual(self.sync()["job"]["state"], "completed")
+        self.provider.add("B", ["2026年5月1日 后续"])
+        self.assertEqual(self.sync()["units"][1]["state"], "reused")
+        self.assertIn("2025-04-03", self.tables_and_markdown()[1])
+
     def test_cached_response_is_checked_against_frozen_pages(self):
         self.sync()
         with self.service.storage.transaction() as connection:

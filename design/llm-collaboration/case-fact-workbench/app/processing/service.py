@@ -837,17 +837,55 @@ class ProcessingService(object):
         ).fetchone()
         return int(row["total"] or 0)
 
-    def _has_reusable_model_response_tx(
+    @staticmethod
+    def _cached_year_error_tx(connection, task):
+        """旧版可能在汇总才拒绝错年。只对明确可定位的旧响应放弃复用。"""
+        fragment = _json_loads(task["response_json"], {})
+        pages = None
+        try:
+            for event in fragment["events"]:
+                sources = [(key, record) for key in event["refs"]
+                           for record in _source_records(fragment["sources"][key])]
+                if not sources or not _missing_event_year(event["time"], [r for _, r in sources]):
+                    continue
+                # 仅疑似错年时读冻结请求。定位可能省略了包含年份的材料名。
+                if pages is None:
+                    row = connection.execute(
+                        "SELECT request_json FROM model_tasks WHERE model_task_id = ?",
+                        (task["model_task_id"],),
+                    ).fetchone()
+                    materials = _json_loads(row["request_json"], {})["materials"]
+                    if not isinstance(materials, list) or len(materials) != 1:
+                        return False
+                    material = materials[0]
+                    name = material.get("name")
+                    if not all(isinstance(page, dict) for page in material["pages"]):
+                        return False
+                    pages = [dict(page, name=name) for page in material["pages"]]
+                records = []
+                for key, record in sources:
+                    _, locator = _citation_page(key, record, pages, {name})
+                    records.append({"quote": record["quote"], "locator": locator})
+                if _missing_event_year(event["time"], records):
+                    return True
+        except (KeyError, IndexError, TypeError, AttributeError, FragmentValidationError):
+            # 缺少可核验的原请求或另有结构、出处问题时，仍交原有校验路径处理。
+            return False
+        return False
+
+    def _reusable_model_response_tx(
         self, connection, case_id, idempotency_key, request_digest
     ):
         row = connection.execute(
-            "SELECT 1 FROM model_tasks WHERE case_id = ? "
+            "SELECT model_task_id, response_json, response_digest FROM model_tasks WHERE case_id = ? "
             "AND idempotency_key = ? AND COALESCE(request_digest, '') = ? "
             "AND state IN ('completed', 'reused') "
-            "AND response_json IS NOT NULL LIMIT 1",
+            "AND response_json IS NOT NULL ORDER BY rowid DESC LIMIT 1",
             (case_id, idempotency_key, request_digest or ""),
         ).fetchone()
-        return row is not None
+        if row is not None and not self._cached_year_error_tx(connection, row):
+            return row
+        return None
 
     def _resolve_model_unit_identity_tx(
         self, connection, job, material_id, prepare_checkpoint=None
@@ -1244,12 +1282,12 @@ class ProcessingService(object):
                                         )
                                     )
                                     reusable_response = (
-                                        self._has_reusable_model_response_tx(
+                                        self._reusable_model_response_tx(
                                             connection,
                                             job["case_id"],
                                             task_key,
                                             task_digest or "",
-                                        )
+                                        ) is not None
                                     )
                                 # 尝试上限按稳定任务身份跨 job/unit/快照累计；
                                 # 已有可复用完成响应时不调用网关，允许进入复用路径。
@@ -1609,15 +1647,9 @@ class ProcessingService(object):
                 if running is not None:
                     in_progress = True
                 else:
-                    completed = connection.execute(
-                        "SELECT * FROM model_tasks WHERE case_id = ? "
-                        "AND idempotency_key = ? "
-                        "AND COALESCE(request_digest, '') = ? "
-                        "AND state IN ('completed', 'reused') "
-                        "AND response_json IS NOT NULL "
-                        "ORDER BY rowid DESC LIMIT 1",
-                        (job["case_id"], idempotency_key, request_digest),
-                    ).fetchone()
+                    completed = self._reusable_model_response_tx(
+                        connection, job["case_id"], idempotency_key, request_digest
+                    )
                     if completed is not None:
                         existing_row = dict(completed)
                         outcome = "reuse"
@@ -2737,6 +2769,23 @@ class ProcessingService(object):
                 decision["code"] = "job_not_retryable"
                 decision["message"] = "任务仍有运行中单元，不能重试"
                 return decision
+            if any(u["kind"] == "build" and u["error_code"] == "SKILL_BUILD_FAILED"
+                   for u in retryable):
+                # 旧失败任务只有汇总报错。用当次检查点定位，不能误取同件的其他响应。
+                for unit in units:
+                    if unit["kind"] != "model" or unit["state"] not in ("completed", "reused"):
+                        continue
+                    checkpoint = _json_loads(unit["checkpoint_json"], {})
+                    if not isinstance(checkpoint, dict) or not checkpoint.get("model_task_id"):
+                        continue
+                    task = connection.execute(
+                        "SELECT model_task_id, response_json FROM model_tasks "
+                        "WHERE unit_id = ? AND model_task_id = ?",
+                        (unit["unit_id"], checkpoint.get("model_task_id")),
+                    ).fetchone()
+                    if task is not None and self._cached_year_error_tx(connection, task):
+                        retryable.append(unit)
+            decision["retry_unit_ids"] = [u["unit_id"] for u in retryable]
             max_attempts = int(self.max_model_attempts_per_unit)
             exhausted_attempts = []
             for unit in retryable:
@@ -2755,12 +2804,12 @@ class ProcessingService(object):
                         task_key,
                         task_digest or "",
                     )
-                    reusable_response = self._has_reusable_model_response_tx(
+                    reusable_response = self._reusable_model_response_tx(
                         connection,
                         job["case_id"],
                         task_key,
                         task_digest or "",
-                    )
+                    ) is not None
                     if identity_attempts >= max_attempts and not reusable_response:
                         exhausted_attempts.append(unit)
                 elif unit["error_code"] == "MODEL_ATTEMPTS_EXHAUSTED":
@@ -3974,11 +4023,11 @@ class ProcessingService(object):
                                 "snapshot_conflict",
                                 "快照状态已变化，无法重新激活",
                             )
-                        connection.execute(
+                        connection.executemany(
                             "UPDATE units SET state = 'pending', error_code = NULL, "
                             "error_message = NULL, finished_at = NULL, started_at = NULL, "
-                            "updated_at = ? WHERE job_id = ? AND state IN ('failed', 'skipped')",
-                            (now, job_id),
+                            "updated_at = ? WHERE job_id = ? AND unit_id = ?",
+                            [(now, job_id, unit_id) for unit_id in decision["retry_unit_ids"]],
                         )
                         connection.execute(
                             "UPDATE units SET state = 'pending', error_code = NULL, "
