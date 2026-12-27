@@ -352,6 +352,35 @@ test('M5-38 双档间换主、同目录并发和交换后异常，核对实际�
   }
 });
 
+test('M5-38 交换回执前备份名被接手，不把接手稿恢复为正式档，保留两份现场', async t => {
+  const a = fixture(), before = a.state();
+  const third = JSON.stringify({ ...JSON.parse(before.files[0]), court: '未经确认的他件法院' });
+  const exec = childProcess.execFileSync;
+  let backup = '';
+  t.mock.method(childProcess, 'execFileSync', (file: string, args: string[], options: { stdio: number[] }) => {
+    const result = Reflect.apply(exec, childProcess, [file, args, options]);
+    if (!backup && args.includes('-IS') && args.at(-1) === path.basename(a.disk)) {
+      const held = fs.fstatSync(options.stdio[3], { bigint: true });
+      const root = fs.statSync(a.rootPath, { bigint: true });
+      assert.deepEqual([held.dev, held.ino], [root.dev, root.ino]);
+      backup = path.join(a.rootPath, args.at(-2)!);
+      assert.equal(fs.readFileSync(backup, 'utf8'), before.files[0]);
+      fs.renameSync(backup, backup + '.displaced');
+      fs.writeFileSync(backup, third, { flag: 'wx' });
+    }
+    return result;
+  });
+  const result = await a.patch({ expectedDirectory: a.expectedDirectory, expectedProfile: { court: a.profile.court }, court: '待保存法院' });
+  assert.ok(backup);
+  assert.equal(result.statusCode, 409);
+  assert.equal(result.json().fields, undefined);
+  assert.match(result.json().error, /核对.*隐藏备份/);
+  assert.deepEqual(a.state(), before);
+  assert.equal(getCaseRow(a.id)?.profile.court, a.profile.court);
+  assert.equal(fs.readFileSync(backup, 'utf8'), third);
+  assert.equal(fs.readFileSync(backup + '.displaced', 'utf8'), before.files[0]);
+});
+
 test('M5-38 手填登记异常时回滚原始行与三份文件，失败条件可重试', async () => {
   const a = fixture(), before = a.state();
   const body = { expectedDirectory: a.expectedDirectory, expectedProfile: { court: a.profile.court }, court: '甲院' };

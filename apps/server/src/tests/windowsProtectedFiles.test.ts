@@ -208,7 +208,7 @@ for (const phase of ['normal', 'busy', 'partial', 'after', 'concurrent', 'rollba
 
 test('模拟 Windows 后续写入期间备份被接手或移走，不提交本机镜像，保留现场并提示', t => {
   simulatedPins(t);
-  for (const phase of ['changed', 'missing']) {
+  for (const phase of ['changed', 'missing', 'replaced']) {
     const { rootPath, profile } = createNewCase({ caseName: '合成备份' + phase, court: '原法院' });
     const id = profile.caseId;
     const row = () => getDb().prepare('SELECT * FROM cases WHERE id=?').get(id);
@@ -220,16 +220,19 @@ test('模拟 Windows 后续写入期间备份被接手或移走，不提交本�
       fs.renameSync(tmp, file);
       if (file === portableMetadataPath(rootPath) && !retained) {
         retained = backup;
-        if (phase === 'missing') fs.renameSync(backup, backup + '.moved');
+        if (phase === 'missing' || phase === 'replaced') fs.renameSync(backup, backup + '.moved');
+        if (phase === 'replaced') fs.writeFileSync(backup, JSON.stringify({ ...profile, court: '备份名接手件' }), { flag: 'wx' });
       } else if (phase === 'changed' && file.endsWith('_案件摘要.md') && retained) {
         fs.writeFileSync(retained, '另一个窗口写入的内容');
       }
     });
     assert.throws(() => simulate(() => updateCaseProfile(id, { court: '新法院' }, {
       expectedDirectory, expectedProfile: { court: '原法院' }
-    })), { statusCode: 409, message: /核对/ });
+    })), { statusCode: 409, message: /核对.*隐藏备份/ });
     assert.deepEqual(row(), original);
     assert.equal(JSON.parse(fs.readFileSync(legacyProfilePath(rootPath), 'utf8')).court, '原法院');
+    assert.equal(JSON.parse(fs.readFileSync(portableMetadataPath(rootPath), 'utf8')).court, '原法院');
+    if (phase === 'replaced') assert.equal(JSON.parse(fs.readFileSync(retained, 'utf8')).court, '备份名接手件');
     if (phase === 'changed') assert.equal(fs.readFileSync(retained, 'utf8'), '另一个窗口写入的内容');
     else assert.equal(JSON.parse(fs.readFileSync(retained + '.moved', 'utf8')).court, '原法院');
     stub.mock.restore();

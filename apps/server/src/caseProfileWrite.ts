@@ -30,13 +30,18 @@ function owned(file: string, id: string) {
 // 用本机系统调用交换两项，保留真正被替换的版本供比较及补偿。两平台交换标志均为 2。
 // 子进程只收到同一目录的描述符和两个文件名，不重新解析案卷路径。
 const swapScript = `
-import ctypes, os, sys
+import ctypes, os, stat, sys
+def matches(name, version):
+    entry = os.stat(name, dir_fd=3, follow_symlinks=False)
+    return stat.S_ISREG(entry.st_mode) and version == '%d:%d:%d:%d' % (entry.st_dev, entry.st_ino, entry.st_size, entry.st_mtime_ns)
 lib = ctypes.CDLL(None, use_errno=True)
 swap = lib.renameatx_np if sys.platform == 'darwin' else lib.renameat2
-if swap(3, os.fsencode(sys.argv[1]), 3, os.fsencode(sys.argv[2]), 2):
+if not matches(sys.argv[3], sys.argv[1]) or not matches(sys.argv[4], sys.argv[2]):
+    sys.exit(73)
+if swap(3, os.fsencode(sys.argv[3]), 3, os.fsencode(sys.argv[4]), 2):
     raise OSError(ctypes.get_errno(), 'atomic exchange failed')
 `;
-function exchangePosix(tmp: string, file: string) {
+function exchangePosix(tmp: string, file: string, fresh: string, previous: string) {
   let python;
   try { python = resolvePythonCommand(); }
   catch (cause) {
@@ -47,9 +52,10 @@ function exchangePosix(tmp: string, file: string) {
   const fd = fs.openSync(path.dirname(file), fs.constants.O_DIRECTORY | fs.constants.O_RDONLY);
   try {
     childProcess.execFileSync(python.file, [
-      ...python.prefixArgs, '-IS', '-c', swapScript, path.basename(tmp), path.basename(file)
+      ...python.prefixArgs, '-IS', '-c', swapScript, fresh, previous, path.basename(tmp), path.basename(file)
     ], { stdio: ['ignore', 'pipe', 'pipe', fd], timeout: 5000 });
   } catch (cause) {
+    if ((cause as { status?: number }).status === 73) changed();
     throw Object.assign(new Error('无法原子交换案件资料，请核对磁盘权限、文件系统和本机 Python 环境后重试', { cause }), {
       statusCode: 503, code: 'CASE_PROFILE_EXCHANGE_FAILED'
     });
@@ -66,7 +72,7 @@ function exchange(tmp: string, file: string, fresh: string, previous: string) {
   if (windows && fs.lstatSync(old, { throwIfNoEntry: false })) changed();
   try {
     if (windows) windowsProtectedFiles.replace(file, tmp, old);
-    else exchangePosix(tmp, file);
+    else exchangePosix(tmp, file, fresh, previous);
     return { old };
   } catch (cause) {
     if (!windows) {
@@ -108,16 +114,7 @@ export function persistCheckedProfile(
       const cleanup: Array<() => void> = [];
       const backups: Array<() => boolean> = [];
       let committed = false;
-      function write(kind: Kind, file: string, render: (before: string) => string) {
-        check();
-        const before = versions[kind] === undefined ? undefined : fs.readFileSync(file);
-        const output = Buffer.from(render(before?.toString('utf8') ?? ''));
-        const validate = () => {
-          check();
-          if (profileFileVersion(file) !== versions[kind]) changed();
-        };
-        validate();
-        const previous = before && identity(fs.lstatSync(file, { bigint: true }));
+      function stage(file: string, output: Buffer, validate: () => void) {
         const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${randomUUID()}.tmp`);
         const fd = fs.openSync(tmp, 'wx', 0o600);
         let fresh: string;
@@ -136,22 +133,43 @@ export function persistCheckedProfile(
         }
         validate();
         if (!owned(tmp, fresh)) changed();
+        return { tmp, fresh };
+      }
+      function write(kind: Kind, file: string, render: (before: string) => string) {
+        check();
+        const before = versions[kind] === undefined ? undefined : fs.readFileSync(file);
+        const output = Buffer.from(render(before?.toString('utf8') ?? ''));
+        const validate = () => {
+          check();
+          if (profileFileVersion(file) !== versions[kind]) changed();
+        };
+        validate();
+        const previous = before && identity(fs.lstatSync(file, { bigint: true }));
+        const { tmp, fresh } = stage(file, output, validate);
         if (previous) {
           const { old, failure } = exchange(tmp, file, fresh, previous);
           const stat = fs.lstatSync(old, { bigint: true, throwIfNoEntry: false });
-          if (!stat) changed('替换后找不到旧版，请核对原案资料及隐藏备份');
-          const displaced = identity(stat);
+          // 备份名首次出现时也可能已经换主。只能认领交换前已核实的文件实体。
+          const displaced = stat?.isFile() && previous.startsWith(`${stat.dev}:${stat.ino}:`) ? identity(stat) : undefined;
           undo.push(() => {
-            if (!owned(file, fresh) || !owned(old, displaced)) changed();
-            const restored = exchange(old, file, displaced, fresh);
+            const ours = () => {
+              if (!owned(file, fresh) || !fs.readFileSync(file).equals(output)) changed();
+            };
+            ours();
+            const trusted = displaced && owned(old, displaced);
+            // 名下文件来历不明或已被接手，只用写前核过的原文补偿，不移动、不清理接手件。
+            const source = trusted ? { tmp: old, fresh: displaced } : stage(file, before, ours);
+            const restored = exchange(source.tmp, file, source.fresh, fresh);
             if (!owned(restored.old, fresh)) {
-              // 撤回瞬间又有人接手，换回其版本，不以旧值覆盖。
-              const incoming = fs.lstatSync(restored.old, { bigint: true });
-              if (incoming.isFile() && owned(file, displaced)) exchange(restored.old, file, identity(incoming), displaced);
+              // 撤回瞬间原文件又被编辑，只能换回同一实体，不能把不明备份写入正式档。
+              const incoming = fs.lstatSync(restored.old, { bigint: true, throwIfNoEntry: false });
+              if (incoming?.isFile() && fresh.startsWith(`${incoming.dev}:${incoming.ino}:`) && owned(file, source.fresh)) {
+                exchange(restored.old, file, identity(incoming), source.fresh);
+              }
               changed();
             }
             if (restored.old !== tmp) cleanup.push(() => { if (owned(restored.old, fresh)) fs.unlinkSync(restored.old); });
-            if (restored.failure || !owned(file, displaced)) changed();
+            if (!trusted || restored.failure || !owned(file, source.fresh)) changed();
           });
           if (failure) throw failure;
           const intact = () => owned(old, previous) && fs.readFileSync(old).equals(before);
