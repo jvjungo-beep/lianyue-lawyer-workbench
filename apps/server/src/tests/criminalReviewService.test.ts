@@ -19,7 +19,7 @@ const storage = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-c
 process.env.CASE_STORAGE_ROOT = storage;
 
 const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
-const { closeDb } = await import('../db.js');
+const { closeDb, getDocumentPages, listDocuments } = await import('../db.js');
 const { runCaseIncrementalOcr, OCR_MANIFEST_REL } = await import('../caseOcrService.js');
 const { CriminalReviewService } = await import('../criminalReviewService.js');
 const {
@@ -389,6 +389,12 @@ test('重复启动不建第二批，取消与续阅保留 runId，四份 MD、�
   for (const fileName of ['卷宗清单.md', '_阅卷进度.md', 'scope.json', 'source-sha.json', '_run.json']) {
     assert.equal(fs.existsSync(path.join(outputDir, fileName)), true, fileName);
   }
+  const progress = listDocuments(profile.caseId).find(doc => doc.relPath === completed.generatedFilePaths.progress);
+  assert.ok(progress);
+  const markdown = fs.readFileSync(path.join(rootPath, progress.relPath), 'utf-8');
+  assert.equal(progress.sha256, sha256(markdown));
+  assert.equal(getDocumentPages(progress.id)[0].text, markdown.trim());
+  assert.ok(markdown.includes(`当前动作：${completed.progress.action}`));
   assert.equal(allFiles(outputDir).some((file) => /\.docx$/i.test(file)), false);
   const scopeBefore = fs.readFileSync(path.join(outputDir, 'scope.json'), 'utf-8');
   for (const relPath of sources) assert.equal(sha256(fs.readFileSync(path.join(rootPath, relPath))), originalSha.get(relPath), '原卷只读');

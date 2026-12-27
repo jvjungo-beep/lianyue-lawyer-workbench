@@ -983,10 +983,10 @@ export class CriminalReviewService {
       const drafts = parseFinalDrafts(response.text, run);
       run.status = 'completed';
       run.completedAt = this.now().toISOString();
+      this.progress(run, '本冻结批次阅卷与 MD 成果生成完成');
       exportCriminalReviewArtifacts(rootPath, run, drafts);
       (this.deps.registerArtifacts || registerMarkdownArtifacts)(run.caseId, rootPath, run);
-      this.progress(run, '本冻结批次阅卷与 MD 成果生成完成');
-      this.persist(run, rootPath, true);
+      this.persist(run, rootPath);
     } catch (error) {
       run.completedAt = undefined;
       if (isAbort(error, signal)) {
