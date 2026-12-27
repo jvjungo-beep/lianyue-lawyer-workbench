@@ -281,7 +281,9 @@ export function discardVerifiedSyncFile(file: string, version: string, expected:
  * 3) 通过硬链接原子发布，目标若已存在直接报 409 拒绝覆盖。
  * 已由调用方建立并锁定归属的目录，复用其复核函数，清理临时文件也不得跟随换主路径。
  */
-export function atomicPublishImmutableFile(targetPath: string, data: Buffer | string, recheckDirectory?: () => void): void {
+export function atomicPublishImmutableFile(targetPath: string, data: Buffer | string, recheckDirectory: () => void): fs.BigIntStats;
+export function atomicPublishImmutableFile(targetPath: string, data: Buffer | string, recheckDirectory?: undefined): void;
+export function atomicPublishImmutableFile(targetPath: string, data: Buffer | string, recheckDirectory?: () => void): fs.BigIntStats | void {
   const resolved = normalizeSyncPathNFC(targetPath);
   const dir = path.dirname(resolved);
   if (recheckDirectory) recheckDirectory();
@@ -298,13 +300,13 @@ export function atomicPublishImmutableFile(targetPath: string, data: Buffer | st
 
   if (recheckDirectory) {
     return withVerifiedSyncDirectory(dir, recheckDirectory, (stableDir) => {
-      publishInDirectory(stableDir, path.join(stableDir, path.basename(resolved)), data, recheckDirectory);
+      return publishInDirectory(stableDir, path.join(stableDir, path.basename(resolved)), data, recheckDirectory);
     });
   }
   publishInDirectory(dir, resolved, data);
 }
 
-function publishInDirectory(dir: string, resolved: string, data: Buffer | string, recheckDirectory?: () => void): void {
+function publishInDirectory(dir: string, resolved: string, data: Buffer | string, recheckDirectory?: () => void): fs.BigIntStats | void {
   const tempPath = path.join(dir, `.${path.basename(resolved)}.${process.pid}.${randomUUID()}.tmp`);
   const payload = typeof data === 'string' ? Buffer.from(data, 'utf-8') : data;
   let fd: number | undefined;
@@ -369,7 +371,24 @@ function publishInDirectory(dir: string, resolved: string, data: Buffer | string
     }
     throw error;
   }
-  recheckDirectory?.();
+  if (recheckDirectory && written) {
+    recheckDirectory();
+    // 原件身份来自写入句柄。建链及移除临时名会改变 ctime，只在证明为同一文件后交出最终版本。
+    const matches = (stat: fs.BigIntStats | undefined) =>
+      stat?.isFile() && stat.ino && syncFileIdentity(stat) === syncFileIdentity(written!);
+    try {
+      const before = fs.lstatSync(resolved, { bigint: true });
+      if (!matches(before) || !fs.readFileSync(resolved).equals(payload)) throw new Error('发布原件已变化');
+      const after = fs.lstatSync(resolved, { bigint: true });
+      if (!matches(after) || before.ctimeNs !== after.ctimeNs) throw new Error('核对期间发布原件已变化');
+      recheckDirectory();
+      return after;
+    } catch (cause) {
+      throw Object.assign(new Error('无法确认发布原件，请核对正式文件及原保存目录', { cause }), {
+        code: 'IMMUTABLE_PUBLISH_UNCERTAIN', statusCode: 409
+      });
+    }
+  }
 }
 
 /** 序列化团队办案日志 Markdown（YAML Frontmatter + 纯文本正文）。 */
