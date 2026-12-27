@@ -317,6 +317,41 @@ class Redline(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '签署区与正文交错'):
             build_revision_plan(mixed, self.result(mixed, 'notice_delivery'))
 
+    def test_append_before_date_and_neighboring_signature_fields(self):
+        body = '本合同为服务合同。双方按约交付。'
+        seals = ['甲方（盖章）：', '乙方（盖章）：']
+        date = '签署日期：____年__月__日'
+        pair = '甲方（签章）　乙方（签章）'
+        cases = [
+            ([body], seals + ['签署日期：2026年12月27日。']),
+            ([body], [date + '　' + pair]),
+            ([body], [date + '。' + pair]),
+            ([body], seals + [date + '　签署地点：____']),
+            ([body], [pair, date + '\t' + date]),
+            ([body], [pair, (date + '\t' + date).replace('：', '')]),
+            ([body], seals + ['签约日期：2026-12-27；　签订地点：合成市。']),
+            ([body, '签署日期以最后签字日为准。'], seals),
+            ([body, '签署日期：2026年12月27日。双方应另行核对。'], seals),
+            ([body, date + '　签署地点：合成市，双方应另行确认。'], seals),
+            ([body, date + '起计算交付期限。'], seals),
+        ]
+        for i, (before, after) in enumerate(cases):
+            with self.subTest(before=before, after=after):
+                src = self.source('\n'.join(before + after), f'date-group-{i}.docx')
+                result = self.result(src, 'notice_delivery')
+                notice = next(r['revised'] for r in result['risks'] if r['id'] == 'notice_delivery')
+                output = dr.emit_versions(src, result, self.root)
+                for kind in ('redline', 'clean'):
+                    final = [b['text'] for b in docx_blocks(Document(output[kind]['path']))]
+                    self.assertEqual(final, before + [notice] + after)
+
+        doc = Document()
+        doc.add_paragraph(body + date + '\t' + pair)
+        src = self.root / 'date-complex.docx'
+        doc.save(src)
+        with self.assertRaisesRegex(ValueError, '不能安全拆分'):
+            dr.emit_versions(src, self.result(src, 'notice_delivery'), self.root)
+
     def test_complex_signature_can_be_preceded_but_not_split(self):
         for index, separator in enumerate(('\t', '\n')):
             seal = '甲方（盖章）：' + separator + '乙方（盖章）：'

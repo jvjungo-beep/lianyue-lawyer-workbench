@@ -26,9 +26,17 @@ _EXPLICIT_SIGNATURE = re.compile(_FIELD_START + _SEAL_LABEL
                                  + r'(?:\s*[:：]|(?:[＿_—\-\s]*' + _SEAL_LABEL + r')*[＿_—\-\s:：]*$)')
 _DATE_VALUE = r'[＿_—\-\s]*(?:\d{4}\s*)?年[＿_—\-\s]*(?:\d{1,2}\s*)?月[＿_—\-\s]*(?:\d{1,2}\s*)?日[^\S\n]*'
 _DATE_ONLY = re.compile(_DATE_VALUE)
-_DATE_FIELD = re.compile(_FIELD_START + r'(?:签署|签订|签约)日期(?:[^\S\n]*[:：])?'
-                         + r'(?:' + _DATE_VALUE + r'|[^\S\n]*\d{4}[-./]\d{1,2}[-./]\d{1,2}[^\S\n]*'
-                         + r'|(?:[＿_—-]|[^\S\n])*)(?=\n|$)')
+_DATE_ENTRY = (r'(?:签署|签订|签约)日期(?:[^\S\n]*[:：])?'
+               + r'(?:' + _DATE_VALUE + r'|[^\S\n]*\d{4}[-./]\d{1,2}[-./]\d{1,2}[^\S\n]*'
+               + r'|(?:[＿_—-]|[^\S\n])*)')
+# A date can begin a row of signing fields. A punctuation mark alone is not
+# a boundary if substantive text follows it on the same line.
+_FIELD_STOP = r'(?:[。．.；;，,][^\S\n]*)?'
+_SEAL_ENTRY = _SEAL_LABEL + r'(?:[＿_—:：-]|[^\S\n])*'
+_PLACE_ENTRY = r'(?:签署|签订)地点[^\S\n]*[:：][^。．.！？；;，,：:\n]*'
+_DATE_FIELD = re.compile(_FIELD_START + _DATE_ENTRY + _FIELD_STOP
+                         + r'(?:(?:' + _DATE_ENTRY + '|' + _SEAL_ENTRY + ')' + _FIELD_STOP + ')*'
+                         + r'(?:' + _PLACE_ENTRY + _FIELD_STOP + r')?(?=\n|$)')
 _SIGNATURE_PATTERNS = _SECTION_TRANSITIONS + [
     _EXPLICIT_SIGNATURE,
     re.compile(_FIELD_START + _PARTY_SIGNATURE +
