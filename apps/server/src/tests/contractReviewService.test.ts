@@ -419,16 +419,19 @@ test('M4-37 硬链接发布后换主，不沿旧路径尝试清理隐藏临时�
   assert.equal(upload.statusCode, 201, upload.body);
   const { id, tempProjectId } = upload.json().review;
   const link = fs.linkSync, unlink = fs.unlinkSync;
-  let swapped = false, wrongAttempts = 0;
+  let swapped = false, wrongAttempts = 0, temporaryName = '';
   fs.linkSync = (from, to) => {
     link(from, to);
-    if (!String(to).includes(tempProjectId) || swapped) return;
+    if (path.basename(String(to)) !== '原件_contract.docx' || swapped) return;
+    const folder = path.join(a.rootPath, '05_办案工作底稿', '04_合同审查', tempProjectId);
+    assert.equal(fs.statSync(path.dirname(String(to))).ino, fs.statSync(folder).ino);
+    temporaryName = path.basename(String(from));
     fs.renameSync(a.rootPath, a.rootPath + '-原案');
     fs.renameSync(b.rootPath, a.rootPath);
     swapped = true;
   };
   fs.unlinkSync = file => {
-    if (swapped && String(file).includes(tempProjectId)) {
+    if (swapped && (String(file).includes(tempProjectId) || path.basename(String(file)) === temporaryName)) {
       wrongAttempts++;
       throw new Error('不允许跟随已换主的路径清理');
     }
@@ -446,6 +449,53 @@ test('M4-37 硬链接发布后换主，不沿旧路径尝试清理隐藏临时�
   } finally {
     fs.linkSync = link;
     fs.unlinkSync = unlink;
+  }
+});
+
+test('M4-37 建目录和失败撤销时交换案卷，系统调用仍指向原父目录', async () => {
+  for (const operation of ['mkdirSync', 'openSync', 'unlinkSync', 'rmdirSync', 'readFileSync'] as const) {
+    const a = makeCase('转正父目录甲' + operation), b = makeCase('转正父目录乙' + operation);
+    const upload = await uploadReview(await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为合成市。']), { role: '甲方' });
+    assert.equal(upload.statusCode, 201, upload.body);
+    const { id, tempProjectId } = upload.json().review;
+    const convert = () => app.inject({ method: 'POST', url: `/api/temp-projects/${tempProjectId}/convert`,
+      headers: UI_HEADERS, payload: { mode: 'link_case', caseId: a.profile.caseId, confirm: true } });
+    const retry = operation === 'readFileSync';
+    if (retry) assert.equal((await convert()).statusCode, 200);
+    const rollback = operation === 'unlinkSync' || operation === 'rmdirSync';
+    const relative = path.join('05_办案工作底稿', '04_合同审查', tempProjectId);
+    const dir = path.join(a.rootPath, relative);
+    fs.mkdirSync(path.join(b.rootPath, operation === 'mkdirSync' ? path.dirname(relative) : relative), { recursive: true });
+    const peer = fs.readdirSync(b.rootPath, { recursive: true });
+    const db = getDb();
+    if (rollback) db.exec("CREATE TEMP TRIGGER fail_convert BEFORE UPDATE OF case_id ON contract_reviews BEGIN SELECT RAISE(ABORT, '模拟登记失败'); END");
+    const original = fs[operation];
+    let hits = 0, wrong = false;
+    const directoryOp = operation === 'mkdirSync' || operation === 'rmdirSync';
+    Object.assign(fs, { [operation](file: unknown, ...args: unknown[]) {
+      if (!hits && typeof file === 'string' && (directoryOp ? path.basename(file) === tempProjectId :
+          (operation === 'openSync' ? args[0] === 'wx' && file.endsWith('.tmp') : !file.endsWith('.tmp')) &&
+          fs.existsSync(dir) && fs.statSync(path.dirname(file)).ino === fs.statSync(dir).ino)) {
+        hits++;
+        const before = fs.statSync(path.dirname(file)).ino;
+        fs.renameSync(a.rootPath, a.rootPath + '-移走');
+        fs.renameSync(b.rootPath, a.rootPath);
+        wrong = fs.statSync(path.dirname(file)).ino !== before;
+        if (wrong) throw new Error('阻断对异案的操作');
+      }
+      return Reflect.apply(original, fs, [file, ...args]);
+    } });
+    try {
+      const res = await convert();
+      assert.equal(hits, 1, operation);
+      assert.equal(wrong, false, operation);
+      assert.equal(res.statusCode, rollback ? 500 : 409, res.body);
+      assert.equal(db.prepare('SELECT case_id FROM contract_reviews WHERE id=?').get(id)?.case_id, retry ? a.profile.caseId : null);
+      assert.deepEqual(fs.readdirSync(a.rootPath, { recursive: true }), peer);
+    } finally {
+      Object.assign(fs, { [operation]: original });
+      if (rollback) db.exec('DROP TRIGGER fail_convert');
+    }
   }
 });
 
