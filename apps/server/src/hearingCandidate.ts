@@ -20,6 +20,7 @@ function changeLead(value: string) {
 }
 const CHANGE = /^(?:因故|临时|已|现|决定|予以?|再次|又|再)*(取消|另行通知|待定|(?:改期|延期|推迟)(?:至|到|为)?|(?:变更|调整)(?:为|至)?|改为|改至|改在|重新定于|现定于)/;
 const DATE = /20\d{2}\s*[-年/.]\s*\d{1,2}\s*[-月/.]\s*\d{1,2}/g;
+const SCHEDULE_VERB_BREAK = /(?<=定|将|安排)\s*\n\s*(?=于)/g;
 const COMPLETED_HEARING_DOC_RE = /(?:民事|行政|刑事)?(?:判决书|裁定书|调解书|庭审笔录|询问笔录|谈话笔录)/;
 
 /** PDF 换行常把中文词拆成「进 行」「定 于」，展示前折叠中文之间的空格。 */
@@ -39,7 +40,7 @@ function hearingClauses(page: DocumentPage) {
     .replace(/(开|庭前|法庭|进)\s*\n\s*(庭|会议|调查|行)/g, '$1$2')
     .replace(/(开庭|庭审|庭前会议|听证|庭询|法庭调查)\s*\n\s*(?=时间|日期)/g, '$1')
     .replace(/(时|日)\s*\n\s*(?=间|期)/g, '$1')
-    .replace(/(定|将|安排)\s*\n\s*于/g, '$1于')
+    .replace(SCHEDULE_VERB_BREAK, '')
     .replace(/(应到时间|应到日期|开庭时间|开庭日期|(?:改期|延期|推迟)(?:至|到|为)|(?:变更|调整)(?:为|至)|改为|改至|改在|定于)([：:]?)\s*\n\s*(?=20\d{2})/g, '$1$2 ');
   for (const sentence of text.split(/[。；;！!]/)) {
     // 保留日期与开庭地点间的逗号，只在另起取消、改期或材料动作时断开。
@@ -80,7 +81,7 @@ function hearingChange(context: string) {
   };
 }
 
-/** 折行只影响分析。能在原页按非空白字符定位时，保留实际引文。 */
+/** 按非空白字符定位原页片段。展示只接合“定于”等排期动词，保留日期、改期等原文折行。 */
 function hearingQuote(text: string, context: string) {
   if (text.includes(context)) return context;
   const compact = context.replace(/\s/g, '');
@@ -90,7 +91,7 @@ function hearingQuote(text: string, context: string) {
   for (let i = 0; i < text.length; i++) {
     if (/\s/.test(text[i])) continue;
     if (seen === offset) start = i;
-    if (++seen === offset + compact.length) return text.slice(start, i + 1);
+    if (++seen === offset + compact.length) return text.slice(start, i + 1).replace(SCHEDULE_VERB_BREAK, '');
   }
   return context;
 }
