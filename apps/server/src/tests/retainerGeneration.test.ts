@@ -1249,6 +1249,74 @@ test('M5-27、33 旧号重登记及编辑前保留准确来源，留痕离线不
   }
 });
 
+test('M5-27、33 旧号已登记中间稿，未先列表再换稿也不丢原批归属', async (t) => {
+  const { default: Fastify } = await import('fastify');
+  const { registerSystemRoutes } = await import('../routes/system.js');
+  const { templateGenerationRecordsDir } = await import('../templateRegistry.js');
+  const { Document, Packer, Paragraph } = await import('docx');
+  const pack = (text: string) => Packer.toBuffer(new Document({ sections: [{ children: [new Paragraph(text)] }] }));
+  const db = getDb();
+  const app = Fastify();
+  t.after(() => app.close());
+  app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
+  registerSystemRoutes(app);
+  for (const generate of [generateRetainerDocuments, generateRetainer342Documents]) {
+    for (const mode of ['register', 'word', 'superdoc', 'missing']) {
+      const { profile: { caseId }, rootPath } = newCase();
+      const [file] = (await generate({ ...civilRequest(caseId), documentKinds: ['law_firm_letter'] })).files;
+      const [doc] = listDocuments(caseId);
+      const [record] = listTemplateGenerationRecords(caseId, rootPath);
+      const id = doc.id.replace('doc_retainer_', 'doc_');
+      const url = '/api/documents/' + id, preview = url + '/docx-preview', download = url + '/raw?download=1';
+      const source = path.join(rootPath, file.relPath);
+      const original = fs.readFileSync(source);
+      const old = path.join(templateGenerationRecordsDir(rootPath), 'old.json');
+      fs.mkdirSync(path.dirname(old), { recursive: true });
+      const history = JSON.stringify({ ...record, outputFiles: [{ ...record.outputFiles[0], downloadUrl: download,
+        sha256: mode === 'missing' ? undefined : doc.sha256 }] });
+      fs.writeFileSync(old + '.offline', history);
+      db.prepare('UPDATE documents SET id=? WHERE id=?').run(id, doc.id);
+      db.prepare('DELETE FROM template_generation_records WHERE id=?').run(record.id);
+      const register = () => app.inject({ method: 'POST', url: '/api/cases/' + caseId + '/register-file',
+        payload: { relPath: file.relPath, previewOnly: true } });
+      const evidence = () => db.prepare('SELECT sha256 FROM retainer_download_evidence WHERE document_id=?').all(id);
+      fs.writeFileSync(source, await pack('合成中间稿'));
+      const middle = (await register()).json().document;
+      assert.equal(middle.id, id);
+      assert.notEqual(middle.sha256, doc.sha256);
+      fs.renameSync(old + '.offline', old);
+      assert.equal((await app.inject({ url: download })).statusCode, 409);
+      assert.deepEqual(evidence(), []);
+      const third = await pack('合成第三稿');
+      if (mode === 'register') fs.writeFileSync(source, third);
+      const result = mode === 'register' ? await register() : mode === 'superdoc'
+        ? await app.inject({ method: 'PUT', url: url + '/superdoc-file', payload: third,
+          headers: { 'content-type': 'application/octet-stream', 'x-source-sha': middle.sha256 } })
+        : await app.inject({ method: 'PUT', url: url + '/word-content',
+          payload: { text: '合成第三稿', expectedSha: middle.sha256 } });
+      assert.equal(result.statusCode, 200, result.body);
+      const current = result.json().document;
+      assert.equal(current.id, id);
+      assert.notEqual(current.sha256, middle.sha256);
+      fs.renameSync(old, old + '.offline');
+      for (const route of [download, url + '/raw', preview, preview + '?currentSha=' + middle.sha256]) {
+        assert.equal((await app.inject({ url: route })).statusCode, 409, mode + route);
+      }
+      assert.deepEqual((await app.inject({ url: preview + '?currentSha=' + current.sha256 })).rawPayload, fs.readFileSync(source));
+      assert.deepEqual(evidence().map(r => r.sha256), [mode === 'missing' ? '' : doc.sha256]);
+      fs.writeFileSync(source, original);
+      assert.equal((await register()).statusCode, 200);
+      if (mode === 'missing') {
+        assert.equal((await app.inject({ url: download })).statusCode, 409);
+        fs.writeFileSync(old, JSON.stringify(record).replaceAll(doc.id, id));
+      }
+      assert.deepEqual((await app.inject({ url: download })).rawPayload, original);
+      assert.equal(fs.readFileSync(old + '.offline', 'utf8'), history);
+      assert.deepEqual(db.prepare('SELECT id FROM template_generation_records WHERE case_id=?').all(caseId), []);
+    }
+  }
+});
+
 test('M5-27 升级后首次读取旧号，无需先列表，失败不认领，恢复原件后下载和预览均可用', async (t) => {
   const { default: Fastify } = await import('fastify');
   const { registerSystemRoutes } = await import('../routes/system.js');
