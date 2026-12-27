@@ -122,7 +122,7 @@ function atomicWriteText(filePath: string, content: string, mode = 0o600): void 
   }
 }
 
-function portableProfileForWrite(profile: CaseProfile): PortableCaseMetadata {
+export function portableProfileForWrite(profile: CaseProfile): PortableCaseMetadata {
   const clean: CaseProfile = {
     ...profile,
     // 绝对路径字段绝不能进入同步文件。

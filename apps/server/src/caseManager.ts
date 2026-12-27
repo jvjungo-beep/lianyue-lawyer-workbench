@@ -22,6 +22,8 @@ import {
 } from '@litigation/shared';
 import { ensureStorageRoot, runtimeConfig } from './config.js';
 import { readConfirmedAttorney } from './caseAttorney.js';
+import { persistCheckedProfile } from './caseProfileWrite.js';
+import { recordManualProfileEditsIfChanged } from './profileManualEdits.js';
 import { directoryIdentity, verifyCaseDirectory } from './caseDirectoryGuard.js';
 import { isClosedCaseName, syncCaseProfileToSummary } from './caseSummary.js';
 import { applyBusinessCategoryRules } from './businessCategoryRules.js';
@@ -361,38 +363,54 @@ export function updateCaseProfile(
         (!condition.targetDir || !condition.expectedTarget))) invalidCondition();
   const db = getDb();
   const own = !db.isTransaction;
-  if (own) db.exec('BEGIN IMMEDIATE');
+  db.exec(own ? 'BEGIN IMMEDIATE' : 'SAVEPOINT conditional_profile');
+  const commit = () => db.exec(own ? 'COMMIT' : 'RELEASE conditional_profile');
   try {
-    const result = writeCaseProfilePatch(caseId, patch, condition);
-    if (own) db.exec('COMMIT');
-    return result;
+    const verify = () => {
+      const checked = verifyCaseDirectory(caseId, condition);
+      assertCaseProfileExpected(checked.profile, condition.expectedProfile, patch);
+      return checked;
+    };
+    const checked = verify();
+    const merged = checked.profile;
+    if (Object.keys(patch).every(key => isDeepStrictEqual(merged[key as keyof CaseProfile], patch[key as keyof CaseProfile]))) {
+      commit();
+      return merged;
+    }
+    const portableId = ensureCaseIdentityBinding(caseId);
+    const updated = patchedProfile(merged, patch, checked.rootPath);
+    persistCheckedProfile(checked, { ...updated, caseId: portableId }, verify, () => {
+      saveCaseRow(updated, checked.rootPath, false);
+      recordManualProfileEditsIfChanged(caseId, merged, updated);
+    }, commit);
+    return updated;
   } catch (error) {
-    if (own) db.exec('ROLLBACK');
+    if (db.isTransaction) db.exec(own ? 'ROLLBACK' : 'ROLLBACK TO conditional_profile; RELEASE conditional_profile');
     throw error;
   }
 }
 
-function writeCaseProfilePatch(caseId: string, patch: Partial<CaseProfile>, condition?: CaseProfileWriteCondition) {
-  const existing = condition ? verifyCaseDirectory(caseId, condition) : getCaseRow(caseId);
-  if (!existing) return null;
-  // 条件保存直接采用刚核对过目录实体和文件版本的合并结果，不能再打开未核对的路径。
-  const disk = condition ? undefined : readPortableCaseMetadata(existing.rootPath);
-  const merged = condition ? existing.profile : mergePortableProfile(existing.profile, disk?.profile);
-  if (condition) {
-    assertCaseProfileExpected(merged, condition.expectedProfile, patch);
-    if (Object.keys(patch).every(key => isDeepStrictEqual(merged[key as keyof CaseProfile], patch[key as keyof CaseProfile]))) return merged;
-  }
-  const portableId = ensureCaseIdentityBinding(caseId, portableIdFromProfile(disk?.profile));
+function patchedProfile(merged: CaseProfile, patch: Partial<CaseProfile>, rootPath: string) {
   const updated: CaseProfile = {
     ...merged,
     ...patch,
-    caseId,
+    caseId: merged.caseId,
     updatedAt: new Date().toISOString()
   };
   updated.businessCategory = applyBusinessCategoryRules(
     updated.businessCategory || 'civil',
-    [updated.caseName, path.basename(existing.rootPath)]
+    [updated.caseName, path.basename(rootPath)]
   );
+  return updated;
+}
+
+function writeCaseProfilePatch(caseId: string, patch: Partial<CaseProfile>) {
+  const existing = getCaseRow(caseId);
+  if (!existing) return null;
+  const disk = readPortableCaseMetadata(existing.rootPath);
+  const merged = mergePortableProfile(existing.profile, disk?.profile);
+  const portableId = ensureCaseIdentityBinding(caseId, portableIdFromProfile(disk?.profile));
+  const updated = patchedProfile(merged, patch, existing.rootPath);
   persistCaseProfile(existing.rootPath, { ...updated, caseId: portableId });
   syncCaseProfileToSummary(existing.rootPath, updated);
   saveCaseRow(updated, existing.rootPath, false);

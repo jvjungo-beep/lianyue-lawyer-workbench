@@ -339,10 +339,10 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
         return reply.code(400).send({ error: '请填写有效的结案日期' });
       }
     }
-    const before = getCaseRow(req.params.caseId);
-    if (!before) return reply.code(404).send({ error: '案件不存在' });
     const conditional = ['expectedProfile', 'expectedDirectory', 'expectedTarget', 'targetDir']
       .some(key => Object.hasOwn(body, key));
+    const before = conditional ? null : getCaseRow(req.params.caseId);
+    if (!conditional && !before) return reply.code(404).send({ error: '案件不存在' });
     let updated: CaseProfile | null;
     try {
       updated = updateCaseProfile(req.params.caseId, patch, conditional ? body as unknown as CaseProfileWriteCondition : undefined);
@@ -353,7 +353,7 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
     }
     if (!updated) return reply.code(404).send({ error: '案件不存在' });
     try {
-      recordManualProfileEditsIfChanged(req.params.caseId, before.profile, updated);
+      if (before) recordManualProfileEditsIfChanged(req.params.caseId, before.profile, updated);
     } catch (error) {
       console.warn(
         `[profile] 手填字段登记失败（不阻断资料保存）：${error instanceof Error ? error.message : String(error)}`

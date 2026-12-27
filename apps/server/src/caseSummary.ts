@@ -100,6 +100,17 @@ export function writeCaseSummaryFields(rootPath: string, fields: Record<string, 
   const summaryPath = path.join(rootPath, '_案件摘要.md');
   let body = '';
   try { body = fs.readFileSync(summaryPath, 'utf-8'); } catch { /* Create a new summary. */ }
+  const output = formatCaseSummary(body, fields);
+  const temporaryPath = path.join(rootPath, `.case-summary-${process.pid}-${crypto.randomUUID()}.tmp`);
+  try {
+    fs.writeFileSync(temporaryPath, output, 'utf-8');
+    fs.renameSync(temporaryPath, summaryPath);
+  } finally {
+    fs.rmSync(temporaryPath, { force: true });
+  }
+}
+
+export function formatCaseSummary(body: string, fields: Record<string, string>): string {
   const match = body.match(/^---\s*\r?\n([\s\S]*?)\r?\n---\s*(?:\r?\n|$)([\s\S]*)$/);
   const existingLines = match ? match[1].split(/\r?\n/) : [];
   const remainingBody = match ? match[2] : body;
@@ -120,19 +131,16 @@ export function writeCaseSummaryFields(rootPath: string, fields: Record<string, 
   for (const [key, value] of updates) {
     if (!written.has(key)) lines.push(`${key}: ${value}`);
   }
-  const output = `---\n${lines.join('\n')}\n---\n${remainingBody}`;
-  const temporaryPath = path.join(rootPath, `.case-summary-${process.pid}-${crypto.randomUUID()}.tmp`);
-  try {
-    fs.writeFileSync(temporaryPath, output, 'utf-8');
-    fs.renameSync(temporaryPath, summaryPath);
-  } finally {
-    fs.rmSync(temporaryPath, { force: true });
-  }
+  return `---\n${lines.join('\n')}\n---\n${remainingBody}`;
 }
 
 export function syncCaseProfileToSummary(rootPath: string, profile: CaseProfile): void {
+  writeCaseSummaryFields(rootPath, caseSummaryFields(profile));
+}
+
+export function caseSummaryFields(profile: CaseProfile): Record<string, string> {
   const workStatus = normalizeWorkStatus(profile);
-  writeCaseSummaryFields(rootPath, {
+  return {
     案件名称: profile.caseName,
     案号: profile.caseNumber,
     办案机关: profile.court,
@@ -143,5 +151,5 @@ export function syncCaseProfileToSummary(rootPath: string, profile: CaseProfile)
     工作状态: WORK_STATUS_LABELS[workStatus],
     是否结案: workStatus === 'pending_archive' || workStatus === 'archived' ? 'true' : 'false',
     是否排除: profile.excluded ? 'true' : 'false'
-  });
+  };
 }
