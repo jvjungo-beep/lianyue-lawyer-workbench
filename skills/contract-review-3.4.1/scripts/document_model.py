@@ -3,6 +3,7 @@ import hashlib
 from io import BytesIO
 from pathlib import Path
 import re
+from zipfile import is_zipfile
 
 
 def text_hash(text):
@@ -20,7 +21,13 @@ def file_hash(path):
 def docx_snapshot(path):
     """Parse and fingerprint the same bytes, even if the source path changes."""
     data = Path(path).read_bytes()
-    return BytesIO(data), hashlib.sha256(data).hexdigest()
+    stream = BytesIO(data)
+    # python-docx only checks the ZIP container up front for filename inputs.
+    if not is_zipfile(stream):
+        from docx.opc.exceptions import PackageNotFoundError
+        raise PackageNotFoundError('Package not found（合同文件不是有效的 DOCX 包）')
+    stream.seek(0)
+    return stream, hashlib.sha256(data).hexdigest()
 
 
 def word_local(el):

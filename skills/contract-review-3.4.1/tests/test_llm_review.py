@@ -850,6 +850,14 @@ class LlmReviewTests(unittest.TestCase):
 
 
 
+    def test_prompt_snapshot_preserves_package_error_without_filename(self):
+        from docx.opc.exceptions import PackageNotFoundError
+        invalid = self.root / 'broken--sample.docx'
+        invalid.write_bytes(b'not-docx')
+        with self.assertRaisesRegex(PackageNotFoundError, 'Package not found') as failure:
+            lr.build_prompt(invalid, '乙方', 'full-fix')
+        self.assertNotIn(invalid.name, str(failure.exception))
+
     def test_prompt_digest_is_from_the_bytes_actually_parsed(self):
         before = self.prompt['context']
         original_load = lr.load_docx
