@@ -186,11 +186,13 @@ function fsyncDirBestEffort(dirPath: string): void {
  * 1) 写入同目录隐藏临时文件（.tmp，坚果云及扫描器忽略）；
  * 2) fsync 落盘；
  * 3) 通过硬链接原子发布，目标若已存在直接报 409 拒绝覆盖。
+ * 已由调用方建立并锁定归属的目录，复用其复核函数，清理临时文件也不得跟随换主路径。
  */
-export function atomicPublishImmutableFile(targetPath: string, data: Buffer | string): void {
+export function atomicPublishImmutableFile(targetPath: string, data: Buffer | string, recheckDirectory?: () => void): void {
   const resolved = normalizeSyncPathNFC(targetPath);
   const dir = path.dirname(resolved);
-  fs.mkdirSync(dir, { recursive: true });
+  if (recheckDirectory) recheckDirectory();
+  else fs.mkdirSync(dir, { recursive: true });
   try {
     if (fs.lstatSync(resolved)) {
       const err = new Error(`不可变同步文件已存在，拒绝覆盖：${resolved}`) as Error & { statusCode?: number };
@@ -204,18 +206,47 @@ export function atomicPublishImmutableFile(targetPath: string, data: Buffer | st
   const tempPath = path.join(dir, `.${path.basename(resolved)}.${process.pid}.${randomUUID()}.tmp`);
   const payload = typeof data === 'string' ? Buffer.from(data, 'utf-8') : data;
   let fd: number | undefined;
+  let written: fs.BigIntStats | undefined;
+  function checkTemp() {
+    if (!recheckDirectory) return;
+    recheckDirectory();
+    const stat = fs.lstatSync(tempPath, { bigint: true, throwIfNoEntry: false });
+    // Creating the link changes ctime and link count, but not mtime.
+    if (!written || !stat || stat.dev !== written.dev || stat.ino !== written.ino ||
+        stat.size !== written.size || stat.mtimeNs !== written.mtimeNs) {
+      throw Object.assign(new Error('发布临时文件已改变，请人工核对'), { code: 'IMMUTABLE_PUBLISH_UNCERTAIN' });
+    }
+  }
   try {
+    recheckDirectory?.();
     fd = fs.openSync(tempPath, 'wx', 0o600);
     fs.writeFileSync(fd, payload);
     fs.fsyncSync(fd);
+    if (recheckDirectory) written = fs.fstatSync(fd, { bigint: true });
     fs.closeSync(fd);
     fd = undefined;
+    checkTemp();
     fs.linkSync(tempPath, resolved);
+    checkTemp();
     fs.unlinkSync(tempPath);
     fsyncDirBestEffort(dir);
   } catch (error) {
-    if (fd !== undefined) fs.closeSync(fd);
-    try { fs.unlinkSync(tempPath); } catch { /* ignore cleanup failure */ }
+    if (fd !== undefined) {
+      try {
+        if (recheckDirectory && !written) written = fs.fstatSync(fd, { bigint: true });
+      } catch {
+        throw Object.assign(new Error('临时文件状态不明，请人工核对'), { code: 'IMMUTABLE_PUBLISH_UNCERTAIN' });
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
+    if (!recheckDirectory || written) {
+      checkTemp();
+      try { fs.unlinkSync(tempPath); }
+      catch {
+        if (recheckDirectory) throw Object.assign(new Error('临时文件未能撤回，请人工核对'), { code: 'IMMUTABLE_PUBLISH_UNCERTAIN' });
+      }
+    }
     if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') {
       const conflict = new Error(`不可变同步文件已存在，拒绝覆盖：${resolved}`) as Error & { statusCode?: number };
       conflict.statusCode = 409;

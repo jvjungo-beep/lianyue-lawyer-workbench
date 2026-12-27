@@ -21,32 +21,51 @@ _SECTION_TRANSITIONS = [
 ]
 _FIELD_START = r'(?:^|[\n。！？；;])[^\S\n]*'
 _SEAL_LABEL = _PARTY_SIGNATURE + r'\s*[（(]\s*' + _SIGNING + r'\s*[）)]'
-# Without a colon, require the entire suffix to consist of seal labels and blanks.
-_EXPLICIT_SIGNATURE = re.compile(_FIELD_START + _SEAL_LABEL
-                                 + r'(?:\s*[:：]|(?:[＿_—\-\s]*' + _SEAL_LABEL + r')*[＿_—\-\s:：]*$)')
-_DATE_VALUE = r'[＿_—\-\s]*(?:\d{4}\s*)?年[＿_—\-\s]*(?:\d{1,2}\s*)?月[＿_—\-\s]*(?:\d{1,2}\s*)?日[^\S\n]*'
-_DATE_ONLY = re.compile(_DATE_VALUE)
-_DATE_ENTRY = (r'(?:签署|签订|签约)日期(?:[^\S\n]*[:：])?'
-               + r'(?:' + _DATE_VALUE + r'|[^\S\n]*\d{4}[-./]\d{1,2}[-./]\d{1,2}[^\S\n]*'
-               + r'|(?:[＿_—-]|[^\S\n])*)')
-# A date can begin a row of signing fields. A punctuation mark alone is not
-# a boundary if substantive text follows it on the same line.
-_FIELD_STOP = r'(?:[。．.；;，,][^\S\n]*)?'
-_SEAL_ENTRY = _SEAL_LABEL + r'(?:[＿_—:：-]|[^\S\n])*'
-_PLACE_ENTRY = r'(?:签署|签订)地点[^\S\n]*[:：][^。．.！？；;，,：:\n]*'
-_DATE_FIELD = re.compile(_FIELD_START + _DATE_ENTRY + _FIELD_STOP
-                         + r'(?:(?:' + _DATE_ENTRY + '|' + _SEAL_ENTRY + ')' + _FIELD_STOP + ')*'
-                         + r'(?:' + _PLACE_ENTRY + _FIELD_STOP + r')?(?=\n|$)')
+_FIELD_BOUNDARY = re.compile(_FIELD_START)
+_SEAL = re.compile(_SEAL_LABEL + r'\s*[:：]?')
+_SIGN_DATE = re.compile(r'(?:签署|签订|签约)日期\s*[:：]?\s*')
+_DATE_VALUE = re.compile(r'(?:\d{4}[-./]\d{1,2}[-./]\d{1,2}|'
+                         r'[＿_—\-\s]*(?:\d{4}\s*)?年[＿_—\-\s]*(?:\d{1,2}\s*)?月[＿_—\-\s]*(?:\d{1,2}\s*)?日)')
+_PLACE = re.compile(r'(?:签署|签订|签约)地点\s*[:：]\s*')
+_PERSON = re.compile(r'(?:经办人|法定代表人|授权代表|委托代理人|签署人|签约代表)\s*[:：]\s*')
+_FIELD_VALUE = re.compile(r'[^。．.！？；;，,、：:\s]*')
+_FIELD_GAP = re.compile(r'[＿_—\-\s。．.；;，,、]*')
 _SIGNATURE_PATTERNS = _SECTION_TRANSITIONS + [
-    _EXPLICIT_SIGNATURE,
     re.compile(_FIELD_START + _PARTY_SIGNATURE +
                r'\s*(?:[（(][^）)\n]{0,30}[）)])?\s*[:：]'),
-    _DATE_FIELD,
     re.compile(_FIELD_START + r'(?:签字|签章|盖章)(?:\s*/\s*(?:签字|签章|盖章))?\s*[:：]'),
 ]
-_SIGNATURE_DETAIL = re.compile(r'^\s*(?:经办人|法定代表人|授权代表|委托代理人|签署人|签约代表|签订地点|签署地点|'
+_SIGNATURE_DETAIL = re.compile(r'^\s*(?:经办人|法定代表人|授权代表|委托代理人|签署人|签约代表|签订地点|签署地点|签约地点|'
                                r'日期|联系人|联系电话|电话|电子邮箱|通讯地址)\s*[:：]')
 _UNCLASSIFIED_FIELD = re.compile(r'^\s*[^:：。！？；;\n]{1,12}[:：][^。！？；;\n]*$')
+
+
+def _signing_fields(text, require_seal=False):
+    """Consume a complete sequence of fields in source order, regardless of which comes first."""
+    for boundary in _FIELD_BOUNDARY.finditer(text):
+        pos = boundary.end()
+        has_seal = has_date = False
+        while pos < len(text):
+            seal = _SEAL.match(text, pos)
+            label = _SIGN_DATE.match(text, pos)
+            detail = _PLACE.match(text, pos) or _PERSON.match(text, pos)
+            if seal:
+                if require_seal and seal.group().endswith(('：', ':')):
+                    return boundary  # Also flag a labelled signature with a filled-in name.
+                has_seal = True
+                pos = seal.end()
+            elif label or _DATE_VALUE.match(text, pos):
+                has_date = True
+                value = _DATE_VALUE.match(text, label.end() if label else pos)
+                pos = value.end() if value else label.end()
+            elif detail:
+                pos = _FIELD_VALUE.match(text, detail.end()).end()
+            else:
+                break  # e.g. "签署日期以最后一方盖章之日为准" is a clause.
+            pos = _FIELD_GAP.match(text, pos).end()
+        if pos == len(text) and (has_seal or (has_date and not require_seal)):
+            return boundary
+    return None
 
 
 def _signature_match(text):
@@ -55,8 +74,9 @@ def _signature_match(text):
         candidate = pattern.search(text)
         if candidate:
             candidates.append(candidate)
-    if _DATE_ONLY.fullmatch(text.strip()):
-        candidates.append(re.search(r'\S', text))
+    fields = _signing_fields(text)
+    if fields:
+        candidates.append(fields)
     return min(candidates, key=lambda item: item.start()) if candidates else None
 
 
@@ -81,19 +101,21 @@ def find_append_anchor(blocks):
     candidate = None
     for index in range(end, -1, -1):
         text = blocks[index]['text']
-        if _SIGNATURE_DETAIL.match(text):
-            continue
         match = _signature_match(text)
+        if not match and _SIGNATURE_DETAIL.match(text):
+            if candidate is not None and (_PLACE.match(text.strip()) or _PERSON.match(text.strip())):
+                candidate = (index, 0)
+            continue
         if not match:
             # Do not scan through body clauses looking for bare "甲方："
             # labels in the preamble. A broken signing area is ambiguous.
             if blocks[index].get('in_table'):
                 table = blocks[index]['block_id'].split('/', 2)[1]
-                if any(b['block_id'].startswith(f'body/{table}/') and _EXPLICIT_SIGNATURE.search(b['text'])
+                if any(b['block_id'].startswith(f'body/{table}/') and _signing_fields(b['text'], require_seal=True)
                        for b in blocks[:index]):
                     raise ValueError('签署表格与正文混排，不能确定追加位置，请核对签署区')
             if ((candidate is not None or _UNCLASSIFIED_FIELD.match(text))
-                    and any(_EXPLICIT_SIGNATURE.search(b['text']) for b in blocks[:index])):
+                    and any(_signing_fields(b['text'], require_seal=True) for b in blocks[:index])):
                 raise ValueError('签署区与正文交错，不能确定追加位置，请核对签署区')
             break
         offset = _cue_start(text, match)

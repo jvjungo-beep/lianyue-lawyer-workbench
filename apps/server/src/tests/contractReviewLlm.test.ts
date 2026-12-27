@@ -487,6 +487,10 @@ test('显式 rules 仅作为旧辅助路径仍可运行；报告与记录标注�
   const before = tempCount();
   // 旧规则引擎的真实替换修订需要命中其规则；此处只用它覆盖兼容路径的接线与标注。
   const legacyContract = await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为北京。']);
+  await assert.rejects(submitContractReview({
+    fileName: 'legacy-neutral.docx', buffer: legacyContract, role: '通用', mode: 'full-fix', reviewEngine: 'rules'
+  }), /中立双视角/);
+  assert.equal(tempCount(), before);
   const record = await submitContractReview({ fileName: 'legacy-rules.docx', buffer: legacyContract, role: '甲方', mode: 'full-fix', reviewEngine: 'rules' });
   assert.equal(record.status, 'succeeded');
   assert.equal(record.reviewEngine, 'rules');
@@ -680,6 +684,50 @@ test('初审长名为两版文件留足后缀空间，取件、原件及下载�
       assert.equal(decodeURIComponent(display), stem.slice(0, 80) + suffix);
     }
   }
+});
+
+test('通用立场贯穿分段与补审，未校验的旧预览须重做，正确确认不产生 Word', async () => {
+  const draft = baseDraft();
+  Object.assign(draft.contract_understanding as object, { our_role: '通用', summary: '甲乙双方交易设备。' });
+  draft.findings = [];
+  draft.edits = [];
+  draft.questions = [{ id: 'Q1', issue: '审查立场', ask: '您代表哪一方？', why_it_matters: '确认审查方向', related_finding_ids: [] }];
+  let biased = true;
+  let mapCalls = 0;
+  __setContractReviewCompletionForTests(async messages => {
+    const segment = messages[1].content.match(/- segment_id：(seg-\d+)；/)?.[1];
+    if (segment) {
+      mapCalls++;
+      return JSON.stringify({ segment_id: segment, segment_summary: mapCalls === 1 ? '我司应当收款' : '设备买卖', findings: [], edits: [] });
+    }
+    return draftText({ ...draft, overall_conclusion: biased ? '我司概不负责' : '双方均需明确履行期限。' });
+  });
+  const buffer = await makeContract([...LINES, ...Array(70).fill('双方按约履行。')]);
+  const submit = () => submitContractReview({ fileName: '通用合同.docx', buffer, role: '通用', mode: 'full-fix' });
+  await assert.rejects(submit(), /站边/);
+  assert.equal(mapCalls, 3);
+  biased = false;
+  const record = await submit();
+  const url = `/api/contract-reviews/${record.id}`;
+  const preview = () => app.inject({ method: 'POST', url: url + '/supplement-preview', headers: UI_HEADERS,
+    payload: { answers: [{ question_id: 'Q1', answer: '请继续通用审查' }] } });
+  biased = true;
+  assert.equal((await preview()).statusCode, 422);
+  biased = false;
+  const { previewId } = (await preview()).json();
+  const row = getDb().prepare('SELECT report_path FROM contract_reviews WHERE id = ?').get(record.id);
+  const meta = path.join(path.dirname(String(row?.report_path)), 'supplement_previews', previewId, 'preview_meta.json');
+  const saved = fs.readFileSync(meta, 'utf8');
+  const confirm = () => app.inject({ method: 'POST', url: url + '/supplement-confirm', headers: UI_HEADERS,
+    payload: { preview_id: previewId } });
+  fs.writeFileSync(meta, JSON.stringify({ ...JSON.parse(saved), validated_role: undefined }));
+  assert.equal((await confirm()).statusCode, 409);
+  fs.writeFileSync(meta, saved);
+  const confirmed = (await confirm()).json().review;
+  assert.equal(confirmed.status, 'succeeded');
+  assert.equal(confirmed.redlineAvailable, false);
+  assert.equal(confirmed.cleanAvailable, false);
+  assert.equal(confirmed.reportAvailable, true);
 });
 
 async function supplementFixture(fileName: string, answer = '验收期限为七日。') {
