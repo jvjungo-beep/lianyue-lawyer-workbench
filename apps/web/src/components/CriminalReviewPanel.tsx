@@ -245,6 +245,14 @@ export const CriminalReviewPanel: React.FC<CriminalReviewPanelProps> = ({
       )}
 
       {(operation.error || notice) && <div role="alert" className="mt-2 rounded border border-rose-200 bg-rose-50 px-2.5 py-2 text-[11px] text-rose-700">{operation.error || notice}</div>}
+      {operation.status === 'failed' && operation.run?.artifacts.length ? (
+        <div className="mt-2 text-[11px] text-amber-800">
+          本批次未完成。已保留 {operation.run.artifacts.length} 份阶段性 MD，实际覆盖 {operation.run.progress.completed}/{operation.run.progress.total} 份。
+          {operation.run.files.some(file => file.sourceInvalidated)
+            ? '续阅仅处理仍有效的原件。换件请按当前勾选重新核对并新建批次。'
+            : '可从已保存的检查点继续阅卷。'}
+        </div>
+      ) : null}
       {operation.status === 'completed' && operation.run && (
         <div className="mt-2 text-[11px] text-emerald-700">
           本批次已生成 {operation.run.artifacts.length} 份 MD；实际覆盖 {operation.run.progress.completed}/{operation.run.progress.total} 份。未读、失败和扫描件已在成果首页披露。

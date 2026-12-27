@@ -19,7 +19,7 @@ const storage = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-c
 process.env.CASE_STORAGE_ROOT = storage;
 
 const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
-const { closeDb, getDocumentPages, listDocuments } = await import('../db.js');
+const { closeDb, getDb, getDocumentPages, listDocuments } = await import('../db.js');
 const { runCaseIncrementalOcr, OCR_MANIFEST_REL } = await import('../caseOcrService.js');
 const { CriminalReviewService } = await import('../criminalReviewService.js');
 const {
@@ -421,7 +421,19 @@ for (const changed of ['PDF', 'OCR MD', 'PDF异常', 'OCR MD异常']) {
     log.length = 0;
     const second = service(true);
     await second.resume(caseId, partial.runId);
-    const current = await waitForRun(second, caseId, r => r.status === 'completed');
+    const current = await waitForRun(second, caseId, () => !second.hasActiveOperation(caseId));
+    // 原断言 completed 与换件不得报整批完成冲突。保留原有好件汇总、检查点及登记断言。
+    assert.equal(current.status, 'failed');
+    assert.equal(current.completedAt, undefined);
+    assert.equal(current.artifacts.length, 4);
+    assert.match(current.error || '', /重新预检/);
+    for (const artifact of current.artifacts) {
+      const body = fs.readFileSync(path.join(rootPath, artifact.relPath), 'utf8');
+      assert.match(body, /阶段性.*部分文件/);
+      assert.match(body, /批次状态：failed/);
+      assert.match(body, /旧检查点已失效/);
+      assert.equal(listDocuments(caseId).find(doc => doc.relPath === artifact.relPath)?.sha256, sha256(body));
+    }
     assert.deepEqual(log.map(r => JSON.parse(r.user).chunk || r.purpose), [2, 'final_synthesis']);
     assert.deepEqual(current.checkpoints, otherCheckpoints);
     const failed = current.files.find(file => file.path === source)!;
@@ -466,7 +478,9 @@ test('阶段稿后换件保留历史文件，只同步当前过程页和仍可�
     log.length = 0;
     const second = new CriminalReviewService({ parseNativePdf: nativeParser(), model: base });
     await second.resume(caseId, previous.runId);
-    const current = await waitForRun(second, caseId, r => r.status === (mixed ? 'completed' : 'failed'));
+    const current = await waitForRun(second, caseId, () => !second.hasActiveOperation(caseId));
+    assert.equal(current.status, 'failed');
+    assert.equal(current.completedAt, undefined);
     assert.equal(read(previous.outputDir + '/source-sha.json'), snapshot);
     assert.deepEqual(current.checkpoints.map(cp => cp.path), files.slice(1));
     assert.deepEqual(log.map(request => request.purpose), mixed ? ['final_synthesis'] : []);
@@ -656,7 +670,9 @@ test('M6-48 汇总等待、异常和取消均核对冻结件，旧稿不发布�
     assert.equal(read('source-sha.json'), frozen);
     if (mode === 'missing') fs.renameSync(changed + '.offline', changed);
     await next.resume(caseId, current.runId);
-    const finished = await waitForRun(next, caseId, r => r.status === 'completed');
+    const finished = await waitForRun(next, caseId, () => !next.hasActiveOperation(caseId));
+    assert.equal(finished.status, mode === 'missing' ? 'completed' : 'failed');
+    assert.equal(!!finished.completedAt, mode === 'missing');
     assert.equal(finished.checkpoints.length, current.checkpoints.length);
     assert.equal(finished.artifacts.length, 4);
     for (const artifact of finished.artifacts) {
@@ -668,8 +684,140 @@ test('M6-48 汇总等待、异常和取消均核对冻结件，旧稿不发布�
   }
 });
 
+test('M6-48 登记末次读后及提交边界换件只能撤回当批，登记中断快照可恢复', async () => {
+  const sql = getDb(), exec = sql.exec, open = fs.openSync;
+  for (const mode of ['last', 'release', 'commit', 'committed', 'stable']) {
+    const { rootPath, profile: { caseId } } = virtualCase('合成登记边界' + mode);
+    const sources = ['卷/甲.pdf', '卷/乙.pdf'];
+    const [first, last] = sources.map(p => writePdf(rootPath, p));
+    const service = new CriminalReviewService({ parseNativePdf: nativeParser(), model: immediateModel() });
+    let depth = 0, hits = 0;
+    let pending: CriminalReviewRunRecord | undefined;
+    const change = () => { if (!hits++) fs.appendFileSync(first, '新件'); };
+    fs.openSync = (file, ...args) => {
+      if (file === last && sql.isTransaction && !pending) {
+        const dir = service.status(caseId).run!.outputDir;
+        pending = JSON.parse(fs.readFileSync(path.join(rootPath, dir, '_run.json'), 'utf8'));
+        if (mode === 'last') change();
+      }
+      return open(file, ...args);
+    };
+    sql.exec = function (query) {
+      if (/^SAVEPOINT document_/.test(query)) depth++;
+      if (/^RELEASE document_/.test(query) && --depth === 0 && mode === 'release') change();
+      if (query === 'COMMIT' && mode === 'commit') change();
+      const result = exec.call(this, query);
+      if (query === 'COMMIT' && mode === 'committed') change();
+      return result;
+    };
+    try {
+      await service.start(caseId, { sourceRelativePaths: sources });
+      await waitForRun(service, caseId, () => !service.hasActiveOperation(caseId));
+    } finally { fs.openSync = open; sql.exec = exec; }
+    assert.equal(pending?.status, 'running', mode);
+    assert.deepEqual(pending.artifacts, []);
+    assert.deepEqual(pending.artifactFiles, {});
+    const run = service.status(caseId).run!;
+    assert.equal(run.runId, pending.runId);
+    const stable = mode === 'stable';
+    assert.equal(hits, stable ? 0 : 1);
+    assert.equal(run.status, stable ? 'completed' : 'failed');
+    assert.equal(run.artifacts.length, stable ? 4 : 0);
+    assert.deepEqual(run.checkpoints.map(c => c.path), stable ? sources : sources.slice(1));
+    assert.equal(listDocuments(caseId).length, stable ? 6 : 0);
+    assert.equal(allFiles(path.join(rootPath, run.outputDir)).filter(file => file.endsWith('.md')).length, stable ? 6 : 2);
+    if (!stable) assert.match(run.error || '', /重新预检/);
+  }
+});
+
+test('M6-48 排他发布和撤回均保留独立编辑，换出物与系统原件按实体区分', async () => {
+  const rename = fs.renameSync, link = fs.linkSync;
+  for (const mode of ['early', 'claim', 'publish', 'failure', 'undo', 'same', 'normal']) {
+    const { rootPath, profile: { caseId } } = virtualCase('合成独立编辑' + mode);
+    const source = '卷/笔录.pdf';
+    const pdf = writePdf(rootPath, source);
+    const other = '卷/另一件.pdf';
+    writePdf(rootPath, other);
+    let first = true;
+    const base = immediateModel();
+    const service = new CriminalReviewService({
+      parseNativePdf: nativeParser(), model: { async complete(request) {
+        if (request.purpose === 'final_synthesis' && first) throw new Error('先出阶段稿');
+        return base.complete(request);
+      } }
+    });
+    await service.start(caseId, { sourceRelativePaths: [source, other] });
+    const initial = await waitForRun(service, caseId, () => !service.hasActiveOperation(caseId));
+    const target = initial.artifactFiles.defense!;
+    const file = path.join(rootPath, target);
+    const name = path.basename(target);
+    const original = fs.readFileSync(file, 'utf8');
+    const edit = '人工核对，另有独立证言。';
+    let saved = 0, published = false, changed = false;
+    let editedInode: number | undefined;
+    const save = () => {
+      const tmp = file + '.user.tmp';
+      fs.writeFileSync(tmp, mode === 'same' ? fs.readFileSync(file) : edit, { flush: true });
+      rename(tmp, file);
+      editedInode = fs.statSync(file).ino;
+      saved++;
+    };
+    first = false;
+    if (mode === 'early') save();
+    fs.renameSync = (src, dst) => {
+      if (!saved && path.basename(String(src)) === name &&
+          (mode === 'claim' || (published && (mode === 'undo' || mode === 'same')))) save();
+      rename(src, dst);
+    };
+    fs.linkSync = (src, dst) => {
+      const leaf = path.basename(String(dst));
+      if (leaf === name && !saved && (mode === 'publish' || mode === 'failure')) save();
+      link(src, dst);
+      if (!published && leaf.startsWith(name.slice(0, -3)) && leaf.endsWith('.md')) {
+        published = true;
+        if (['failure', 'undo', 'same'].includes(mode)) {
+          fs.appendFileSync(pdf, '换件');
+          changed = true;
+        }
+      }
+    };
+    let result: CriminalReviewRunRecord;
+    try {
+      await service.resume(caseId, initial.runId);
+      result = await waitForRun(service, caseId, () => !service.hasActiveOperation(caseId));
+    } finally { fs.renameSync = rename; fs.linkSync = link; }
+    assert.equal(published, true, mode);
+    assert.equal(saved, mode === 'normal' ? 0 : 1, mode);
+    if (changed) {
+      assert.equal(result.status, 'failed', mode);
+      assert.deepEqual(result.artifacts, []);
+      assert.deepEqual(result.checkpoints.map(item => item.path), [other]);
+      await service.resume(caseId, initial.runId);
+      result = await waitForRun(service, caseId, () => !service.hasActiveOperation(caseId));
+    }
+    assert.equal(result.status, changed ? 'failed' : 'completed', mode);
+    assert.equal(result.artifacts.length, 4, mode);
+    if (mode !== 'normal') {
+      assert.equal(fs.statSync(file).ino, editedInode, mode);
+      if (mode !== 'same') assert.equal(fs.readFileSync(file, 'utf8'), edit, mode);
+      assert.match(result.artifactFiles.defense!, /系统更新/);
+    } else {
+      assert.equal(result.artifactFiles.defense, target);
+      assert.notEqual(fs.readFileSync(file, 'utf8'), original);
+      assert.equal(fs.statSync(file).nlink, 1);
+      assert.deepEqual(fs.readdirSync(path.dirname(file)).filter(name => /^\.(?:cleanup|criminal-review)-/.test(name)), []);
+    }
+    for (const item of result.artifacts) {
+      const body = fs.readFileSync(path.join(rootPath, item.relPath), 'utf8');
+      const doc = listDocuments(caseId).find(entry => entry.relPath === item.relPath)!;
+      assert.equal(doc.sha256, sha256(body));
+      assert.equal(getDocumentPages(doc.id)[0].text, body.trim());
+    }
+  }
+});
+
 test('M6-48 正式和阶段稿发布中断只撤回本次写入，恢复历史稿与登记', async () => {
-  const rename = fs.renameSync;
+  const rename = fs.renameSync, link = fs.linkSync;
   for (const mode of ['first', 'after', 'last', 'fallback-first', 'fallback-last', 'missing', 'cancel', 'history', 'state', 'edited', 'throw', 'fallback-cancel']) {
     const { rootPath, profile: { caseId } } = virtualCase('合成发布' + mode);
     const source = '卷/笔录.pdf';
@@ -694,28 +842,30 @@ test('M6-48 正式和阶段稿发布中断只撤回本次写入，恢复历史�
     let count = 0, injected = false;
     const cancelled = mode.endsWith('cancel');
     let cancel: Promise<unknown> | undefined;
-    fs.renameSync = (src, dst) => {
+    const intercept = (src: fs.PathLike, dst: fs.PathLike, publish: typeof fs.renameSync) => {
       const name = path.basename(String(dst));
       if (Object.values<string>(CRIMINAL_REVIEW_ARTIFACT_FILE_NAMES).includes(name)) count++;
       const at = mode === 'state' ? name === '_run.json' && count === 4
         : count === (mode.endsWith('first') || mode === 'after' ? 1 : 4);
-      if (injected || !at) return rename(src, dst);
+      if (injected || !at) return publish(src, dst);
       injected = true;
       assert.notEqual(service.status(caseId).run?.status, 'completed');
-      if (mode === 'after') rename(src, dst);
+      if (mode === 'after') publish(src, dst);
       if (mode === 'missing') rename(changed, changed + '.offline');
       else if (cancelled) cancel = service.cancel(caseId);
       else fs.appendFileSync(changed, '换件');
-      if (mode !== 'after') rename(src, dst);
+      if (mode !== 'after') publish(src, dst);
       if (mode === 'edited') fs.writeFileSync(dst, '人工新稿');
       if (mode === 'throw') throw new Error('模拟改名后报错');
     };
+    fs.linkSync = (src, dst) => intercept(src, dst, link);
+    fs.renameSync = (src, dst) => intercept(src, dst, rename);
     try {
       if (before.length) await service.resume(caseId);
       else await service.start(caseId, { sourceRelativePaths: [source] });
       await waitForRun(service, caseId, () => !service.hasActiveOperation(caseId));
       await cancel;
-    } finally { fs.renameSync = rename; }
+    } finally { fs.renameSync = rename; fs.linkSync = link; }
     assert.ok(injected, mode);
     const result = new CriminalReviewService({ parseNativePdf: nativeParser() }).status(caseId).run!;
     assert.equal(result.status, cancelled ? 'cancelled' : 'failed', mode);
