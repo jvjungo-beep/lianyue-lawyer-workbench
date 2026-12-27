@@ -1,10 +1,20 @@
 export const otherCase = /原审|一审|二审|另案|他案|前案|原案|关联案|其他案/;
+const noteSeparator = /[，,、；;。．.／/]/;
+const scopeWord = '(?:本案|当前案|' + otherCase.source + ')';
+const bareScope = new RegExp('^' + scopeWord + '$');
+const assertion = /(?:本栏|此处|该栏|所填|该|此)?(?:案号|法院全称|法院)?(?:即为|即是|即指|即|为|是|系|属于)/;
+const startsAssertion = new RegExp('^' + assertion.source);
+// 值内没有占位符指明分界。只从紧接案别的判断句起读，不按“另案”字样截断名称。
+const embeddedAssertion = new RegExp(assertion.source + '(?=[：:]?(?:非|不是|不属|不属于)?' + scopeWord + ')');
 
 // 只在当前栏的相邻注记内找案别。分句可先写“注、全称”等说明，再声明所指案件。
 function caseAfterSlot(after: string, label: string): boolean | undefined {
   const text = after.replace(/\s/g, '').replace(/^[）)]+/, '');
-  const grouped = /^[（(]/.test(text);
-  let begin = grouped ? 1 : 0, depth = 0;
+  let begin = 0, depth = 0;
+  while (noteSeparator.test(text[begin])) begin++;
+  let separated = begin > 0;
+  let grouped = /[（(]/.test(text[begin]);
+  if (grouped) begin++;
   for (let end = begin; end <= text.length; end++) {
     const ch = text[end];
     // 注中带自己的槽位，限定属于该槽位，不能倒推给前一栏。
@@ -17,8 +27,10 @@ function caseAfterSlot(after: string, label: string): boolean | undefined {
     }
     if (ch && !closing && !/[；;。，,／/]/.test(ch) && (grouped || !/[及与和、]/.test(ch))) continue;
     const note = text.slice(begin, end).replace(/[（()）]/g, '');
+    // “……，（原审）法院：”已另起一栏，不能让其前缀反过来改变上一栏的归属。
+    if (separated && closing && bareScope.test(note) && /^[^，,。；;：:【】（）()]+[：:【]/.test(text.slice(end + 1))) return;
     // 无括号时只认紧随字段的判断句，不能把下一个分句视为后注。
-    if (!grouped && !/^(?:本栏|此处|该栏|所填|该|此)?(?:案号|法院全称|法院)?(?:即|为|是|系|属于)/.test(note)) return;
+    if (!grouped && !startsAssertion.test(note)) return;
     const fields = note.match(/案号|法院/g);
     if (fields && !fields.some(field => label.startsWith(field))) return;
     // “所填案号系另案”等主语没有固定长度；“本案原审法院”仍有审级限制。
@@ -28,8 +40,11 @@ function caseAfterSlot(after: string, label: string): boolean | undefined {
     if (/(?:^|[：:即为是系属指]|属于)(?:本案|当前案)/.test(note)) return true;
     if (!grouped) return;
     if (closing) {
-      if (!/[（(]/.test(text[end + 1])) return;
-      end++;
+      // 说明、抄件等括注之间可有标点，后续仍须是括注或明确判断句。
+      separated = noteSeparator.test(text[end + 1]);
+      while (noteSeparator.test(text[end + 1])) end++;
+      grouped = /[（(]/.test(text[end + 1]);
+      if (grouped) end++;
     }
     begin = end + 1;
   }
@@ -87,19 +102,31 @@ export function currentCaseSlot(before: string, after: string, label: string) {
   return current;
 }
 
-/** 候选与手填值可能连带后注。从末尾按组回看，跳过案号的年份及机构名内部的括号。 */
+/** 候选与手填值可能连带后注。按外层括注和分句切分，只对匹配副本忽略空白。 */
 export function caseValueConflict(value: string, label: string) {
-  const text = value.trimEnd().replace(/[。，,；;]+$/, '').trimEnd();
-  let depth = 0, end = text.length;
-  for (let i = end - 1; i >= 0; i--) {
+  const text = value.replace(/\s/g, '');
+  let depth = 0, begin = 0;
+  for (let i = 0; i <= text.length; i++) {
     const ch = text[i];
-    if (ch === '）' || ch === ')') depth++;
-    else if (!depth) {
-      if (!/\s/.test(ch)) break;
-    } else if ((ch === '（' || ch === '(') && --depth === 0) {
-      if (caseAfterSlot(text.slice(i, end), label) === false) return true;
-      end = i;
+    const opening = ch === '（' || ch === '(';
+    if (depth) {
+      if (opening) depth++;
+      if (ch === '）' || ch === ')') depth--;
+      if (!depth) {
+        const next = text[i + 1];
+        // 排除案号年份与机构名中段的括号。结束、标点或另一条注记才是边界。
+        const boundary = !next || noteSeparator.test(next) || /[（(]/.test(next) || startsAssertion.test(text.slice(i + 1));
+        if (boundary && caseAfterSlot(text.slice(begin, i + 1), label) === false) return true;
+        begin = i + 1;
+      }
+      continue;
     }
+    if (ch && !opening && !noteSeparator.test(ch)) continue;
+    const clause = text.slice(begin, i);
+    const marker = embeddedAssertion.exec(clause);
+    if (marker && caseAfterSlot(clause.slice(marker.index), label) === false) return true;
+    begin = opening ? i : i + 1;
+    if (opening) depth++;
   }
   return false;
 }

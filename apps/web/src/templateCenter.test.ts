@@ -225,6 +225,18 @@ test('M7-21 相邻括注逐分句判定所指栏，纯异案免读且旧材料�
       from === good && to === good);
 });
 
+test('M7-21 分隔符后带自己栏名的限定只管下一栏，不遮盖或恢复前栏', () => {
+  const profile = { caseNumber: '本号', court: '本院' };
+  for (const [line, expected] of [
+    ['【案号】，（原审）法院：【法院全称】', ['本号', '']],
+    ['【法院全称】（全称）；（另案）案号：【案号】', ['本院', '']],
+    ['原审法院：【法院全称】，（本案）案号：【案号】', ['', '本号']],
+    ['【案号】（已结），（案号系另案），法院：【法院全称】', ['', '本院']],
+    ['【案号】（已结），（案号系另案），本案案号：【案号】', ['', '本号']],
+    ['【案号】，（案号系另案），法院：【法院全称】', ['', '本院']],
+  ] as const) assert.deepEqual(fieldsFor([line], profile).map(f => f.value), expected, line);
+});
+
 test('判型只采用服务端确认的 Item.docType，不被文件名覆盖', () => {
   assert.equal(docTypeOf(item('preserve', '任意自定义名称.docx')), 'preserve');
   assert.equal(docTypeOf(item('withdraw', '申请书（申请诉讼财产保全用）')), 'withdraw');
