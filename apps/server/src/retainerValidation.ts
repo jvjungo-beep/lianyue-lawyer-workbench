@@ -316,30 +316,34 @@ const explicitPercent = new RegExp(
   '百分之:?(' + riskValue + ')(?![\\d零一二三四五六七八九十百千万萬亿億点]|[.,/~～至到—–-][\\d零一二三四五六七八九十百]|[eE][+-]?\\d)' +
   '|(?<![+\\-负\\d./零一二三四五六七八九十百千万萬亿億点]|\\d,|\\d[eE])(' + riskValue + ')%', 'g');
 
-// 比例区间可共用一次单位。连接符后允许重复横线和任意限额说明，遇下一个数字或分句即止。
-// 到账、到款等是收款条件。独立期数里的第二个数也会隔开该区间与实际比例。
-const rangeConnector = /(?:[至~〜—–−―‐‑‒…-]|到(?!账|帳|帐|款|期|手|位))[^\d零一二三四五六七八九十百%,;、。；.!?！？]*/;
-const lowerEndpoint = new RegExp(/[\d零一二三四五六七八九十百]\)?%?\)? */.source + rangeConnector.source + '$');
-const upperEndpoint = new RegExp(/^\)? */.source + rangeConnector.source + /[\d零一二三四五六七八九十百]/.source);
+// 显式比例经逐项核对后用 % 占位。区间可共用单位，但独立的期数、金额会在比例前另有数字。
+// 到账、到款是收款条件。比例后还有区间连接符时，即使上界缺失也不能取下界出件。
+const rangeConnector = /(?:[至~〜−…\p{Pd}]|到(?!账|帳|帐|款|期|手|位))/u;
+const rateAtStart = new RegExp('%' + rangeConnector.source, 'u');
+const rateAtEnd = new RegExp(/(?:^|[\d零一二三四五六七八九十百])/.source + rangeConnector.source +
+  /(?:$|[^\d零一二三四五六七八九十百%,;、。；.!?！？]*%)/.source, 'u');
+const groupedNumber = new RegExp('^' + riskNumber.source + '$');
 
-// 仅在判断区间相邻性时跳过端点后成对的附注。保留原偏移，附注内的比例仍须逐一核对。
-function riskRangeText(text: string): string {
-  const pairs: Record<string, string> = { '(': ')', '[': ']', '【': '】', '〔': '〕' };
-  const stack: string[] = [];
-  let start = 0;
-  const view = text.split('');
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (pairs[c]) {
-      if (!stack.length && !/[\d零一二三四五六七八九十百%) ]/.test(view[i - 1] ?? '')) continue;
-      if (!stack.length) start = i;
-      stack.push(pairs[c]);
-    } else if (c === stack.at(-1)) {
-      stack.pop();
-      if (!stack.length) view.fill(' ', start, i + 1);
+function hasRiskRange(text: string): boolean {
+  if (!rangeConnector.test(text)) return false;
+  const isRange = (value: string) => rateAtStart.test(value) || rateAtEnd.test(value);
+  // 从内到外检查每层附注。数值分组保留端点，文字附注不隔断区间，也不吞掉其中的比例。
+  const stack: { prefix: string; quote: string }[] = [];
+  let part = '';
+  for (const c of text) {
+    const quote = c === '"' || c === "'";
+    if (/[\p{Ps}\p{Pi}<]/u.test(c) || (quote && stack.at(-1)?.quote !== c)) {
+      stack.push({ prefix: part, quote: quote ? c : '' });
+      part = '';
+    } else if (/[\p{Pe}\p{Pf}>]/u.test(c) || quote) {
+      const parent = stack.pop();
+      if (!parent || isRange(part)) return true;
+      part = parent.prefix + (part.includes('%') ? '%' : groupedNumber.test(part) ? part : '');
+    } else {
+      part += c;
     }
   }
-  return view.join('');
+  return stack.length > 0 || isRange(part);
 }
 
 /** 不从描述反推结构化比例；文字可不同，所有明确比例都须与已核实的比例相等。 */
@@ -349,13 +353,8 @@ function pureRiskDescriptionMatches(description: string, percent: number): boole
     .replace(/(百分之[0-9０-９]+(?:[.．][0-9０-９]+)?)，(?=[0-9０-９]+(?:[.．][0-9０-９]+)?[%％])/g, '$1、')
     .normalize('NFKC');
   const normalized = Array.from(compact, (c) => riskNumerals[c] ?? c).join('');
-  const rangeText = riskRangeText(normalized);
   let matches = true;
-  const remaining = normalized.replace(explicitPercent, (match: string, after: string, before: string, offset: number) => {
-    if (lowerEndpoint.test(normalized.slice(0, offset)) || upperEndpoint.test(normalized.slice(offset + match.length)) ||
-        lowerEndpoint.test(rangeText.slice(0, offset)) || upperEndpoint.test(rangeText.slice(offset + match.length))) {
-      matches = false;
-    }
+  const remaining = normalized.replace(explicitPercent, (_match: string, after: string, before: string) => {
     const value = String(after || before).replace(/[()]/g, '');
     if (/^\d/.test(value)) {
       matches &&= Number(value) === percent;
@@ -366,7 +365,8 @@ function pureRiskDescriptionMatches(description: string, percent: number): boole
     }
     return ' ';
   });
-  return matches && !/[百千万萬]分之|[%‰‱]/.test(remaining);
+  return matches && !/[百千万萬]分之|[%‰‱]/.test(remaining) &&
+    !hasRiskRange(normalized.replace(explicitPercent, '%'));
 }
 
 /** 342 全风险的结构化值在此核对。旧描述的完整比例由预检和出件共同调用原生成器解析。 */
