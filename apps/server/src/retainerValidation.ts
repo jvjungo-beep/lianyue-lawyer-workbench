@@ -324,7 +324,13 @@ function pureRiskDescriptionMatches(description: string, percent: number): boole
     .normalize('NFKC');
   const normalized = Array.from(compact, (c) => riskNumerals[c] ?? c).join('');
   let matches = true;
-  const remaining = normalized.replace(explicitPercent, (_, after, before) => {
+  const remaining = normalized.replace(explicitPercent, (match: string, after: string, before: string, offset: number) => {
+    // “3 至 5%”的单位只出现在上界，“百分之五至（七）”则只出现在下界。
+    // 只核对紧邻比例的区间端点，保留“第 1 至 3 期按 5%”等独立数字。
+    if (/[\d零一二三四五六七八九十百)]%?\)?[至到~〜—–−-]\(?$/.test(normalized.slice(0, offset)) ||
+        /^\)?[至到~〜—–−-]\(?(?:百分之:?)?\(?[\d零一二三四五六七八九十百]/.test(normalized.slice(offset + match.length))) {
+      matches = false;
+    }
     const value = String(after || before).replace(/[()]/g, '');
     if (/^\d/.test(value)) {
       matches &&= Number(value) === percent;
@@ -335,7 +341,7 @@ function pureRiskDescriptionMatches(description: string, percent: number): boole
     }
     return ' ';
   });
-  return matches && !/百分之|%/.test(remaining);
+  return matches && !/[百千万萬]分之|[%‰‱]/.test(remaining);
 }
 
 /** 342 全风险的结构化值在此核对。旧描述的完整比例由预检和出件共同调用原生成器解析。 */
@@ -427,9 +433,7 @@ export function collectRetainerFieldIssues(input: Partial<RetainerGenerateReques
   // 费用口径校验：复用共享 resolveFilingFee，保证与生成端同一套金额/比例规则。
   // 342 民事全风险由该版本独立处理，不能套用旧版两种模式的互斥校验。
   const pureRisk342 = request.contentVersion === '342' && caseType === 'civil' && request.feeType === 'pure-risk';
-  const includesCivilContract = request.documentKinds === undefined || (Array.isArray(request.documentKinds) &&
-    request.documentKinds.some((kind) => kind === 'civil_contract' || kind === 'civil_contract_org'));
-  if (pureRisk342 && hasFee && (includesCivilContract || !text(request.riskRate))) {
+  if (pureRisk342 && hasFee) {
     issues.push(...resolveRetainerPureRiskFee(request).issues);
   } else if (caseType && hasFee && !pureRisk342) {
     const feeType = request.feeType || 'fixed';

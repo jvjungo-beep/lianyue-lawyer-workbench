@@ -256,7 +256,7 @@ export async function generateRetainer342Documents(request: RetainerGenerationRe
   const structuredSemiRisk = feeType === 'semi_risk' && includesContract &&
     [request.feeAmount, request.upfrontFee, request.riskRate].some((value) => value != null && (typeof value !== 'string' || value.trim()));
   const risk = structuredSemiRisk ? resolveRetainerRiskFee(input)
-    : feeType === 'pure_risk' && (includesContract || !text(input.riskRate)) ? resolveRetainerPureRiskFee(input) : undefined;
+    : feeType === 'pure_risk' ? resolveRetainerPureRiskFee(input) : undefined;
   if (risk?.issues.length) throw new RetainerInputError(risk.issues[0].message, { fieldPaths: risk.issues });
   const feeDesc = withoutFee ? '' : risk?.feeDesc ?? feeDescForRequest(request, feeType);
   const targetDirInput = text(request.targetDir);
