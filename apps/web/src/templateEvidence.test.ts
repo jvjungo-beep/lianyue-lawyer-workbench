@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   evidence, rank, grouped, roleAt, confirmedFieldKey, nameFieldConflict, evidenceReviewReducer, type EvidenceReviewState,
 } from './templateEvidence';
-import { confirmedSourceMatches, fieldsFor } from './templateCenter';
+import { confirmedSourceMatches, fieldsFor, sourceScopeMatches } from './templateCenter';
 const src = [{ name: '材料', text: '〔第 2 页〕 甲公司与乙公司，案号001，备选号002' }];
 test('reject invented quotes and ungrounded values, never copy guessed dates', () => {
   const rows = [
@@ -198,6 +198,35 @@ test('M7-24 序号、性别注记与连写姓名标签保留完整角色，提�
   }
   for (const head of ['再审申请人姓名：', '（二）反诉原告：', '申请人（签字）：', '被申请人姓名：委托代理人：'])
     assert.equal(fieldsFor([head + '【姓名】'])[0].role, '', head);
+});
+
+test('M7-21/24 紧邻角色的案别限定不能丢失，材料中的角色标签也不属于姓名', () => {
+  const lines = ['申请人：【姓名】'];
+  const fields = fieldsFor(lines);
+  for (const prefix of ['本案', '（本案）', '当前案', '（二）本案', '本案（二）']) {
+    for (const role of ['申\n请人', '被\n申请人']) {
+      const text = prefix + role + '：乙';
+      for (const value of ['乙', text]) {
+        const raw = JSON.stringify([{ index: 0, source: 0, quote: text, value }]);
+        const matches = value === '乙' && role === '申\n请人';
+        const old = { key: '申请人/姓名', docId: '一', text, value, quote: text, location: '页' };
+        assert.equal(evidence(raw, [{ name: '材料', text }], ['姓名'], fields, () => true).length, Number(matches), text);
+        for (const origin of [undefined, { lines, index: 0 }])
+          assert.equal(confirmedSourceMatches({ ...old, origin }, text, fields, 0), matches, text);
+      }
+    }
+  }
+  const hit = { value: '乙', quote: '申请人：乙' };
+  for (const prefix of ['另案', '（另案）', '原审', '本案', '（本案）']) {
+    const [field] = fieldsFor([prefix + lines[0]]);
+    assert.equal(field.role, '申请人');
+    assert.equal(sourceScopeMatches(field, hit.quote, hit), prefix.includes('本案'));
+    assert.equal(field.reuseKey, prefix.includes('本案') ? '申请人/姓名' : '');
+  }
+  assert.deepEqual(fieldsFor(['另案（申请人：【姓名】，被申请人：【姓名】），本案申请人：【姓名】'])
+    .map(f => [f.role, f.reuseKey]), [['申请人', ''], ['被申请人', ''], ['申请人', '申请人/姓名']]);
+  assert.deepEqual(fieldsFor(['另案申请人：【姓名】，本案被申请人：【姓名】']).map(f => f.reuseKey), ['', '被申请人/姓名']);
+  assert.deepEqual(fieldsFor(['另案申请人：【姓名】（另案），被申请人：【姓名】']).map(f => f.reuseKey), ['', '']);
 });
 
 test('材料实际变化使旧候选引用失效，迟到的旧材料结果不得写回', () => {

@@ -3,6 +3,10 @@ import { DRAFTING_PARTY_ROLES, DRAFTING_PARTY_ROLE_PATTERN, draftingRoleText, dr
 export type Source = { name: string; text: string; docId?: string };
 export type Hit = { index: number; value: string; quote: string; location: string; source: number };
 export const TEMPLATE_PARTY_ROLES = DRAFTING_PARTY_ROLES;
+export const otherCase = /原审|一审|二审|另案|他案|前案|原案|关联案|其他案/;
+const caseWord = '(?:本案|当前案|' + otherCase.source + ')';
+const casePrefix = '(?:' + caseWord + '|[（(]\\s*' + caseWord + '\\s*[）)])\\s*';
+const caseNote = new RegExp('[（(]' + caseWord + '[）)]', 'g');
 const numeral = '[一二三四五六七八九十百零〇0-9０-９]{1,6}';
 const numberNote = '[（(]\\s*' + numeral + '\\s*[）)]';
 const identityKind = '(?:自然人|法人|非法人组织|男|女)';
@@ -15,20 +19,26 @@ const nameLabels = '姓名|名称|姓名或名称|姓名或者名称|单位名�
 const nameLabel = new RegExp('^(?:' + nameLabels + ')$');
 const labelPrefix = '(?:(' + nameLabels + ')\\s*[：:]\\s*)?';
 // 序号是角色的边界。角色后的标注和姓名栏名是格式，不应让“被申请人姓名”丢失角色。
-const roleHead = rolePrefix + '(' + DRAFTING_PARTY_ROLE_PATTERN + ')\\s*' + roleNumber + partyNote
+const roleHead = '(?:' + rolePrefix + casePrefix + ')?' + rolePrefix
+  + '(' + DRAFTING_PARTY_ROLE_PATTERN + ')\\s*' + roleNumber + partyNote
   + '(?:(' + nameLabels + ')\\s*[：:]\\s*|[：:]\\s*' + partyNote + labelPrefix + ')';
 const leadingRole = new RegExp('^' + roleHead + '【');
+const embeddedRole = new RegExp('^' + roleHead);
 const adjacentRole = new RegExp(roleHead + '$');
+const explicitScope = new RegExp(casePrefix);
 const connector = '(?:[、，,]?(?:以及|及|与|和)|[、，,])';
 const afterParty = new RegExp('】' + partyNote + '(?:' + connector + partyNote + ')?$');
 const parallelName = new RegExp('^' + partyNote + '(?:' + connector + '|[；;／/])' + partyNote + labelPrefix + '$');
 
 // 只检查两个相邻占位之间的连接词和身份短注，代理人、一般说明和独立栏位均会中断。
 export function joinsPartyNames(between: string, nextRole: string, label: string) {
-  const gap = nextRole ? between.replace(adjacentRole, '') : between;
+  // 明示新角色及案别时重新按该栏判断，不沿用逗号前一人的案件。
+  const next = nextRole && adjacentRole.exec(between);
+  if (next && explicitScope.test(next[0])) return false;
+  const gap = next ? between.slice(0, next.index) : between;
   if (nextRole && /[；;／/]/.test(gap)) return false;
   // 仅两个连续名称栏时，斜线等也不能证明首人是唯一主体。保留两栏供核对。
-  const match = parallelName.exec(gap.replace(/\s/g, '').replace(/[（(](?:本案|当前案)[）)]/g, ''));
+  const match = parallelName.exec(gap.replace(/\s/g, '').replace(caseNote, ''));
   return !!match && (!match[1] || match[1] === label);
 }
 export function roleAt(line: string) {
@@ -44,7 +54,7 @@ export function roleBefore(line: string, offset: number) {
   const label = match[2] || match[3];
   if (label && line[offset] === '【' && label !== line.slice(offset).match(/^【\s*([^【】]+?)\s*】/)?.[1]) return '';
   const left = before.slice(0, match.index);
-  if (left && !/[\s，,。；;、：:]$/.test(left) && !afterParty.test(left.replace(/\s/g, ''))) return '';
+  if (left && !/[\s，,。；;、：:（(]$/.test(left) && !afterParty.test(left.replace(/\s/g, ''))) return '';
   return draftingRoleText(match[1]);
 }
 
@@ -68,6 +78,8 @@ export function isPartyNameLabel(label: string) {
 export function nameFieldConflict(fields: Field[], index: number, value: string) {
   const field = fields[index];
   if (!field || (!isPartyNameLabel(field.label) && field.label !== field.role + '姓名') || !/[：:]/.test(value)) return '';
+  const role = embeddedRole.exec(value.trimStart());
+  if (role) return draftingRoleText(role[1]);
   const labels = new Map(identityLabels.map(label => [label, label]));
   for (const other of fields) {
     if (other !== field && other.row === field.row) labels.set(other.label.replace(/\s/g, ''), other.label);
@@ -150,7 +162,8 @@ export function evidence(
     if (where < 0) continue;
     const role = fields[r.index]?.role;
     const sourceRole = role && roleBefore(s.text, where + q.indexOf(v));
-    if (sourceRole && sourceRole !== role) continue;
+    // 模板已提供角色，即使按整段填写也不能再把材料里的角色标签当成人名写入。
+    if ((sourceRole && sourceRole !== role) || (role && embeddedRole.test(v))) continue;
     if (nameFieldConflict(fields, r.index, v) && !wholeIdentity(r.index)) continue;
     const page = s.text
       .slice(0, where)

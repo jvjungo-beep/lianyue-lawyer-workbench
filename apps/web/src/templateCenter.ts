@@ -6,7 +6,7 @@ import {
 } from '@litigation/shared';
 import type { Item } from './api/templateCenter';
 import { category } from './personalStyle';
-import { confirmedFieldKey, isPartyNameLabel, joinsPartyNames, roleBefore, type Hit } from './templateEvidence';
+import { confirmedFieldKey, isPartyNameLabel, joinsPartyNames, otherCase, roleBefore, type Hit } from './templateEvidence';
 
 /** @deprecated 新组件应使用 docTypeOf(item)，名称推断仅保留给尚未接线的旧组件。 */
 export function kindOf(name: string) {
@@ -68,8 +68,6 @@ export function styleKind(item: Pick<Item, 'id' | 'name' | 'docType'>): string {
   const recognized = category(item.name);
   return recognized === '未分类' ? `template:${item.id}` : recognized;
 }
-
-const otherCase = /原审|一审|二审|另案|他案|前案|原案|关联案|其他案/;
 
 // 只在当前栏的相邻注记内找案别。分句可先写“注、全称”等说明，再声明所指案件。
 function caseAfterSlot(after: string, label: string): boolean | undefined {
