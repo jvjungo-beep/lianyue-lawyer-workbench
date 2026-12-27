@@ -932,3 +932,39 @@ test('M5-40 仅传全风险旧描述时，预检先完整解析再给出写档�
     }
   }
 });
+
+test('M5-40 全风险不得截取区间上界或忽略另列的比例，保留等值和不相关的数字区间', async () => {
+  for (const [partyType, kind] of [['individual', 'civil_contract'], ['organization', 'civil_contract_org']]) {
+    const ctx = fixture();
+    const req = { ...letter, contentVersion: '342', partyType, documentKinds: [kind], feeType: 'pure-risk', riskRate: '5' };
+    for (const feeDesc of ['回款3至5%', '回款3～5％', '按回款额的3—5%', '回款的四到五%', '（叁）至（伍）％',
+      '3至百分之五', '百分之伍至（柒）', '回款5%另计千分之二', '回款5％加2‰', '另按万分之三，回款5%']) {
+      const input = { ...req, feeDesc };
+      const check = (await ctx.validate({ ...input, includeIntakeProfile: true })).json();
+      assert.equal(check.ok, false, feeDesc);
+      assert.equal(check.issues[0].field, 'feeDesc');
+      assert.equal(check.intakeProfile, undefined);
+      assert.equal(check.target, undefined);
+      const result = await ctx.generate(input);
+      assert.equal(result.statusCode, 400, result.body);
+      assert.equal(result.json().fieldPaths[0].field, 'feeDesc');
+      assert.equal(result.json().message, check.issues[0].message);
+    }
+    for (const kind of ['law_firm_letter', 'client_checklist']) {
+      const input = { ...req, documentKinds: [kind], feeDesc: '按3至5%收费' };
+      assert.equal((await ctx.validate(input)).json().issues[0].field, 'feeDesc');
+      assert.equal((await ctx.generate(input)).statusCode, 400);
+    }
+    ctx.untouched();
+    for (const feeDesc of ['回款第1至3期按5%收费', '按回款的（５）％，即百分之伍。', '回款5%，次笔（5）%']) {
+      const input = { ...req, feeDesc };
+      assert.equal((await ctx.validate(input)).json().ok, true);
+      const result = await ctx.generate(input);
+      assert.equal(result.statusCode, 200, result.body);
+      const { files, recordId } = result.json();
+      const doc = await mammoth.extractRawText({ path: path.join(ctx.rootPath, files[0].relPath) });
+      assert.match(doc.value, /实际回款总额的5%/);
+      assert.equal(ctx.records().find((row) => row.id === recordId)?.inputsSnapshot.feeDesc, '5%');
+    }
+  }
+});
