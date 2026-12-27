@@ -39,6 +39,10 @@ const docs = ['doc_10000001', 'doc_retainer_10000002'].map((id, i) => ({
   id, caseId: 'case_a', relPath: '合成' + i + '.docx', updatedAt: 'v1',
   sha256: String(i).repeat(64), fileName: '合成' + i + '.docx', ext: '.docx'
 }));
+const txtDoc = {
+  id: 'doc_10000003', caseId: 'case_a', relPath: '合成说明.txt', updatedAt: 'v1',
+  sha256: '3'.repeat(64), fileName: '合成说明.txt', ext: '.txt'
+};
 const files = await Promise.all(docs.map(doc => Packer.toBuffer(
   new Document({ sections: [{ children: [new Paragraph(doc.fileName)] }] })
 )));
@@ -57,25 +61,27 @@ const server = createServer(async (req, res) => {
     await new Promise(resolve => { completeRetry = resolve; });
     return res.end(JSON.stringify({ document: { ...docs[1], sha256: 'c'.repeat(64), updatedAt: 'v3' }, pages: [] }));
   }
-  const i = docs.findIndex(d => url.pathname.startsWith('/api/documents/' + d.id + '/'));
+  const allDocs = [...docs, txtDoc];
+  const i = allDocs.findIndex(d => url.pathname.startsWith('/api/documents/' + d.id + '/'));
   if (i < 0) return res.writeHead(404).end();
   if (url.pathname.endsWith('/docx-preview')) return res.end(files[i]);
   res.setHeader('Content-Type', 'application/json');
   res.setHeader('Cache-Control', 'no-store');
   if (req.method === 'PUT') {
-    const gate = responses.get(docs[i].id);
+    const gate = responses.get(allDocs[i].id);
     if (!gate) return res.writeHead(500).end();
-    responses.delete(docs[i].id);
+    responses.delete(allDocs[i].id);
     res.writeHead(gate.status);
     res.flushHeaders();
     await gate.released;
     return res.end(JSON.stringify(gate.status === 200
       ? { document: gate.document, pages: [], formatNotice: '合成回执' }
+      : gate.status === 500 && i !== 1 ? { code: 'ERR_SQLITE_ERROR', message: '合成页登记失败' }
       : gate.status === 500
         ? { code: 'RETAINER_EDIT_INDEX_FAILED', retainerEditReceipt: 'receipt-a', message: '手续编辑稿已写入磁盘，原件已备份，索引登记失败，请核对后重新登记。' }
         : { message: '合成冲突' }));
   }
-  res.end(JSON.stringify({ pages: [], text: docs[i].fileName, sourceSha: docs[i].sha256, formatNotice: '' }));
+  res.end(JSON.stringify({ pages: [], text: allDocs[i].fileName, sourceSha: allDocs[i].sha256, formatNotice: '' }));
 });
 const browser = await chromium.launch({
   executablePath: process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -184,7 +190,7 @@ try {
   await failCurrent();
   assert(await save.isEnabled());
   assert.equal(await field.inputValue(), '甲重入新稿');
-  assert.match(await page.locator('.preview-pane').innerText(), /保存未写入.*合成冲突.*当前草稿仍保留/);
+  assert.match(await page.locator('.preview-pane').innerText(), /保存冲突.*合成冲突.*当前草稿仍保留.*核对磁盘文件/);
   assert.deepEqual(errors, []);
   const failIndex = await holdSave(updated, 500);
   await failIndex();
@@ -215,6 +221,46 @@ try {
   assert.deepEqual(await page.evaluate(() => window.saved), [plain.id]);
   assert.equal(await page.evaluate(() => window.versions[0].updatedAt), 'v3');
   assert.deepEqual(errors, []);
+  const failPlain = await holdSave(plain, 500);
+  await failPlain();
+  const plainNotice = await page.locator('.preview-pane').innerText();
+  assert.match(plainNotice, /保存结果未确定.*合成页登记失败.*当前草稿仍保留.*可能已写入.*未完成登记.*核对.*磁盘/);
+  assert.doesNotMatch(plainNotice, /保存未写入|已写入磁盘|重新登记|。。/);
+  assert.equal(await retry.count(), 0);
+  assert.equal(retries.length, 1);
+  assert.equal(await field.inputValue(), '乙仍在编辑');
+  assert.deepEqual(errors, []);
+
+  await page.evaluate(d => window.show(d), txtDoc);
+  await page.locator('.preview-pane').getByText(txtDoc.fileName, { exact: true }).first().waitFor();
+  await mode.selectOption('editor');
+  const txtField = page.getByLabel('纯文本编辑');
+  await page.waitForFunction(text => document.querySelector('textarea[aria-label="纯文本编辑"]')?.value === text, txtDoc.fileName);
+  await txtField.fill('非手续TXT751');
+  const txtSave = page.getByLabel('保存纯文本');
+  const txtUrl = 'http://127.0.0.1:' + server.address().port + '/api/documents/' + txtDoc.id + '/text-content';
+  let releaseTxt;
+  responses.set(txtDoc.id, { status: 500, document: txtDoc, released: new Promise(resolve => { releaseTxt = resolve; }) });
+  const txtSent = page.waitForRequest(txtUrl);
+  const txtResponse = page.waitForResponse(r => r.url() === txtUrl && r.request().method() === 'PUT');
+  await txtSave.click();
+  const txtRequest = await txtSent;
+  assert.equal(txtRequest.method(), 'PUT');
+  assert.deepEqual(txtRequest.postDataJSON(), { text: '非手续TXT751', expectedSha: txtDoc.sha256 });
+  assert(await txtSave.isDisabled());
+  releaseTxt();
+  assert.equal((await txtResponse).status(), 500);
+  await (await txtResponse).finished();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const txtNotice = await page.locator('.preview-pane').innerText();
+  assert.match(txtNotice, /保存结果未确定.*合成页登记失败.*当前草稿仍保留.*可能已写入.*未完成登记.*核对.*磁盘/);
+  assert.doesNotMatch(txtNotice, /保存未写入|已写入磁盘|重新登记|。。/);
+  assert.equal(await retry.count(), 0);
+  assert.equal(retries.length, 1);
+  assert.equal(await txtField.inputValue(), '非手续TXT751');
+  assert.ok((await page.evaluate(() => window.notices)).some(n => n.includes('文本保存失败') && !n.includes('已写入磁盘') && !n.includes('重新登记')));
+  assert.deepEqual(errors, []);
+  console.log('通过 普通 Word 与 TXT 写入结果未确定时保留草稿和人工核对提示');
   console.log('通过 手动确认、等待登记时切件和迟到回执');
   console.log('通过 手续落盘后登记失败保留草稿与核对提示');
   console.log('通过 双件保存、重入、迟到成功与冲突、当前冲突保留草稿');

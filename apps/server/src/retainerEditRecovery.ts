@@ -9,6 +9,43 @@ import { caseEvents } from './caseManager.js';
 import type { ParsedDocumentResult } from './docParser.js';
 import type { parseDocumentForUse } from './documentAccess.js';
 import { syncFileIdentity } from './nutstoreGuard.js';
+import { readLegacyTemplateGenerationRecords, templateGenerationRecordsDir, type UnverifiedLegacyLink } from './templateRegistry.js';
+
+// 仅用于选择保存失败提示。旧号须有同案、同路径的原批链接或已有凭据，不能按文件名推断或在这里回填。
+// 直接核对原始链接归属，不能借列表可展示性（名称、角色、摘要）判断，否则残缺旧明细会退回普通错误。
+export function isRetainerEditFailure(documentId: string): boolean {
+  if (/^doc_retainer_[a-f0-9]{8}$/.test(documentId)) return true;
+  if (!/^doc_[a-f0-9]{8}$/.test(documentId)) return false;
+  try {
+    const doc = getDocument(documentId);
+    if (!doc || doc.ext.toLowerCase() !== '.docx') return false;
+    const key = (rel: string) => rel.replaceAll('\\', '/').normalize('NFC');
+    const rel = key(doc.relPath);
+    if (getDb().prepare('SELECT 1 FROM retainer_download_evidence WHERE document_id=? AND case_id=? AND rel_path=?')
+      .get(documentId, doc.caseId, rel)) return true;
+    const root = getCaseRow(doc.caseId)?.rootPath;
+    if (!root) return false;
+    const link = '/api/documents/' + documentId + '/raw?download=1';
+    const exact = (item: unknown) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+      const { downloadUrl, relPath } = item as { downloadUrl?: unknown; relPath?: unknown };
+      return downloadUrl === link && typeof relPath === 'string' && key(relPath) === rel;
+    };
+    const rows = getDb().prepare('SELECT output_files_json FROM template_generation_records WHERE case_id=?')
+      .all(doc.caseId) as Array<{ output_files_json: unknown }>;
+    for (const row of rows) {
+      let items: unknown;
+      try { items = JSON.parse(String(row.output_files_json)); } catch { continue; }
+      if (Array.isArray(items) && items.some(exact)) return true;
+    }
+    if (!fs.existsSync(templateGenerationRecordsDir(root)) || verifyCaseDirectory(doc.caseId).rootPath !== root) return false;
+    const unverifiedLinks: UnverifiedLegacyLink[] = [];
+    const legacy = readLegacyTemplateGenerationRecords(doc.caseId, root, [], { separate: true, unverifiedLinks });
+    return legacy.some(record => record.outputFiles.some(exact)) || unverifiedLinks.some(exact);
+  } catch {
+    return false;
+  }
+}
 
 type Receipt = {
   token: string;

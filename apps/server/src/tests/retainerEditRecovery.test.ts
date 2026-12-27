@@ -15,6 +15,8 @@ const { createLawyer } = await import('../lawyerService.js');
 const { generateRetainerDocuments } = await import('../retainerService.js');
 const { generateRetainer342Documents } = await import('../retainer342Service.js');
 const { getDb, getDocument, getDocumentPages } = await import('../db.js');
+const { registerCaseFile } = await import('../wordEditor.js');
+const { templateGenerationRecordsDir } = await import('../templateRegistry.js');
 const { registerSystemRoutes } = await import('../routes/system.js');
 const app = Fastify();
 app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
@@ -33,7 +35,7 @@ after(async () => {
 });
 
 let seq = 0;
-async function failedEdit(office: boolean, generate = generateRetainerDocuments) {
+async function letter(generate: typeof generateRetainerDocuments) {
   const { rootPath, profile: { caseId } } = createNewCase({ caseName: '合成登记案' + ++seq, businessCategory: 'civil',
     causeOfAction: '买卖合同纠纷', stage: '一审', ourParties: [{ name: '合成甲', aliases: [] }],
     opponentParties: [{ name: '合成乙', aliases: [] }] });
@@ -52,6 +54,158 @@ async function failedEdit(office: boolean, generate = generateRetainerDocuments)
   const prior = getDocument(documentId)!;
   const source = path.join(rootPath, prior.relPath);
   const register = '/api/cases/' + caseId + '/register-file';
+  return { prior, documentId, rootPath, register, source, base };
+}
+
+test('M5-27、33 备份路径异常时两版手续的正文和格式保存不回传本机路径，不签发登记回执', async () => {
+  for (const generate of [generateRetainerDocuments, generateRetainer342Documents]) {
+    const { prior, documentId, rootPath, source, base } = await letter(generate);
+    const backup = path.join(rootPath, '.litigation_index', 'word-backups');
+    fs.writeFileSync(backup, '合成占位文件', { flag: 'wx' });
+    const snapshot = () => ({
+      source: fs.readFileSync(source), backup: fs.readFileSync(backup),
+      doc: getDocument(documentId), pages: getDocumentPages(documentId),
+      evidence: sql.prepare('SELECT * FROM retainer_download_evidence WHERE document_id=?').all(documentId),
+      batches: sql.prepare('SELECT * FROM template_generation_records WHERE case_id=?').all(prior.caseId)
+    });
+    const before = snapshot();
+    for (const office of [false, true]) {
+      const response = office
+        ? await app.inject({ method: 'PUT', url: base + '/superdoc-file', payload: await pack('独立格式稿'),
+          headers: { 'content-type': 'application/octet-stream', 'x-source-sha': prior.sha256 } })
+        : await app.inject({ method: 'PUT', url: base + '/word-content', payload: { text: '独立正文稿', expectedSha: prior.sha256 } });
+      assert.equal(response.statusCode, 500);
+      assert.deepEqual(snapshot(), before);
+      assert.ok(!response.body.includes(path.basename(rootPath)));
+      assert.doesNotMatch(response.body, /word-backups|retainerEditReceipt|RETAINER_EDIT_|stack|已写入磁盘/);
+      assert.match(response.json().message, /保存失败.*备份/);
+    }
+  }
+});
+
+test('M5-27、33 未先列批次时按明确原批链接脱敏，残缺或错摘摘要仍保护，另号链接与普通件保留原契约', async () => {
+  const backup = (rootPath: string) => {
+    fs.mkdirSync(path.join(rootPath, '.litigation_index'), { recursive: true });
+    fs.writeFileSync(path.join(rootPath, '.litigation_index', 'word-backups'), '合成占位文件', { flag: 'wx' });
+  };
+  for (const variant of ['missing', 'bad', 'other']) {
+    for (const source of ['sqlite', 'json']) {
+      const { prior, documentId, rootPath, source: filePath, base } = await letter(generateRetainerDocuments);
+      const row = sql.prepare('SELECT * FROM template_generation_records WHERE case_id=?').get(prior.caseId) as {
+        id: string; case_id: string; output_files_json: string;
+        template_snapshot_json: string; inputs_snapshot_json: string; created_at: string;
+      };
+      const output = (JSON.parse(row.output_files_json) as Array<Record<string, unknown>>)
+        .find(item => item.relPath === prior.relPath)!;
+      assert.ok(output);
+      assert.equal(output.downloadUrl, '/api/documents/' + documentId + '/raw?download=1');
+      const items = [variant === 'missing'
+        ? { relPath: prior.relPath, downloadUrl: output.downloadUrl }
+        : variant === 'bad'
+          ? { ...output, sha256: 'bad' }
+          : { ...output, downloadUrl: String(output.downloadUrl).replace(documentId, 'doc_ffffffff') }];
+      if (source === 'sqlite') {
+        sql.prepare('UPDATE template_generation_records SET output_files_json=? WHERE id=?')
+          .run(JSON.stringify(items), row.id);
+      } else {
+        sql.prepare("UPDATE template_generation_records SET output_files_json='[]' WHERE id=?").run(row.id);
+        const dir = templateGenerationRecordsDir(rootPath);
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, 'synth.json'), JSON.stringify({
+          id: row.id, caseId: row.case_id,
+          templateSnapshot: JSON.parse(row.template_snapshot_json),
+          inputsSnapshot: JSON.parse(row.inputs_snapshot_json),
+          outputFiles: items, createdAt: row.created_at
+        }));
+      }
+      backup(rootPath);
+      const backupPath = path.join(rootPath, '.litigation_index', 'word-backups');
+      const snapshot = () => ({
+        source: fs.readFileSync(filePath), backup: fs.readFileSync(backupPath),
+        doc: getDocument(documentId), pages: getDocumentPages(documentId),
+        batches: sql.prepare('SELECT * FROM template_generation_records WHERE case_id=? ORDER BY id').all(prior.caseId)
+      });
+      const before = snapshot();
+      for (const office of [false, true]) {
+        const response = office
+          ? await app.inject({ method: 'PUT', url: base + '/superdoc-file', payload: await pack('独立格式稿'),
+            headers: { 'content-type': 'application/octet-stream', 'x-source-sha': prior.sha256 } })
+          : await app.inject({ method: 'PUT', url: base + '/word-content', payload: { text: '独立正文稿', expectedSha: prior.sha256 } });
+        assert.equal(response.statusCode, 500);
+        assert.deepEqual(snapshot(), before);
+        assert.ok(!response.body.includes('retainerEditReceipt'));
+        if (variant === 'other') {
+          // 明确指向另一号的原批链接不归本件；未归本件的普通错误保持原 Fastify 行为。
+          assert.doesNotMatch(response.body, /手续文件保存失败/);
+          assert.ok(response.body.includes(rootPath));
+        } else {
+          assert.ok(!response.body.includes(rootPath));
+          assert.doesNotMatch(response.body, /word-backups|retainerEditReceipt|RETAINER_EDIT_|stack|已写入磁盘/);
+          assert.equal(response.json().code, 'ENOTDIR');
+          assert.match(response.json().message, /保存失败.*备份/);
+        }
+      }
+    }
+  }
+  const { rootPath, profile: { caseId } } = createNewCase({ caseName: '合成普通对照案' + ++seq, businessCategory: 'civil',
+    causeOfAction: '买卖合同纠纷', stage: '一审', ourParties: [{ name: '合成甲', aliases: [] }],
+    opponentParties: [{ name: '合成乙', aliases: [] }] });
+  const relPath = '普通/对照.docx';
+  fs.mkdirSync(path.join(rootPath, '普通'), { recursive: true });
+  fs.writeFileSync(path.join(rootPath, relPath), await pack('合成普通原件'));
+  const { document } = await registerCaseFile(caseId, relPath, { previewOnly: true });
+  backup(rootPath);
+  const base = '/api/documents/' + document.id;
+  for (const office of [false, true]) {
+    const response = office
+      ? await app.inject({ method: 'PUT', url: base + '/superdoc-file', payload: await pack('独立格式稿'),
+        headers: { 'content-type': 'application/octet-stream', 'x-source-sha': document.sha256 } })
+      : await app.inject({ method: 'PUT', url: base + '/word-content', payload: { text: '独立正文稿', expectedSha: document.sha256 } });
+    assert.equal(response.statusCode, 500);
+    assert.equal(response.json().code, 'ENOTDIR');
+    assert.ok(response.body.includes(rootPath));
+    assert.doesNotMatch(response.body, /手续文件保存失败|retainerEditReceipt/);
+  }
+});
+
+test('M5-27、33 手续保存的 409 冲突与 503 下载依据不可用保持原契约', async () => {
+  const { rootPath, base } = await letter(generateRetainer342Documents);
+  const conflict = await app.inject({ method: 'PUT', url: base + '/word-content',
+    payload: { text: '独立正文稿', expectedSha: 'd'.repeat(64) } });
+  assert.equal(conflict.statusCode, 409);
+  assert.equal(conflict.json().code, 'DOCUMENT_CHANGED');
+  assert.match(conflict.json().message, /已在别处修改/);
+  assert.ok(!conflict.body.includes(rootPath));
+  assert.ok(!conflict.body.includes('retainerEditReceipt'));
+
+  const legacy = await letter(generateRetainerDocuments);
+  const before = {
+    source: fs.readFileSync(legacy.source),
+    doc: getDocument(legacy.documentId),
+    pages: getDocumentPages(legacy.documentId)
+  };
+  sql.prepare('INSERT INTO retainer_download_evidence(case_id, document_id, rel_path, sha256) VALUES (?,?,?,?)')
+    .run(legacy.prior.caseId, legacy.documentId, legacy.prior.relPath, legacy.prior.sha256);
+  sql.exec('PRAGMA query_only = ON');
+  let unavailable;
+  try {
+    unavailable = await app.inject({ method: 'PUT', url: legacy.base + '/superdoc-file', payload: await pack('独立格式稿'),
+      headers: { 'content-type': 'application/octet-stream', 'x-source-sha': legacy.prior.sha256 } });
+  } finally {
+    sql.exec('PRAGMA query_only = OFF');
+  }
+  assert.equal(unavailable.statusCode, 503);
+  assert.equal(unavailable.json().code, 'RETAINER_EVIDENCE_UNAVAILABLE');
+  assert.match(unavailable.json().message, /下载依据/);
+  assert.ok(!unavailable.body.includes(legacy.rootPath));
+  assert.ok(!unavailable.body.includes('retainerEditReceipt'));
+  assert.deepEqual(fs.readFileSync(legacy.source), before.source);
+  assert.deepEqual(getDocument(legacy.documentId), before.doc);
+  assert.deepEqual(getDocumentPages(legacy.documentId), before.pages);
+});
+
+async function failedEdit(office: boolean, generate = generateRetainerDocuments) {
+  const { prior, documentId, rootPath, register, source, base } = await letter(generate);
   const bytes = await pack('第一次独立稿');
   reject();
   const failed = await (office
