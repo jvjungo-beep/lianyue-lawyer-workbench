@@ -67,57 +67,43 @@ def _parse_chinese_rate(text):
     if whole < 0:
         fail('无法识别中文百分比')
     frac = parts[1] if len(parts) == 2 else ''
-    if frac and not re.fullmatch(r'[零一二三四五六七八九]+', frac):
+    if len(parts) == 2 and not re.fullmatch(r'[零一二三四五六七八九]{1,2}', frac):
         fail('小数百分比格式错误')
     mapping = '零一二三四五六七八九'
     return str(whole) + ('.' + ''.join(str(mapping.index(c)) for c in frac) if frac else '')
 
 
+class FeeDescriptionError(ValueError):
+    pass
+
+
+# 旧接口没有结构化金额。只接受完整的一笔前期费和一个比例，不能跳过无法解释的字。
+_AMOUNT = (r'(?:前期(?:律师费|费用|费)?\s*)?(?P<amount>(?:人民币\s*)?[￥¥]?\s*'
+           r'(?:[0-9]{1,3}(?:[,，][0-9]{3})+|[0-9]+)(?:\.[0-9]{1,2})?\s*万?\s*元?)'
+           r'\s*(?:人民币)?\s*整?')
+_JOIN = r'(?:[，,](?![0-9])|[、；;＋+]|(?:另|再)?加上?|并|另计|另收|及|与|和|(?=按|执行回款|回款|实际回款))'
+_RATE = (r'(?:按(?:照)?\s*)?(?:(?:执行|实际)?回款(?:总金额|金额|总额|额)?的?\s*)?'
+         r'(?:(?P<number>[0-9]+(?:\.[0-9]{1,2})?)\s*%|百分之(?P<written>[零〇一二两三四五六七八九十百点]+))'
+         r'\s*(?:收费|计取|收取|风险)?[。.]?')
+
+
 def parse_fee_342(desc, fee_type, *, contract=True):
     s = str(desc or '').strip().replace('％', '%').replace('萬', '万')
     if fee_type == 'fixed':
-        # 固定收费是完整金额，不能从带未知单位的描述中截取一个数字。
         return {**_money(s), 'risk_rate': '百分之___（___%）'}
-    numeric = re.findall(r'(\d+(?:\.\d+)?)\s*%', s)
-    chinese = re.findall(r'百分之([零〇一二两三四五六七八九十百点\d.]+)', s)
-    if len(numeric) + len(chinese) > 1:
-        fail('请只填写一个风险费率')
-    rate = None
-    if numeric:
-        rate = numeric[0]
-        s = s.replace(numeric[0] + '%', '', 1)
-    elif chinese:
-        rate = _parse_chinese_rate(chinese[0])
-        s = re.sub(r'百分之[零〇一二两三四五六七八九十百点\d.]+', '', s, count=1)
-    amounts = list(re.finditer(r'\d[\d,]*(?:\.\d+)?(?:\s*万)?(?:\s*元)?', s))
-    if len(amounts) > 1 or re.search(r'[-负]|结果|另付|后期\s*\d', s):
-        fail('请提供一个明确金额；多金额、分期或结果收费暂不支持自动生成')
-    if fee_type == 'pure_risk':
-        if amounts:
-            fail('全风险收费不填写前期金额，只填风险比例（例如 回款额的15%）')
-        if rate is None or Decimal(rate) <= 0 or Decimal(rate) > 100:
-            fail('全风险收费需要 0 至 100 之间的费率')
-        return {'upfront': '零元整', 'upfront_short': '0', 'cents': '0', 'risk_rate': _rate_text(rate), 'risk_rate_num': rate}
-    if len(amounts) != 1:
-        fail('请提供一个明确金额')
-    amount = amounts[0]
-    # 旧描述允许纯数字、元、万、万元。裸数字或“万”后必须已到金额边界，
-    # 不能把“2千元”“2亿元”“2万亿”截成可由 _money 解析的前缀。
-    if contract:
-        following = s[amount.end():].lstrip()
-        # “人民币”“整”之后仍需完整收尾；“加”须接回款等明确表述，不能截掉“加元”。
-        following = re.sub(r'^(?:人民币\s*)?(?:整\s*)?', '', following)
-        boundary = re.match(
-            r'[，,、；;。+＋）)]|(?:并|另[计收]|(?:另|再)?(?:加上?|及|与|和)?)\s*'
-            r'(?:$|按|后期|风险|律师费|(?:执行|实际)?回款)', following)
-        if s[:amount.start()].endswith(('.', '．')) or (not amount.group().endswith('元') and not boundary):
-            fail('半风险收费前期金额单位无法完整识别，请使用纯数字、元或万元')
-    m = _money(amount.group())
-    if rate is None or Decimal(rate) <= 0 or Decimal(rate) > 100:
-        fail('半风险收费需要前期金额和 0 至 100 之间的费率')
-    m['risk_rate'] = _rate_text(rate)
-    m['risk_rate_num'] = rate
-    return m
+    pure = fee_type == 'pure_risk'
+    match = re.fullmatch(_RATE if pure else _AMOUNT + r'\s*' + _JOIN + r'\s*' + _RATE, s)
+    if not match:
+        raise FeeDescriptionError('费用描述无法完整识别，请核对金额、单位和风险比例，仅支持一笔前期金额和一个比例' if not pure
+                                  else '全风险费用描述无法完整识别，请只填写一个明确的回款比例')
+    try:
+        rate = match['number'] or _parse_chinese_rate(match['written'])
+        if Decimal(rate) <= 0 or Decimal(rate) > 100:
+            fail('风险比例必须大于 0 且不超过 100')
+        money = {'upfront': '零元整', 'upfront_short': '0', 'cents': '0'} if pure else _money(match['amount'])
+        return {**money, 'risk_rate': _rate_text(rate), 'risk_rate_num': rate}
+    except ValueError as exc:
+        raise FeeDescriptionError(str(exc)) from exc
 
 
 def _trim_name(name):
@@ -573,6 +559,8 @@ def main(argv=None):
     try:
         inp = _load_json(args.input)
         result = generate_342(inp, args.out_dir)
+    except FeeDescriptionError as exc:
+        result = {'success': False, 'error_kind': 'input', 'field': 'feeDesc', 'errors': [str(exc)]}
     except Exception as exc:
         result = {'success': False, 'error_kind': 'input', 'errors': [str(exc)]}
     Path(args.result_file).write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')

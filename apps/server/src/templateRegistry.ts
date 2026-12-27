@@ -147,17 +147,52 @@ export function templateGenerationRecordsDir(caseRootPath: string): string {
   return path.join(caseRootPath, '.litigation_index', TEMPLATE_GENERATIONS_DIRNAME);
 }
 
+type Output = RetainerTemplateGenerationRecord['outputFiles'][number];
+type CheckedRecord = { record: RetainerTemplateGenerationRecord; partial: boolean };
+
+function readableOutput(item: unknown): Output | undefined {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return;
+  const { relPath, sha256, fileName, kind, role } = item as Record<string, unknown>;
+  if (typeof relPath !== 'string' || (sha256 !== undefined &&
+    (typeof sha256 !== 'string' || !/^[a-f\d]{64}$/i.test(sha256)))) return;
+  const parts = relPath.split(/[\\/]/);
+  if (relPath && (/^[a-z]:/i.test(relPath) || parts.some((part) =>
+    !part.trim() || part === '..' || part === '.' || part.includes('\0') || isIgnoredSyncNoiseFile(part)))) return;
+  // 兼容早期仅记录相对路径与摘要的索引。案外记录没有路径，必须有明确的文件名。
+  if (relPath && sha256 && fileName === undefined && kind === undefined && role === undefined) {
+    return { relPath, sha256: String(sha256), fileName: parts.at(-1)!, kind: 'other', role: '委托手续' };
+  }
+  if (typeof fileName !== 'string' || !fileName.trim() || /[\\/\0]/.test(fileName) ||
+      isIgnoredSyncNoiseFile(fileName) || (relPath && parts.at(-1)!.normalize('NFC') !== fileName.normalize('NFC')) ||
+      typeof kind !== 'string' || !kind.trim() || typeof role !== 'string' || !role.trim()) return;
+  return item as Output;
+}
+
+function mergeOutputs(first: CheckedRecord | undefined, next: CheckedRecord): CheckedRecord {
+  if (!first) return next;
+  if (!first.partial) return first;
+  const key = (file: Output) => (file.relPath.replaceAll('\\', '/') || '/' + file.fileName).normalize('NFC');
+  const existing = new Set(first.record.outputFiles.map(key));
+  const extra = next.record.outputFiles.filter((file) => !existing.has(key(file)));
+  return { partial: true, record: { ...first.record, outputFiles: [...first.record.outputFiles, ...extra] } };
+}
+
 /** 两种来源都先核对必要结构再按 ID 去重，不限制旧时间格式或快照内部字段。 */
-function readableTemplateRecord(record: Record<string, unknown>): RetainerTemplateGenerationRecord | null {
+function readableTemplateRecord(record: Record<string, unknown>): CheckedRecord | null {
   const { id, caseId, templateSnapshot, inputsSnapshot, outputFiles, createdAt } = record;
   if (typeof id !== 'string' || !id.trim() || typeof caseId !== 'string' ||
       typeof createdAt !== 'string' || !createdAt.trim() ||
       !Array.isArray(templateSnapshot) || !Array.isArray(outputFiles) ||
       !inputsSnapshot || typeof inputsSnapshot !== 'object' || Array.isArray(inputsSnapshot)) return null;
+  const files = outputFiles.map(readableOutput).filter((file): file is Output => !!file);
+  if (outputFiles.length && !files.length) return null;
   return {
-    id, caseId, registryVersion: String(record.registryVersion || ''),
-    templateSnapshot, inputsSnapshot: inputsSnapshot as Record<string, unknown>, outputFiles,
-    batchDirRelPath: String(record.batchDirRelPath || ''), createdAt
+    partial: files.length !== outputFiles.length,
+    record: {
+      id, caseId, registryVersion: String(record.registryVersion || ''),
+      templateSnapshot, inputsSnapshot: inputsSnapshot as Record<string, unknown>, outputFiles: files,
+      batchDirRelPath: String(record.batchDirRelPath || ''), createdAt
+    }
   };
 }
 
@@ -176,7 +211,7 @@ function readLegacyTemplateGenerationRecords(caseId: string, caseRootPath: strin
     }
     return [];
   }
-  const records = new Map<string, RetainerTemplateGenerationRecord>();
+  const records = new Map<string, CheckedRecord>();
   let conflicts = 0;
   let unreadable = 0;
   for (const name of names) {
@@ -193,21 +228,22 @@ function readLegacyTemplateGenerationRecords(caseId: string, caseRootPath: strin
         unreadable++;
         continue;
       }
-      if (!records.has(valid.id)) records.set(valid.id, valid);
+      if (valid.partial) warnings.push('旧版留痕中部分输出明细损坏，已保留可读明细和旧文件');
+      records.set(valid.record.id, mergeOutputs(records.get(valid.record.id), valid));
     } catch {
       unreadable++;
     }
   }
   if (conflicts) warnings.push(`已跳过 ${conflicts} 份旧版留痕冲突副本，原文件已保留，请核对`);
   if (unreadable) warnings.push(`有 ${unreadable} 份旧版留痕读取失败，原文件已保留`);
-  return [...records.values()];
+  return [...records.values()].map(({ record }) => record);
 }
 
 function sortTemplateGenerationRecords(records: RetainerTemplateGenerationRecord[]): RetainerTemplateGenerationRecord[] {
   return [...records].sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)));
 }
 
-function mapTemplateGenerationRow(row: Record<string, unknown>): RetainerTemplateGenerationRecord | null {
+function mapTemplateGenerationRow(row: Record<string, unknown>): CheckedRecord | null {
   try {
     return readableTemplateRecord({
       id: row.id, caseId: row.case_id, registryVersion: row.registry_version,
@@ -284,8 +320,13 @@ export function listTemplateGenerationRecords(
            FROM template_generation_records WHERE case_id = ? ORDER BY created_at DESC`
       )
       .all(caseId) as Array<Record<string, unknown>>;
-    local = rows.map(mapTemplateGenerationRow).filter((item): item is RetainerTemplateGenerationRecord => item !== null);
-    if (local.length !== rows.length) warnings.push('部分本机留痕无法解析，已跳过并保留原记录');
+    const fallback = new Map(legacy.map((record) => [record.id, record]));
+    const checked = rows.map(mapTemplateGenerationRow).filter((item): item is CheckedRecord => !!item);
+    local = checked.map((item) => {
+      const old = fallback.get(item.record.id);
+      return old ? mergeOutputs(item, { record: old, partial: false }).record : item.record;
+    });
+    if (local.length !== rows.length || checked.some((item) => item.partial)) warnings.push('部分本机留痕无法解析，已跳过并保留原记录');
   } catch {
     warnings.push('本机留痕读取失败，当前仅展示可用的旧版记录');
     return sortTemplateGenerationRecords(legacy);
