@@ -148,37 +148,50 @@ def _without_citation_name(position, name):
 
 
 # 仅对去掉材料名的检测副本做等长替换，避免影响原引文及后续说明的偏移。
-_PAGE_WIDTH = str.maketrans("ＰｐＡａＧｇＥｅ．：，－～／", "PpAaGgEe.:,-~/")
+_PAGE_WIDTH = str.maketrans("ＰｐＡａＧｇＥｅ．：，－～／〜‐‑‒−", "PpAaGgEe.:,-~/~----")
 _PAGE_TOKEN = r"[\d零〇一二三四五六七八九十百千]+"
-_PAGE_SEPARATOR = r"[、,及和~—–至到-]"
+_PAGE_SEPARATOR = r"[、,及和与~—–至到-]"
+_PAGE_END = r"(?:末|尾|最后一|最末一)"
 _CHINESE_PAGES = re.compile(
-    rf"(?:第|^)\s*({_PAGE_TOKEN}(?:\s*(?:页\s*)?{_PAGE_SEPARATOR}\s*第?\s*{_PAGE_TOKEN})*)"
+    rf"(?:第|^)\s*({_PAGE_TOKEN}(?:\s*(?:页\s*)?{_PAGE_SEPARATOR}\s*第?\s*(?:{_PAGE_TOKEN}|{_PAGE_END}))*)"
     rf"(?:\s*/\s*{_PAGE_TOKEN})?\s*页", re.M
 )
 _PAGE_LABEL = r"(?:p(?:age)?\.?|页码)\s*:?\s*"
 _LABELLED_PAGES = re.compile(rf"(?<![A-Za-z0-9]){_PAGE_LABEL}(\d+)(?![A-Za-z0-9])", re.I)
+_PAGE_TOTAL = re.compile(rf"\s*/\s*{_PAGE_TOKEN}")
 _PAGE_TAIL = re.compile(
-    rf"\s*(?:页\s*)?({_PAGE_SEPARATOR})\s*(第|{_PAGE_LABEL})?\s*({_PAGE_TOKEN})", re.I
+    rf"\s*(?:页\s*)?({_PAGE_SEPARATOR})\s*(第|{_PAGE_LABEL})?\s*({_PAGE_TOKEN}|{_PAGE_END}(?=\s*页))", re.I
+)
+# 数字和紧随的单位共同构成说明。只有并列符可以引出说明，区间符始终连接页码。
+_PAGE_DESCRIPTION = re.compile(
+    r"(?:\s*[号年月日段条款项行列笔次张份件人户家栏节章枚个册联组天时分秒块]"
+    r"|(?:,\d{3})*(?:\.\d+)?\s*(?:[万亿千百]?[元圆]|角|分|%|％)"
+    r"|\s*:\s*[0-5]\d(?!\d))"
 )
 
 
 def _page_expression(position, match):
     """逐项消费连续页号，不让末项后的标点或说明使匹配退回首项。"""
     end = match.end()
+    if match.re is _LABELLED_PAGES:
+        total = _PAGE_TOTAL.match(position, end)
+        if total:
+            end = total.end()
+    start = end
     while True:
         tail = _PAGE_TAIL.match(position, end)
         if not tail:
             break
         separator, label, number = tail.groups()
-        if separator in "、,及和" and (not label or label == "第"):
+        if separator in "、,及和与" and (not label or label == "第"):
             # 并列符之后明确另起的日期、编号或金额说明不属于页号。
             suffix = position[tail.end():]
-            if re.match(r"\s*(?:[号年月日段条款项元]|[万千]元)", suffix):
+            if _PAGE_DESCRIPTION.match(suffix):
                 break
             if len(number) == 4 and re.match(r"\s*([-./])\s*\d{1,2}\s*\1\s*\d{1,2}(?!\d)", suffix):
                 break
         end = tail.end()
-    return match[1] + position[match.end():end], end
+    return match[1] + position[start:end], end
 
 
 def _citation_page(key, record, pages, material_names):
@@ -229,7 +242,7 @@ def _citation_page(key, record, pages, material_names):
     for pattern in (_CHINESE_PAGES, _LABELLED_PAGES):
         for match in pattern.finditer(position):
             expression, end = _page_expression(position, match)
-            if re.search(r"[~—–至到-]", expression):
+            if re.search(rf"[~—–至到-]|{_PAGE_END}", expression):
                 raise _CitationMismatch("来源 %s 标注页码无法唯一核实" % key)
             for token in re.findall(_PAGE_TOKEN, expression):
                 page_no = _citation_page_number(token)
