@@ -164,6 +164,11 @@ export function intakeFeeError(input: {
 /** 恢复名册时只允许唯一精确匹配；重名、未匹配、重复或超额都报错，不回落默认、不截断。 */
 export function resolveSelectedLawyerIds(attorney: string, lawyers: LawyerProfile[]): string[] {
   const names = attorneyNames(attorney);
+  const whole = attorney.trim();
+  // 案件只存姓名串。整串本身也是单条档案时，不能直接改选拆分后的另一组 ID。
+  if (whole && whole !== names[0] && lawyers.some((lawyer) => lawyer.name === whole)) {
+    throw new Error('承办律师姓名含分隔符，无法唯一确认原档案，请重新勾选');
+  }
   if (!names.length) {
     const defaults = lawyers.filter((lawyer) => lawyer.isDefault);
     if (defaults.length > 1) throw new Error('名册存在多个默认律师，请先修正默认设置');

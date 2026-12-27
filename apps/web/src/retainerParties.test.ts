@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { changedLawyerFields } from './components/LawyerRosterPanel';
-import { intakeDocumentError, intakePartyText, parseIntakePartyNames, planIntakeProfileSync, retainerSelectionMatches, selectedRetainerLawyers, type IntakeProfile } from './intake';
+import { intakeDocumentError, intakePartyText, parseIntakePartyNames, planIntakeProfileSync, resolveSelectedLawyerIds, retainerSelectionMatches, selectedRetainerLawyers, type IntakeProfile } from './intake';
 import {
   RETAINER_PARTY_LIMIT, buildRetainerParties, composeRetainerPartyFields, createPartyDraft,
   criminalClientFieldsFromParties, isBlankPartyDraft, partyDraftNames, partyDraftsFromNames,
@@ -342,6 +342,22 @@ test('名册保存按进入编辑时的值只提交实际改动，允许明确�
   assert.deepEqual(changedLawyerFields(original, { ...original, phone: ' 13000000002 ' }), { phone: '13000000002' });
   assert.deepEqual(changedLawyerFields(original, { ...original, phone: '' }), { phone: '' });
   assert.deepEqual(changedLawyerFields(original, { ...original, name: '合成乙', title: '实习律师' }), { name: '合成乙', title: '实习律师' });
+});
+
+test('整串与拆分律师档案并存时不自动切人，唯一双选顺序及原重名保护不变', () => {
+  const [a, b] = ['合成甲', '合成乙'].map((name, index) => ({
+    id: 'lawyer_' + index, name, title: '律师' as const, phone: 'TEST-' + index,
+    sortOrder: index, isDefault: !index, createdAt: '', updatedAt: ''
+  }));
+  for (const separator of ['、', '，', ',', '；', ';', '\n']) {
+    const name = a.name + separator + b.name;
+    const joined = { ...a, id: 'joined', name, isDefault: false };
+    assert.throws(() => resolveSelectedLawyerIds(name, [b, joined, a]), /重新勾选/);
+    assert.deepEqual(resolveSelectedLawyerIds(name, [b, a]), [a.id, b.id]);
+    assert.deepEqual(resolveSelectedLawyerIds(b.name + separator + a.name, [a, joined, b]), [b.id, a.id]);
+  }
+  assert.deepEqual(resolveSelectedLawyerIds('', [a, b]), [a.id]);
+  assert.throws(() => resolveSelectedLawyerIds(a.name, [a, { ...a, id: 'same' }]), /唯一精确匹配/);
 });
 
 test('名册复核按选中顺序和出件字段进行，姓名、职务、电话变化或缺人时要求重新选择', () => {

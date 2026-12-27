@@ -284,8 +284,12 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
     api.listLawyers().then((list) => {
       if (!active) return;
       setLawyers(list);
-      const restoredIds = resolveSelectedLawyerIds(created?.profile.attorney || form.attorney, list);
-      setSelectedLawyerIds((previous) => previous.length ? previous : restoredIds);
+      try {
+        const restoredIds = resolveSelectedLawyerIds(created?.profile.attorney || form.attorney, list);
+        setSelectedLawyerIds((previous) => previous.length ? previous : restoredIds);
+      } catch (error) {
+        onNotify(`无法自动恢复承办律师：${error instanceof Error ? error.message : String(error)}`);
+      }
     }).catch((error) => { if (active) onNotify(`律师名册加载失败：${error instanceof Error ? error.message : String(error)}`); });
     api.getRetainer342TemplateCatalog().then((catalog) => {
       if (active) setProceduralTemplates(catalog.procedural);
