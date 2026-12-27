@@ -1,4 +1,4 @@
-import { invalidRetainerName, splitRetainerNames, resolveFilingFee, usableRetainerCaseNo, validRetainerStage } from '@litigation/shared';
+import { type RetainerProfile, invalidRetainerName, splitRetainerNames, resolveFilingFee, usableRetainerCaseNo, validRetainerStage } from '@litigation/shared';
 import type {
   CaseBusinessCategory,
   CaseProfile,
@@ -54,8 +54,7 @@ export function parseIntakePartyNames(value: string, original?: CaseProfile['our
   return splitRetainerNames(value);
 }
 
-export type IntakeProfile = Pick<CaseProfile,
-  'businessCategory' | 'stage' | 'causeOfAction' | 'caseNumber' | 'court' | 'attorney' | 'ourParties' | 'opponentParties'>;
+export type IntakeProfile = RetainerProfile;
 
 function attorneyNames(value = '') {
   return value.split(/[、,，;；\n]/).map((item) => item.trim()).filter(Boolean);

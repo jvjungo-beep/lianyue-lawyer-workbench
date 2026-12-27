@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply } from 'fastify';
 import { type FilingDraft, type KinglexFilingStep, FilingInputError } from '@litigation/shared';
 import { replyRetainerError } from './shared.js';
 import {
@@ -30,6 +30,12 @@ import {
   saveCredentials
 } from '../kinglexBrowser.js';
 
+function replyGenerationError(reply: FastifyReply, error: unknown) {
+  const { code, fields, statusCode } = error as { code?: string; fields?: string[]; statusCode?: number };
+  if (statusCode === 409) return reply.code(409).send({ message: (error as Error).message, code, fields });
+  return replyRetainerError(reply, error);
+}
+
 /** 模块 5：程序性材料生成（律师名册、委托手续与所函生成、金助理预留接口）。 */
 export function registerRetainerRoutes(app: FastifyInstance): void {
   // ─── 律师名册与委托手续生成 ───────────────────────────
@@ -51,7 +57,7 @@ export function registerRetainerRoutes(app: FastifyInstance): void {
       if (body.contentVersion === '342') return await generateRetainer342Documents(body);
       return await generateRetainerDocuments(body);
     } catch (error) {
-      return replyRetainerError(reply, error);
+      return replyGenerationError(reply, error);
     }
   });
 
@@ -59,7 +65,7 @@ export function registerRetainerRoutes(app: FastifyInstance): void {
     try {
       return await generateAgentRetainerDocuments(req.params.caseId, req.body);
     } catch (error) {
-      return replyRetainerError(reply, error);
+      return replyGenerationError(reply, error);
     }
   });
 

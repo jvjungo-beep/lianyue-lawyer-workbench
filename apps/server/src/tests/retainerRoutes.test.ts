@@ -197,7 +197,7 @@ test('3.4.2 刑事与常顾预检、直接生成均拒绝当事人明细，省�
 test('M5-35 两版逐项核对代理阶段，拒绝被清洗为空的项目，保留自由填写', async () => {
   const ctx = fixture();
   const input = { ...letter, contentVersion: '342', includeIntakeProfile: true };
-  for (const stage of ['阶段', '、、', '阶段、 / 仲裁阶段，和解磋商；', '待填阶段', '一审/待填阶段', '阶段 、 阶段，,；; / \n阶段阶段']) {
+  for (const stage of ['阶段', '一审\n待填阶段', '一审、、二审', '、、', '阶段、 / 仲裁阶段，和解磋商；', '待填阶段', '一审/待填阶段', '阶段 、 阶段，,；; / \n阶段阶段']) {
     const check = (await ctx.validate({ ...input, stage })).json();
     assert.equal(check.ok, false);
     assert.deepEqual(check.issues.map((item: { field: string }) => item.field), ['stage']);
@@ -207,7 +207,7 @@ test('M5-35 两版逐项核对代理阶段，拒绝被清洗为空的项目，�
     assert.match(generated.json().message, /代理阶段不能为空/);
   }
   ctx.untouched();
-  for (const stage of ['阶段', '待填阶段', '一审、待核实阶段', '待补充阶段，二审']) {
+  for (const stage of ['阶段', '/', '一审\n待填阶段', '一审、、二审', '待填阶段', '一审、待核实阶段', '待补充阶段，二审']) {
     const legacy = { ...letter, contentVersion: 'legacy', stage };
     assert.equal((await ctx.validate(legacy)).json().issues[0]?.field, 'stage');
     assert.equal((await ctx.generate(legacy)).statusCode, 400);
@@ -219,6 +219,10 @@ test('M5-35 两版逐项核对代理阶段，拒绝被清洗为空的项目，�
     const generated = await ctx.generate({ ...input, stage });
     assert.equal(generated.statusCode, 200, generated.body);
     assert.equal(generated.json().files.length, 1);
+    const { recordId, files } = generated.json();
+    assert.equal(ctx.records().find((record) => record.id === recordId)?.inputsSnapshot.stage, stage);
+    const doc = await mammoth.extractRawText({ path: path.join(ctx.rootPath, files[0].relPath) });
+    assert.ok(doc.value.includes(stage.split('，')[0]), doc.value);
   }
 });
 
@@ -496,6 +500,10 @@ test('342 半风险合同旧描述不能截取金额片段，完整金额和中�
       ['前期2000另计回款额的5%', '2000', '5'], ['前期2万另收实际回款的百分之五', '20000', '5'],
       ['前期2,000.15元，按执行回款12.5%', '2000.15', '12.5'],
       ['前期2,000元+回款0.5 %', '2000', '0.5'],
+      ['前期2万元，5%', '20000', '5'],
+      ['前期2万元，后期按回款5%', '20000', '5'], ['前期2万元，风险比例5%', '20000', '5'],
+      ['前期2万元另按实际回款额的5%计取', '20000', '5'],
+      ['前期2万元，律师费按照实际回款额的5%收取', '20000', '5'],
       ['前期3000元+回款额的百分之五', '3000', '5']
     ]) {
       const input = { ...contract, feeDesc };
@@ -512,6 +520,22 @@ test('342 半风险合同旧描述不能截取金额片段，完整金额和中�
   }
 });
 
+test('M5-39、40 所函和清单带既有百分号时不重复添加单位', async () => {
+  for (const feeType of ['semi-risk', 'pure-risk']) {
+    const ctx = fixture();
+    for (const kind of ['law_firm_letter', 'client_checklist']) {
+      const input = { ...letter, contentVersion: '342', feeType, riskRate: '5％', documentKinds: [kind],
+        upfrontFee: feeType === 'semi-risk' ? '2万' : undefined };
+      assert.equal((await ctx.validate(input)).json().ok, true);
+      const result = await ctx.generate(input);
+      assert.equal(result.statusCode, 200, result.body);
+      const { recordId, files } = result.json();
+      assert.equal(files[0].kind, kind);
+      assert.equal(ctx.records().find((row) => row.id === recordId)?.inputsSnapshot.feeDesc, feeType === 'semi-risk' ? '前期2万+5%' : '5%');
+    }
+  }
+});
+
 test('342 全风险合同预检和出件核对完整比例、描述一致性，正文与留痕只有一个百分号', async () => {
   const base = { ...letter, contentVersion: '342', feeType: 'pure-risk', feeDesc: '', riskRate: '5' };
   for (const [partyType, kind] of [['individual', 'civil_contract'], ['organization', 'civil_contract_org']]) {
@@ -520,7 +544,7 @@ test('342 全风险合同预检和出件核对完整比例、描述一致性，�
     for (const [patch, field] of [
       ...['1,5', '0', '-5', '100.01', '1.001', '1e1', '5%%', '5%其他', 5].map((riskRate) => [{ riskRate }, 'riskRate'] as const),
       ...['17%', '回款额的17%', '按执行回款17％', '回款额的百分之十七', '回款额的5%和17%'].map((feeDesc) => [{ feeDesc }, 'feeDesc'] as const),
-      ...['（17）%', '百分之（十七）', '百分之：壹拾柒', '百分之五.五', '百分之未填', '伍%及（１７）％', '5%%', '1,5%', '百分之贰拾', '百分之壹拾柒', '十七%', '二十％', '百 分 之 十 七', '百分之百', '5%（百分之拾柒）']
+      ...['百分之5萬', '百分之5/10', '百分之5至10', '百分之5-10', '负5%', '（17）%', '百分之（十七）', '百分之：壹拾柒', '百分之五.五', '百分之未填', '伍%及（１７）％', '5%%', '1,5%', '百分之贰拾', '百分之壹拾柒', '十七%', '二十％', '百 分 之 十 七', '百分之百', '5%（百分之拾柒）']
         .map((rate) => [{ feeDesc: '按执行回款额的' + rate + '收取律师费' }, 'feeDesc'] as const),
       [{ documentKinds: undefined, feeDesc: '回款额的17%' }, 'feeDesc'],
       [{ upfrontFee: '2000' }, 'upfrontFee'], [{ feeAmount: '2000' }, 'feeAmount']
@@ -534,13 +558,21 @@ test('342 全风险合同预检和出件核对完整比例、描述一致性，�
       assert.equal(result.json().message, preflight.json().issues[0].message);
     }
     ctx.untouched();
+    for (const feeDesc of ['全风险按回款5%', '纯风险：回款额的百分之五', '风险比例为5%']) {
+      const old = await ctx.generate({ ...contract, riskRate: undefined, feeDesc });
+      assert.equal(old.statusCode, 200, old.body);
+      const { files, recordId } = old.json();
+      const doc = await mammoth.extractRawText({ path: path.join(ctx.rootPath, files[0].relPath) });
+      assert.match(doc.value, /实际回款总额的5%/);
+      assert.equal(ctx.records().find((record) => record.id === recordId)?.inputsSnapshot.feeDesc, feeDesc);
+    }
     for (const [riskRate, feeDesc, expected] of [
       ['5', '', '5%'], ['5%', '回款额的5%', '5%'], ['5％', '按执行回款5％', '5%'],
       [' 5.00% ', '按实际回款总额的 5.00 %', '5%'], ['12.50％', '回款额的百分之十二点五', '12.5%'],
       ['5%', '按回款（５）％（百分之（伍））', '5%'],
       ['5%', '按回款5%（百分之五）', '5%'],
       ['5', '按实际回款的百分之五.', '5%'], ['5', '回款比例为百分之伍．', '5%'],
-      ['5', '按回款的百分之五，5％计取', '5%'],
+      ['5', '按回款的百分之五，5％计取', '5%'], ['5', '回款比例百分之5，5％计取', '5%'],
       ['5.5', '按回款的伍点伍％计取', '5.5%'], ['17', '百 分 之 壹 拾 柒（十七%）', '17%'],
       ['20', '按回款额的百分之贰拾收取', '20%'], ['10', '百分之一十（百分之十）', '10%'],
       ['100', '回款额的百分之百（百分之一百）', '100%'],
@@ -821,5 +853,44 @@ test('342 附加程序性文书按实选汇总办案机关，混选草稿只提�
     } else {
       assert.deepEqual(pendingItems, []);
     }
+  }
+});
+
+test('M5-27 旧案经明确登记、独立子案均能预检出件，父案不可借用子案目录', async () => {
+  const { registerExistingCaseFolder } = await import('../caseManager.js');
+  const { saveCaseRow } = await import('../db.js');
+  const parent = createNewCase({ caseName: '合成委托父案' });
+  const child = createNewCase({ caseName: '合成委托子案', parentDir: parent.rootPath });
+  const old = { caseId: 'case_acd50001', rootPath: fs.mkdtempSync(path.join(tmp, 'old-')) };
+  saveCaseRow({ ...parent.profile, caseId: old.caseId }, old.rootPath, true);
+  const send = (id: string, action: string, data = {}) => app.inject({
+    method: 'POST', url: '/api/cases/' + id + '/retainer/' + action,
+    payload: { ...letter, ...data }
+  });
+  for (const action of ['validate', 'generate']) {
+    assert.equal((await send(old.caseId, action)).statusCode, 409);
+    assert.equal((await send(parent.profile.caseId, action, { targetDir: child.rootPath })).statusCode, 409);
+  }
+  assert.deepEqual(fs.readdirSync(old.rootPath), []);
+  assert.deepEqual(listDocuments(parent.profile.caseId), []);
+  registerExistingCaseFolder({
+    rootPath: old.rootPath, caseName: '合成委托旧案', businessCategory: 'civil', manualOverride: true
+  }, { watch: false });
+  for (const { caseId, rootPath } of [old, { caseId: child.profile.caseId, rootPath: child.rootPath }]) {
+    for (const contentVersion of ['legacy', '342']) {
+      const check = (await send(caseId, 'validate', { contentVersion, includeIntakeProfile: true })).json();
+      assert.equal(check.ok, true);
+      const { expectedDirectory, expectedTarget } = check.target;
+      assert.ok(expectedDirectory && expectedTarget);
+      const generated = await send(caseId, 'generate', {
+        contentVersion, expectedDirectory, expectedTarget, expectedProfile: check.intakeProfile
+      });
+      assert.equal(generated.statusCode, 200, generated.body);
+      const file = generated.json().files[0];
+      const { value } = await mammoth.extractRawText({ path: path.join(rootPath, file.relPath) });
+      assert.match(value, /合成丙/);
+    }
+    assert.equal(listDocuments(caseId).length, 2);
+    assert.equal(listTemplateGenerationRecords(caseId, rootPath).length, 2);
   }
 });

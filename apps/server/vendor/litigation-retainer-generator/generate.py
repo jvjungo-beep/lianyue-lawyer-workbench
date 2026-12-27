@@ -600,15 +600,14 @@ def ensure_templates(profile: str = None):
 
 
 def _normalize_stages(stage_text: str, version="legacy"):
-    parts = re.split(r"[、,，;；/]+" if version == "342" else r"[、,，;；]+", stage_text or "")
+    parts = re.split(r"[、,，;；/]" if version == "342" else r"[、,，;；]", stage_text or "")
     stages = []
     for part in parts:
+        for segment in re.split(r"[\r\n／/|]+", part.strip()):
+            label = re.sub(r"(?:阶段)+$", "", re.sub(r"\s+", "", segment))
+            if _is_placeholder(label) or label in {"待定", "暂缺", "占位"}:
+                raise ValidationError("代理阶段不能为空或使用占位内容，请逐项核对真实代理阶段")
         stage = part.strip().removesuffix("阶段").strip()
-        label = re.sub(r"(?:阶段)+$", "", re.sub(r"\s+", "", stage))
-        if _is_placeholder(label) or re.search(
-            r"(?:^|[／/|])(?:待填|待补充|待核实|待定|暂缺|占位)(?:阶段)*(?:$|[／/|])", label
-        ):
-            raise ValidationError("代理阶段不能为空或使用占位内容，请逐项核对真实代理阶段")
         stages.append(stage.replace("申请再审", "再审") if version == "legacy" else stage)
     return stages
 
@@ -691,7 +690,7 @@ def _check_party_name(name, party_type=None):
         return
     org_end = re.compile(r"(?:公司|集团|企业|商行|中心|事务所|合伙|银行|分行|支行|协会|医院|学校|厂|社|\b(?:ltd|inc|llc|corp|limited|plc)\.?)$", re.I)
     if (party_type == "individual" or name[0] in separators or name[-1] in separators or "\n" in name or "\r" in name
-            or len(_party_names(name, "、;；/／\\|\r\n")) > 1
+            or len(_party_names(name, "、;；\\|\r\n")) > 1
             or (len(parts) > 1 and (not org_end.search(parts[-1]) or any(org_end.search(part) for part in parts[:-1])))):
         raise ValidationError("当事人姓名包含不明确的分隔符，请逐人核对")
 

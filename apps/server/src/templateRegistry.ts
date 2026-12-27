@@ -308,9 +308,9 @@ export function listTemplateGenerationRecords(
   caseId: string,
   caseRootPath: string,
   warnings: string[] = [],
-  options: { backfill?: boolean } = {}
+  options: { backfill?: boolean; localOnly?: boolean } = {}
 ): RetainerTemplateGenerationRecord[] {
-  const legacy = readLegacyTemplateGenerationRecords(caseId, caseRootPath, warnings);
+  const legacy = options.localOnly ? [] : readLegacyTemplateGenerationRecords(caseId, caseRootPath, warnings);
   let local: RetainerTemplateGenerationRecord[];
   try {
     const rows = getDb()

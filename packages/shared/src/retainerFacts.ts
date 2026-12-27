@@ -13,12 +13,12 @@ export function usableRetainerCaseNo(value: string): string {
 }
 
 export function validRetainerStage(value: string, version: 'legacy' | '342' = 'legacy'): boolean {
-  const stages = value.split(version === '342' ? /[、，,；;\/]+/ : /[、，,；;]+/);
-  return stages.every((item) => {
-    const stage = item.replace(/\s+/g, '').replace(/(?:阶段)+$/, '');
-    return stage && !stage.includes('______') &&
-      !/(?:^|[／/|])(?:待填|待补充|待核实|待定|暂缺|占位)(?:阶段)*(?:$|[／/|])/.test(stage);
-  });
+  const stages = value.split(version === '342' ? /[、，,；;\/]/ : /[、，,；;]/);
+  // 自由文本中的换行、全角斜线等仍可能分隔出占位词，只核验，不改变版本各自的出件分段。
+  return stages.every((item) => item.trim().split(/[\r\n／/|]+/).every((part) => {
+    const stage = part.replace(/\s+/g, '').replace(/(?:阶段)+$/, '');
+    return !!stage && !stage.includes('______') && !/^(待填|待补充|待核实|待定|暂缺|占位)$/.test(stage);
+  }));
 }
 
 // 只在成对括注之外断行。逗号可能是公司名的一部分，单独检查，不据此更改档案人数。
@@ -53,6 +53,29 @@ export function invalidRetainerName(name: string, type?: unknown): boolean {
   if (allSeparators.test(name.trim()[0]) || allSeparators.test(name.trim().slice(-1))) return true;
   if (parts.length === 1) return false;
   // 明确的英文、中文组织名称保留逗号。多家单位或身份不明时要求逐行确认。
-  return splitRetainerNames(name, /[、；;/／\\|\r\n]/).length > 1 ||
+  return splitRetainerNames(name, /[、；;\\|\r\n]/).length > 1 ||
     !organizationEnd.test(parts.at(-1)!) || parts.slice(0, -1).some((item) => organizationEnd.test(item));
+}
+
+/** 选案和选择输出目录时取得的身份，默认目录未建立时绑定到已有祖先。 */
+export interface RetainerTargetSnapshot {
+  expectedDirectory: string;
+  expectedTarget: string;
+  targetDir: string;
+}
+
+type Profile = import('./types.js').CaseProfile;
+
+export type RetainerProfile = Pick<Profile,
+  'businessCategory' | 'stage' | 'causeOfAction' | 'caseNumber' | 'court' | 'attorney' | 'ourParties' | 'opponentParties'>;
+
+export function retainerProfileSnapshot(profile: RetainerProfile): RetainerProfile {
+  const { businessCategory, stage, causeOfAction, caseNumber, court, attorney, ourParties, opponentParties } = profile;
+  return { businessCategory, stage, causeOfAction, caseNumber, court, attorney: attorney ?? '', ourParties, opponentParties };
+}
+
+export interface RetainerChecks {
+  expectedDirectory?: string;
+  expectedTarget?: string;
+  expectedProfile?: Partial<Profile>;
 }

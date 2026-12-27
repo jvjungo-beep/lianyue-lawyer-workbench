@@ -333,9 +333,8 @@ test('第一件登记后原目录被移走，第二件停止投递，回滚索�
   fs.writeFileSync(source, '本批');
   const files = { '第一件.docx': source, '第二件.docx': source };
   const check = target.checkTarget;
-  let attempts = 0;
   target.checkTarget = () => {
-    if (++attempts === 2) {
+    if (listDocuments(caseId).length === 1) {
       assert.equal(listDocuments(caseId).length, 1);
       fs.renameSync(dir, dir + '-moved');
       fs.mkdirSync(dir);
@@ -494,4 +493,65 @@ test('案件资料的办案机关用于单份所函，费用可省略', async ()
   await assert.rejects(() => generateRetainerDocuments({
     ...base, court: '', feeDesc: '', feeAmount: undefined, documentKinds: ['law_firm_letter']
   }), /办案机关/);
+});
+
+test('M5-27 选案后两案换址，直调与 Agent 不错投，重绑后旧自选仍拒绝，新默认可用', async () => {
+  const { checkRetainerTarget } = await import('../retainerService.js');
+  const a = newCase(), b = newCase();
+  const caseId = a.profile.caseId;
+  const req = { ...civilRequest(caseId), documentKinds: ['law_firm_letter' as const] };
+  const moved = a.rootPath + '-已迁';
+  const targetDir = path.join(a.rootPath, '自选');
+  for (const base of [a, b]) fs.mkdirSync(path.join(base.rootPath, '自选'));
+  const old = checkRetainerTarget(caseId, targetDir).target;
+  fs.renameSync(a.rootPath, moved);
+  fs.renameSync(b.rootPath, a.rootPath);
+  const conflict = { statusCode: 409, code: 'CASE_DIRECTORY_CONFLICT' };
+  for (const generate of [generateRetainerDocuments, generateRetainer342Documents]) {
+    await assert.rejects(generate(req), conflict);
+    await assert.rejects(generate({ ...req, targetDir }), conflict);
+  }
+  await assert.rejects(generateAgentRetainerDocuments(caseId, { ...req, lawyerNames: [lawyerA.name] }), conflict);
+  updateCaseRootPath(caseId, moved);
+  updateCaseRootPath(b.profile.caseId, a.rootPath);
+  for (const generate of [generateRetainerDocuments, generateRetainer342Documents]) {
+    await assert.rejects(generate({ ...req, ...old }), conflict);
+    await assert.rejects(generate({ ...req, targetDir }), conflict);
+  }
+  assert.deepEqual(listDocuments(caseId), []);
+  assert.deepEqual(listTemplateGenerationRecords(caseId, moved), []);
+  for (const generate of [generateRetainerDocuments, generateRetainer342Documents]) {
+    const out = await generate(req);
+    assert.ok(fs.existsSync(path.join(moved, out.files[0].relPath)));
+  }
+  assert.deepEqual(fs.readdirSync(targetDir), []);
+  assert.deepEqual(listDocuments(b.profile.caseId), []);
+  assert.equal(listDocuments(caseId).length, 2);
+});
+
+test('M5-38 无 PATCH、异步生成中及逐件登记时仍核对本次依赖，保留另一窗写入', async () => {
+  const { updateCaseProfile } = await import('../caseManager.js');
+  for (const generate of [generateRetainerDocuments, generateRetainer342Documents]) {
+    const { rootPath, profile } = newCase();
+    const id = profile.caseId;
+    const request = { ...civilRequest(id), expectedProfile: { court: profile.court } };
+    const job = generate(request);
+    updateCaseProfile(id, { court: '合成另窗法院' });
+    await assert.rejects(job, { code: 'CASE_PROFILE_CONFLICT', fields: ['court'], statusCode: 409 });
+    await assert.rejects(generate(request), { code: 'CASE_PROFILE_CONFLICT', fields: ['court'], statusCode: 409 });
+    const target = resolveRetainerTarget(id, rootPath, rootPath);
+    const check = target.checkTarget;
+    const source = path.join(root, '合成暂停-' + id);
+    fs.writeFileSync(source, '合成');
+    target.checkTarget = () => {
+      if (listDocuments(id).length === 1) updateCaseProfile(id, { court: '合成后窗法院' });
+      check();
+    };
+    assert.throws(() => registerGeneratedDocs(target, { success: true, files: { '甲.docx': source, '乙.docx': source } }),
+      { code: 'CASE_PROFILE_CONFLICT', fields: ['court'], statusCode: 409 });
+    assert.equal((await import('../db.js')).getCaseRow(id)?.profile.court, '合成后窗法院');
+    assert.deepEqual(listDocuments(id), []);
+    assert.deepEqual(listTemplateGenerationRecords(id, rootPath), []);
+    assert.equal(fs.readdirSync(rootPath, { recursive: true }).some((name) => String(name).endsWith('.docx')), false);
+  }
 });
