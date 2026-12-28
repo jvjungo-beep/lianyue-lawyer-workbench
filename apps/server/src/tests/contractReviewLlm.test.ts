@@ -852,7 +852,7 @@ test('编号脱敏不改内部取件位置，确认和下载核对登记的每�
   }
 });
 
-test('M4 随案底稿保留已有的文件名遮蔽且两版相对引用可读，普通编号不改名', async () => {
+test('M4 随案文件名保留遮蔽且不复制内部底稿，普通编号不改名', async () => {
   __setContractReviewCompletionForTests(async () => draftText(baseDraft()));
   const target = createNewCase({ caseName: '合成随案文件名检查', causeOfAction: '买卖合同纠纷' });
   for (const stem of ['sample10000000000', 'sample20261227']) {
@@ -864,28 +864,36 @@ test('M4 随案底稿保留已有的文件名遮蔽且两版相对引用可读�
     assert.equal(path.basename(local.json().data.emitted.redline.path).includes('*'), masked);
     const result = await app.inject({
       method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
-      headers: UI_HEADERS, payload: { mode: 'link_case', caseId: target.profile.caseId, confirm: true }
+      headers: UI_HEADERS, payload: {
+        mode: 'link_case', caseId: target.profile.caseId, confirm: true,
+        artifacts: [
+          { kind: 'original' },
+          { kind: 'redline', reviewId: record.id },
+          { kind: 'clean', reviewId: record.id }
+        ]
+      }
     });
     assert.equal(result.statusCode, 200, result.body);
     const { artifacts } = result.json() as import('@litigation/shared').ContractReviewConversionResponse;
+    assert.equal(artifacts.length, 3);
     assert.equal(artifacts.find(item => item.kind === 'original')?.fileName, '原件_' + fileName);
-    const report = artifacts.find(item => item.kind === 'report');
-    assert.ok(report);
-    const portable = fs.readFileSync(path.join(target.rootPath, report.caseRelPath), 'utf8');
-    assert.doesNotMatch(portable, /10000000000/);
+    assert.equal(artifacts.some(item => item.kind === 'report'), false, '内部审查底稿 JSON 不得随案复制');
     const prefix = masked ? record.id : record.id + '_' + stem;
-    assert.equal(report.fileName, prefix + '_审查底稿.json');
-    const emitted = JSON.parse(portable).data.emitted;
     for (const kind of ['redline', 'clean'] as const) {
       const artifact = artifacts.find(item => item.kind === kind);
       assert.ok(artifact);
-      const rel = emitted[kind].path;
-      assert.equal(rel, artifact.caseRelPath);
-      assert.equal(path.basename(rel), prefix + (kind === 'redline' ? '_审查修订版.docx' : '_审查清洁版.docx'));
-      const bytes = fs.readFileSync(path.join(target.rootPath, rel));
+      const suffix = kind === 'redline' ? '_审查修订版.docx' : '_审查清洁版.docx';
+      assert.equal(artifact.fileName, prefix + suffix);
+      assert.equal(path.basename(artifact.caseRelPath), prefix + suffix);
+      assert.equal(artifact.caseRelPath, `05_办案工作底稿/04_合同审查/${record.tempProjectId}/${prefix}${suffix}`);
+      const bytes = fs.readFileSync(path.join(target.rootPath, ...artifact.caseRelPath.split('/')));
       assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'), kind === 'redline' ? record.redlineSha256 : record.cleanSha256);
     }
-    assert.equal((await getReport()).body, local.body);
+    const caseDir = path.join(target.rootPath, '05_办案工作底稿', '04_合同审查', record.tempProjectId);
+    assert.equal(fs.readdirSync(caseDir).some(name => name.endsWith('.json')), false, '随案目录不得出现内部底稿 JSON');
+    const copiedNames = fs.readdirSync(caseDir).filter(name => name.startsWith(record.id));
+    assert.ok(copiedNames.every(name => !name.includes('10000000000')), '遮蔽编号不得出现在审查产物随案文件名');
+    assert.equal((await getReport()).body, local.body, '本地内部底稿原样保留且不被改写');
   }
 });
 
@@ -975,9 +983,13 @@ test('M4 转正后确认补审继承案件，重试只认已登记预览，不�
   const { review, dir, confirm } = await supplementFixture('补审转正.docx');
   const target = createNewCase({ caseName: '补审转正合成目标', causeOfAction: '买卖合同纠纷' });
   const caseId = target.profile.caseId;
+  const selectedArtifacts = [
+    { kind: 'original' as const },
+    { kind: 'clean' as const, reviewId: String(review.id) }
+  ];
   const convert = () => app.inject({
     method: 'POST', url: `/api/temp-projects/${review.tempProjectId}/convert`,
-    headers: UI_HEADERS, payload: { confirm: true, mode: 'link_case', caseId }
+    headers: UI_HEADERS, payload: { confirm: true, mode: 'link_case', caseId, artifacts: selectedArtifacts }
   });
   const before = await convert();
   assert.equal(before.statusCode, 200, before.body);

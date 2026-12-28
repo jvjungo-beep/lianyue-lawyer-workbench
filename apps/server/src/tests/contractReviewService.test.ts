@@ -340,9 +340,14 @@ test('M4-37 换案与旧选案快照拒绝，重选只投正确案卷，既有�
   const record = upload.json().review;
   const caseId = a.profile.caseId;
   const choose = async () => (await app.inject({ method: 'GET', url: '/api/cases/' + caseId + '/directory' })).json().directoryToken;
+  const selectedArtifacts = [
+    { kind: 'original' as const },
+    { kind: 'redline' as const, reviewId: String(record.id) },
+    { kind: 'clean' as const, reviewId: String(record.id) }
+  ];
   const convert = (expectedDirectory?: string) => app.inject({
     method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
-    headers: UI_HEADERS, payload: { mode: 'link_case', caseId, expectedDirectory, confirm: true }
+    headers: UI_HEADERS, payload: { mode: 'link_case', caseId, expectedDirectory, confirm: true, artifacts: selectedArtifacts }
   });
   const token = await choose();
   assert.ok(token);
@@ -361,7 +366,7 @@ test('M4-37 换案与旧选案快照拒绝，重选只投正确案卷，既有�
   for (const result of both) assert.equal(result.statusCode, 200, result.body);
   assert.deepEqual(both.map(r => r.json().alreadyConverted).sort(), [false, true]);
   const { artifacts } = both[0].json();
-  assert.equal(artifacts.length, 4);
+  assert.equal(artifacts.length, 3);
   for (const item of artifacts) assert.ok(fs.existsSync(path.join(moved, item.caseRelPath)));
   assert.deepEqual(fs.readdirSync(a.rootPath, { recursive: true }), wrong);
   const file = path.join(moved, artifacts[1].caseRelPath);
@@ -387,7 +392,14 @@ test('M4-37 竞争后不盲返成功，登记失败只撤回本批未变新增�
   const existing = path.join(dir, '原件_contract.docx');
   fs.writeFileSync(existing, contract);
   const ino = fs.statSync(existing).ino;
-  const payload = { mode: 'link_case' as const, caseId: target.profile.caseId, confirm: true as const, artifacts: [{ kind: 'original' as const }] };
+  const payload = {
+    mode: 'link_case' as const, caseId: target.profile.caseId, confirm: true as const,
+    artifacts: [
+      { kind: 'original' as const },
+      { kind: 'redline' as const, reviewId: String(id) },
+      { kind: 'clean' as const, reviewId: String(id) }
+    ]
+  };
   const convert = () => app.inject({ method: 'POST', url: `/api/temp-projects/${tempProjectId}/convert`, headers: UI_HEADERS, payload });
   db.exec("CREATE TEMP TRIGGER refuse_link BEFORE UPDATE OF case_id ON contract_reviews BEGIN SELECT RAISE(ABORT, '模拟登记失败'); END");
   try {
@@ -465,7 +477,7 @@ test('M4-37 撤回时原件读后或移走时同名稿接手，保留两稿并�
     });
     try {
       const result = await app.inject({ method: 'POST', url: `/api/temp-projects/${tempProjectId}/convert`,
-        headers: UI_HEADERS, payload: { mode: 'link_case', caseId: a.profile.caseId, confirm: true } });
+        headers: UI_HEADERS, payload: { mode: 'link_case', caseId: a.profile.caseId, confirm: true, artifacts: [{ kind: 'original' }] } });
       assert.equal(hits, 1, phase);
       assert.equal(rollingBack, phase !== 'publish');
       assert.equal(result.statusCode, 500);
@@ -511,7 +523,7 @@ test('M4-37 硬链接发布后换主，不沿旧路径尝试清理隐藏临时�
   };
   try {
     const result = await app.inject({ method: 'POST', url: `/api/temp-projects/${tempProjectId}/convert`,
-      headers: UI_HEADERS, payload: { mode: 'link_case', caseId: a.profile.caseId, confirm: true } });
+      headers: UI_HEADERS, payload: { mode: 'link_case', caseId: a.profile.caseId, confirm: true, artifacts: [{ kind: 'original' }] } });
     assert.equal(swapped, true);
     assert.equal(wrongAttempts, 0);
     assert.equal(result.statusCode, 409, result.body);
@@ -531,7 +543,7 @@ test('M4-37 建目录和失败撤销时交换案卷，系统调用仍指向原�
     assert.equal(upload.statusCode, 201, upload.body);
     const { id, tempProjectId } = upload.json().review;
     const convert = () => app.inject({ method: 'POST', url: `/api/temp-projects/${tempProjectId}/convert`,
-      headers: UI_HEADERS, payload: { mode: 'link_case', caseId: a.profile.caseId, confirm: true } });
+      headers: UI_HEADERS, payload: { mode: 'link_case', caseId: a.profile.caseId, confirm: true, artifacts: [{ kind: 'original' }] } });
     const retry = operation === 'readFileSync';
     if (retry) assert.equal((await convert()).statusCode, 200);
     const rollback = operation === 'renameSync' || operation === 'unlinkSync' || operation === 'rmdirSync';
@@ -578,17 +590,24 @@ test('M4-37 建目录和失败撤销时交换案卷，系统调用仍指向原�
   }
 });
 
-test('M4 转正预检全批版本和同名目标，离线不建根，随案底稿只保留相对位置', async () => {
+test('M4 转正预检全批版本和同名目标，离线不建根，随案清单不含内部底稿', async () => {
   const fileName = '转正e\u0301.docx';
   const buffer = await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为北京。']);
   const record = await submitContractReview({ fileName, buffer, role: '甲方', mode: 'full-fix', reviewEngine: 'rules' });
   const project = getDb().prepare('SELECT * FROM temp_projects WHERE id = ?').get(record.tempProjectId)!;
   const review = getDb().prepare('SELECT * FROM contract_reviews WHERE id = ?').get(record.id)!;
   const relDir = `05_办案工作底稿/04_合同审查/${record.tempProjectId}`;
-  const convert = (caseId: string) => app.inject({
-    method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
-    headers: UI_HEADERS, payload: { mode: 'link_case', caseId, confirm: true }
+  const selectedFor = (reviewId: string) => [
+    { kind: 'original' as const },
+    { kind: 'redline' as const, reviewId },
+    { kind: 'clean' as const, reviewId }
+  ];
+  const artifacts = selectedFor(String(record.id));
+  const convertFor = (tempProjectId: string, selected: Array<{ kind: string; reviewId?: string }>, caseId: string) => app.inject({
+    method: 'POST', url: `/api/temp-projects/${tempProjectId}/convert`,
+    headers: UI_HEADERS, payload: { mode: 'link_case', caseId, confirm: true, artifacts: selected }
   });
+  const convert = (caseId: string) => convertFor(record.tempProjectId, artifacts, caseId);
   const first = makeCase('合成目标甲');
   const firstDir = path.join(first.rootPath, relDir);
   for (const [input, code] of [
@@ -607,8 +626,16 @@ test('M4 转正预检全批版本和同名目标，离线不建根，随案底�
     fs.writeFileSync(source, bytes);
   }
 
+  const second = makeCase('合成目标乙');
+  fs.renameSync(second.rootPath, second.rootPath + '.offline');
+  const offline = await convert(second.profile.caseId);
+  assert.equal(offline.statusCode, 409, offline.body);
+  assert.equal(offline.json().code, 'TEMP_PROJECT_CASE_OFFLINE');
+  assert.equal(fs.existsSync(second.rootPath), false);
+  fs.renameSync(second.rootPath + '.offline', second.rootPath);
+
   fs.mkdirSync(firstDir, { recursive: true });
-  const conflict = `${record.id}_转正é_审查底稿.json`;
+  const conflict = `${record.id}_转正é_审查清洁版.docx`;
   fs.writeFileSync(path.join(firstDir, conflict), '已有底稿');
   const refused = await convert(first.profile.caseId);
   assert.equal(refused.statusCode, 409);
@@ -616,36 +643,38 @@ test('M4 转正预检全批版本和同名目标，离线不建根，随案底�
   assert.match(refused.json().error, /旧版.*中断.*已建.*容器.*随案副本/);
   assert.deepEqual(fs.readdirSync(firstDir).map(name => name.normalize('NFC')), [conflict]);
   assert.equal(fs.readFileSync(path.join(firstDir, conflict), 'utf8'), '已有底稿');
+  assert.equal(fs.existsSync(path.join(second.rootPath, relDir)), false, '冲突拒绝不得向另一目标写入');
 
-  const second = makeCase('合成目标乙');
-  const secondDir = path.join(second.rootPath, relDir);
-  fs.renameSync(second.rootPath, second.rootPath + '.offline');
-  const offline = await convert(second.profile.caseId);
-  assert.equal(offline.statusCode, 409, offline.body);
-  assert.equal(offline.json().code, 'TEMP_PROJECT_CASE_OFFLINE');
-  assert.equal(fs.existsSync(second.rootPath), false);
-  fs.renameSync(second.rootPath + '.offline', second.rootPath);
+  // 冻结计划后换目标 409 且另一目标零写。
+  const switched = await convert(second.profile.caseId);
+  assert.equal(switched.statusCode, 409);
+  assert.equal(switched.json().code, 'TEMP_PROJECT_CONVERSION_TARGET_LOCKED');
+  assert.equal(fs.existsSync(path.join(second.rootPath, relDir)), false);
+
+  const record2 = await submitContractReview({ fileName, buffer, role: '甲方', mode: 'full-fix', reviewEngine: 'rules' });
+  const review2 = getDb().prepare('SELECT * FROM contract_reviews WHERE id = ?').get(record2.id)!;
+  const relDir2 = `05_办案工作底稿/04_合同审查/${record2.tempProjectId}`;
+  const secondDir = path.join(second.rootPath, relDir2);
   fs.mkdirSync(secondDir, { recursive: true });
   const noise = ['.同步.tmp', '审查底稿(冲突副本).json'];
   for (const name of noise) fs.writeFileSync(path.join(secondDir, name), '原样保留');
-  const local = fs.readFileSync(String(review.report_path), 'utf8');
-  const linked = await convert(second.profile.caseId);
+  const local = fs.readFileSync(String(review2.report_path), 'utf8');
+  const linked = await convertFor(record2.tempProjectId, selectedFor(String(record2.id)), second.profile.caseId);
   assert.equal(linked.statusCode, 200, linked.body);
-  const artifacts = linked.json().artifacts as Array<{ kind: string; caseRelPath: string }>;
-  assert.equal(artifacts.length, 4);
+  const linkedArtifacts = linked.json().artifacts as Array<{ kind: string; caseRelPath: string; fileName: string }>;
+  assert.equal(linkedArtifacts.length, 3);
+  assert.equal(linkedArtifacts.some(a => a.kind === 'report'), false, '内部审查底稿 JSON 不随案复制');
   for (const name of noise) assert.equal(fs.readFileSync(path.join(secondDir, name), 'utf8'), '原样保留');
-  assert.equal(fs.readdirSync(secondDir).length, 6);
-  assert.ok(artifacts.every(a => a.caseRelPath === a.caseRelPath.normalize('NFC')));
-  const report = artifacts.find(a => a.kind === 'report')!;
-  const copied = fs.readFileSync(path.join(second.rootPath, report.caseRelPath), 'utf8');
-  const emitted = JSON.parse(copied).data.emitted;
-  for (const kind of ['redline', 'clean']) {
-    assert.equal(emitted[kind].path, artifacts.find(a => a.kind === kind)?.caseRelPath);
-    assert.equal(fs.existsSync(path.join(second.rootPath, emitted[kind].path)), true);
+  assert.equal(fs.readdirSync(secondDir).length, 5);
+  assert.ok(linkedArtifacts.every(a => a.caseRelPath === a.caseRelPath.normalize('NFC')));
+  assert.equal(linkedArtifacts.some(a => a.fileName.endsWith('.json')), false);
+  for (const kind of ['redline', 'clean'] as const) {
+    const artifact = linkedArtifacts.find(a => a.kind === kind)!;
+    assert.ok(fs.existsSync(path.join(second.rootPath, artifact.caseRelPath)));
+    const expectedSha = kind === 'redline' ? record2.redlineSha256 : record2.cleanSha256;
+    assert.equal(crypto.createHash('sha256').update(fs.readFileSync(path.join(second.rootPath, artifact.caseRelPath))).digest('hex'), expectedSha);
   }
-  assert.doesNotMatch(copied, /"(?:path|file)"\s*:\s*"\//);
-  assert.match(copied, /references\/standard_clauses\.json/);
-  assert.equal(fs.readFileSync(String(review.report_path), 'utf8'), local);
+  assert.equal(fs.readFileSync(String(review2.report_path), 'utf8'), local, '本地内部底稿不得被改写');
   assert.equal(fs.readdirSync(firstDir).length, 1);
 });
 
@@ -656,63 +685,110 @@ test('M4 长文件名随案发布保留完整字符、版别和扩展名，原�
     const record = await submitContractReview({ fileName, buffer, role: '甲方', mode: 'full-fix', reviewEngine: 'rules' });
     const result = await app.inject({
       method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
-      headers: UI_HEADERS, payload: { mode: 'new_retainer', caseName: '合成长名转正' + index, confirm: true }
+      headers: UI_HEADERS, payload: {
+        mode: 'new_retainer', caseName: '合成长名转正' + index, confirm: true,
+        artifacts: [
+          { kind: 'original' },
+          { kind: 'redline', reviewId: record.id },
+          { kind: 'clean', reviewId: record.id }
+        ]
+      }
     });
     assert.equal(result.statusCode, 200, result.body);
     const { tempProject, caseId, artifacts } = result.json() as import('@litigation/shared').ContractReviewConversionResponse;
     assert.equal(tempProject.originalFileName, fileName);
     const target = getCaseRow(caseId)!.rootPath;
-    const suffixes = { original: path.extname(fileName), redline: '_审查修订版.docx', clean: '_审查清洁版.docx', report: '_审查底稿.json' };
-    assert.equal(artifacts.length, 4);
+    const suffixes: Record<string, string> = { original: path.extname(fileName), redline: '_审查修订版.docx', clean: '_审查清洁版.docx' };
+    assert.equal(artifacts.length, 3);
+    assert.equal(artifacts.some(item => item.kind === 'report'), false);
     for (const item of artifacts) {
       assert.ok(item.fileName.endsWith(suffixes[item.kind]));
       assert.equal(Buffer.from(item.fileName).toString(), item.fileName);
       assert.ok(Buffer.byteLength(`.${item.fileName}.2147483647.${crypto.randomUUID()}.tmp`) <= 255);
       const bytes = fs.readFileSync(path.join(target, item.caseRelPath));
       if (item.kind === 'original') assert.deepEqual(bytes, buffer);
-      if (item.kind === 'report') {
-        const emitted = JSON.parse(bytes.toString()).data.emitted;
-        for (const kind of ['redline', 'clean']) {
-          assert.equal(emitted[kind].path, artifacts.find(a => a.kind === kind)?.caseRelPath);
-        }
-      }
     }
   }
 });
 
-test('M4-37 首次缺可选件允许重试，已交付底稿引用的清洁版不可随清单掉行', async () => {
+test('M4-37 首次缺可选件按白名单只选可得件，已交付旧底稿引用的清洁版不可随清单掉行', async () => {
   const target = makeCase('三件随案对照');
   const db = getDb();
-  for (const missingFirst of [true, false]) {
-    const record = await submitContractReview({
-      fileName: '合成原件.docx', buffer: await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为合成市。']),
-      role: '甲方', mode: 'full-fix', reviewEngine: 'rules'
-    });
-    const row = db.prepare('SELECT clean_path FROM contract_reviews WHERE id = ?').get(record.id)!;
-    if (missingFirst) fs.renameSync(String(row.clean_path), row.clean_path + '.aside');
-    const submit = () => app.inject({ method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
-      headers: UI_HEADERS, payload: { mode: 'link_case', caseId: target.profile.caseId, confirm: true } });
-    const first = await submit();
-    assert.equal(first.statusCode, 200, first.body);
-    const { artifacts } = first.json() as import('@litigation/shared').ContractReviewConversionResponse;
-    assert.equal(artifacts.length, missingFirst ? 3 : 4);
-    const reportPath = path.join(target.rootPath, artifacts.find(a => a.kind === 'report')!.caseRelPath);
-    const link = JSON.parse(fs.readFileSync(reportPath, 'utf8')).data.emitted.clean.path;
-    if (missingFirst) {
-      assert.equal(link, '');
-      assert.equal((await submit()).json().alreadyConverted, true);
-    } else {
-      assert.equal(link, artifacts.find(a => a.kind === 'clean')!.caseRelPath);
-      fs.renameSync(path.join(target.rootPath, link), path.join(target.rootPath, link + '.aside'));
-      const list = db.prepare('SELECT converted_artifacts_json AS items FROM temp_projects WHERE id = ?').get(record.tempProjectId)!;
-      const remaining = JSON.parse(String(list.items)).filter((item: { kind: string }) => item.kind !== 'clean');
-      db.prepare('UPDATE temp_projects SET converted_artifacts_json = ? WHERE id = ?').run(JSON.stringify(remaining), record.tempProjectId);
-      const response = await submit();
-      assert.equal(response.statusCode, 409, response.body);
-      assert.equal(response.json().code, 'CONTRACT_TRANSFER_INCOMPLETE');
-      assert.equal(fs.existsSync(path.join(target.rootPath, link)), false);
-    }
-  }
+  const record = await submitContractReview({
+    fileName: '合成原件.docx', buffer: await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为合成市。']),
+    role: '甲方', mode: 'full-fix', reviewEngine: 'rules'
+  });
+  const row = db.prepare('SELECT clean_path FROM contract_reviews WHERE id = ?').get(record.id)!;
+  fs.renameSync(String(row.clean_path), row.clean_path + '.aside');
+  const submit = (artifacts: Array<{ kind: string; reviewId?: string }>) => app.inject({
+    method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
+    headers: UI_HEADERS, payload: { mode: 'link_case', caseId: target.profile.caseId, confirm: true, artifacts }
+  });
+  const selectedAll = [
+    { kind: 'original' }, { kind: 'redline', reviewId: record.id }, { kind: 'clean', reviewId: record.id }
+  ];
+  const refused = await submit(selectedAll);
+  assert.equal(refused.statusCode, 409, refused.body);
+  assert.equal(refused.json().code, 'CONTRACT_ARTIFACT_MISSING');
+  const targetDir = path.join(target.rootPath, '05_办案工作底稿', '04_合同审查', record.tempProjectId);
+  assert.equal(fs.existsSync(targetDir), false, '被拒绝的逐件选择不得写入目标案件');
+  const chosen = [{ kind: 'original' }, { kind: 'redline', reviewId: record.id }];
+  const first = await submit(chosen);
+  assert.equal(first.statusCode, 200, first.body);
+  const firstArtifacts = first.json().artifacts as Array<{ kind: string }>;
+  assert.equal(firstArtifacts.length, 2);
+  assert.deepEqual(firstArtifacts.map((item) => item.kind).sort(), ['original', 'redline']);
+  assert.equal(fs.readdirSync(targetDir).length, 2, '实际清单不得包含未选或缺件');
+  assert.equal((await submit(chosen)).json().alreadyConverted, true, '重试只保留实际选中的两件');
+
+  // 旧版随案清单含底稿 JSON 时，底稿引用的清洁版不可从清单掉行。
+  const target2 = makeCase('旧底稿引用核对目标');
+  const record2 = await submitContractReview({
+    fileName: '旧底稿引用.docx', buffer: await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为合成市。']),
+    role: '甲方', mode: 'full-fix', reviewEngine: 'rules'
+  });
+  const selected2 = [
+    { kind: 'original' as const },
+    { kind: 'redline' as const, reviewId: record2.id },
+    { kind: 'clean' as const, reviewId: record2.id }
+  ];
+  const converted = await app.inject({
+    method: 'POST', url: `/api/temp-projects/${record2.tempProjectId}/convert`,
+    headers: { ...UI_HEADERS, 'content-type': 'application/json' },
+    payload: JSON.stringify({ mode: 'link_case', caseId: target2.profile.caseId, confirm: true, artifacts: selected2 })
+  });
+  assert.equal(converted.statusCode, 200, converted.body);
+  const convertedArtifacts = converted.json().artifacts as Array<{
+    kind: string; fileName: string; caseRelPath: string; reviewId?: string; sha256?: string; status?: string;
+  }>;
+  const localReportRow = db.prepare('SELECT report_path FROM contract_reviews WHERE id = ?').get(record2.id)!;
+  const localReport = JSON.parse(fs.readFileSync(String(localReportRow.report_path), 'utf8')) as {
+    data?: { emitted?: Record<string, unknown> };
+  } & Record<string, unknown>;
+  const data = (localReport.data ?? localReport) as { emitted?: Record<string, unknown> };
+  const emitted = data.emitted || (data.emitted = {});
+  const redlineRel = convertedArtifacts.find((item) => item.kind === 'redline')!.caseRelPath;
+  const cleanRel = convertedArtifacts.find((item) => item.kind === 'clean')!.caseRelPath;
+  emitted.redline = { path: redlineRel };
+  emitted.clean = { path: cleanRel };
+  const portableBytes = Buffer.from(JSON.stringify(localReport, null, 2));
+  const reportFileName = `${record2.id}_旧底稿引用_审查底稿.json`;
+  const reportRel = `05_办案工作底稿/04_合同审查/${record2.tempProjectId}/${reportFileName}`;
+  fs.writeFileSync(path.join(target2.rootPath, ...reportRel.split('/')), portableBytes);
+  fs.renameSync(path.join(target2.rootPath, ...cleanRel.split('/')), path.join(target2.rootPath, ...cleanRel.split('/')) + '.aside');
+  const manifest = [
+    ...convertedArtifacts.map(({ status: _status, ...item }) => item),
+    { kind: 'report', fileName: reportFileName, caseRelPath: reportRel, sha256: crypto.createHash('sha256').update(portableBytes).digest('hex') }
+  ].filter((item) => item.kind !== 'clean');
+  db.prepare('UPDATE temp_projects SET converted_artifacts_json = ? WHERE id = ?').run(JSON.stringify(manifest), record2.tempProjectId);
+  db.prepare('DELETE FROM contract_review_conversion_plans WHERE temp_project_id = ?').run(record2.tempProjectId);
+  const response = await app.inject({
+    method: 'POST', url: `/api/temp-projects/${record2.tempProjectId}/convert`,
+    headers: { ...UI_HEADERS, 'content-type': 'application/json' },
+    payload: JSON.stringify({ mode: 'link_case', caseId: target2.profile.caseId, confirm: true, artifacts: selected2 })
+  });
+  assert.equal(response.statusCode, 409, response.body);
+  assert.equal(response.json().code, 'CONTRACT_TRANSFER_INCOMPLETE');
 });
 
 test('M4 缺少可选成果仍可转正，实际清单不声称复制了缺件', async () => {
@@ -726,7 +802,10 @@ test('M4 缺少可选成果仍可转正，实际清单不声称复制了缺件',
   fs.renameSync(dir, dir + '.moved');
   const linked = await app.inject({
     method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
-    headers: UI_HEADERS, payload: { mode: 'link_case', caseId: target.profile.caseId, confirm: true }
+    headers: UI_HEADERS, payload: {
+      mode: 'link_case', caseId: target.profile.caseId, confirm: true,
+      artifacts: [{ kind: 'original' }]
+    }
   });
   assert.equal(linked.statusCode, 200, linked.body);
   assert.deepEqual(linked.json().artifacts.map((a: { kind: string }) => a.kind), ['original']);
@@ -735,7 +814,7 @@ test('M4 缺少可选成果仍可转正，实际清单不声称复制了缺件',
 test('转正目标首办与重试均使用完整名称或去首尾空白的必填案件 ID', async () => {
   const contract = await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为北京。']);
   const upload = (tempProjectName: string) => uploadReview(contract, { role: '甲方', mode: 'full-fix', tempProjectName });
-  const convert = (id: string, target: { mode: string; caseName?: string; caseId?: string }) => app.inject({
+  const convert = (id: string, target: { mode: string; caseName?: string; caseId?: string; artifacts?: Array<{ kind: string; reviewId?: string }> }) => app.inject({
     method: 'POST', url: `/api/temp-projects/${id}/convert`, headers: UI_HEADERS, payload: { ...target, confirm: true }
   });
   const before = listCases().length;
@@ -749,7 +828,10 @@ test('转正目标首办与重试均使用完整名称或去首尾空白的必�
   const fullName = 'T'.repeat(158) + '📄';
   const record = (await upload(fullName)).json().review;
   assert.equal(record.tempProjectName, fullName);
-  const create = (caseName?: string) => convert(record.tempProjectId, { mode: 'new_retainer', caseName });
+  const create = (caseName?: string) => convert(record.tempProjectId, {
+    mode: 'new_retainer', caseName,
+    artifacts: [{ kind: 'original' }, { kind: 'clean', reviewId: record.id }]
+  });
   const invalidNames = async () => {
     for (const name of [undefined, 'N'.repeat(120) + '甲', 'N'.repeat(120) + '乙', 'S'.repeat(119) + '📄']) {
       const rejected = await create(name);
@@ -769,7 +851,10 @@ test('转正目标首办与重试均使用完整名称或去首尾空白的必�
   assert.equal((await create('B'.repeat(118) + '📁')).statusCode, 409);
   await invalidNames();
   const linked = (await upload('合成关联')).json().review;
-  const link = (id?: string) => convert(linked.tempProjectId, { mode: 'link_case', caseId: id });
+  const link = (id?: string) => convert(linked.tempProjectId, {
+    mode: 'link_case', caseId: id,
+    artifacts: [{ kind: 'original' }, { kind: 'clean', reviewId: linked.id }]
+  });
   for (const retry of [false, true]) {
     for (const id of ['', '  ', undefined]) {
       const missing = await link(id);
@@ -868,11 +953,14 @@ test('D-D4 新常法转正恢复：建案后登记未完成，同名重试复用
 
   const mismatch = await app.inject({
     method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`, headers: UI_HEADERS,
-    payload: { mode: 'new_retainer', caseName: '中断后参数已变化', confirm: true }
+    payload: {
+      mode: 'new_retainer', caseName: '中断后参数已变化', confirm: true,
+      artifacts: [{ kind: 'original' }, { kind: 'clean', reviewId: record.id }]
+    }
   });
   assert.equal(mismatch.statusCode, 409);
-  assert.equal(mismatch.json().code, 'TEMP_PROJECT_CREATE_CASE_FAILED');
-  assert.match(mismatch.json().error, /旧版.*中断.*已建.*容器.*当事人.*随案副本/);
+  assert.equal(mismatch.json().code, 'TEMP_PROJECT_CONVERSION_TARGET_LOCKED');
+  assert.match(mismatch.json().error, /锁定常年顾问容器|不能更换为其他名称/);
   assert.equal(listCases().length, countBefore + 1);
 
   updateCaseProfile(firstBody.caseId, { excluded: true });
@@ -1020,15 +1108,16 @@ test('N13 转正冻结目标与逐件摘要：中断只列已完成/待补，换
   });
   const operationId = 'n13-resume-operation';
   const artifacts = [{ kind: 'original' as const }, { kind: 'clean' as const, reviewId: record.id }];
-  const originalCopy = fs.copyFileSync.bind(fs);
-  let copies = 0;
+  const originalLink = fs.linkSync.bind(fs);
+  let publishes = 0;
   let failSecond = true;
-  t.mock.method(fs, 'copyFileSync', (source: fs.PathLike, destination: fs.PathLike, mode?: number) => {
-    if (failSecond || String(destination).includes('R13') || String(destination).includes('N13')) {
-      copies += 1;
-      if (failSecond && copies === 2) throw Object.assign(new Error('合成第二次复制中断'), { code: 'EIO' });
+  t.mock.method(fs, 'linkSync', (from: fs.PathLike, to: fs.PathLike) => {
+    const source = String(from);
+    if (path.basename(source).startsWith('.') && source.endsWith('.tmp') && path.dirname(source) === path.dirname(String(to))) {
+      publishes += 1;
+      if (failSecond && publishes === 2) throw Object.assign(new Error('合成第二次原子发布中断'), { code: 'EIO' });
     }
-    originalCopy(source, destination, mode);
+    originalLink(from, to);
   });
 
   const first = await app.inject({
@@ -1080,7 +1169,7 @@ test('N13 转正冻结目标与逐件摘要：中断只列已完成/待补，换
 
   // 原号原计划恢复：只补缺失件，不重拷已完成件。
   failSecond = false;
-  const copiesBeforeResume = copies;
+  const publishesBeforeResume = publishes;
   const resumed = await app.inject({
     method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
     headers: { ...UI_HEADERS, 'content-type': 'application/json' },
@@ -1090,7 +1179,7 @@ test('N13 转正冻结目标与逐件摘要：中断只列已完成/待补，换
     })
   });
   assert.equal(resumed.statusCode, 200, resumed.body);
-  assert.equal(copies - copiesBeforeResume, 1, '只补缺失的第二件，不重拷第一件');
+  assert.equal(publishes - publishesBeforeResume, 1, '只补缺失的第二件，不重拷第一件');
   assert.equal(fs.readdirSync(targetDir).length, 2);
 
   const retry = await app.inject({
@@ -1134,13 +1223,16 @@ test('N13 转正前全批复核：同名异内容整批停止零新写入；源�
   const record2 = await submitContractReview({
     fileName: 'N13源变化合同.docx', buffer: contract, role: '甲方', mode: 'full-fix', reviewEngine: 'rules', tempProjectName: 'N13源变化临时项目'
   });
-  const originalCopy = fs.copyFileSync.bind(fs);
-  let copies = 0;
+  const originalLink = fs.linkSync.bind(fs);
+  let publishes = 0;
   let failSecond = true;
-  t.mock.method(fs, 'copyFileSync', (source: fs.PathLike, destination: fs.PathLike, mode?: number) => {
-    copies += 1;
-    if (failSecond && copies === 2) throw Object.assign(new Error('合成中断'), { code: 'EIO' });
-    originalCopy(source, destination, mode);
+  t.mock.method(fs, 'linkSync', (from: fs.PathLike, to: fs.PathLike) => {
+    const source = String(from);
+    if (path.basename(source).startsWith('.') && source.endsWith('.tmp') && path.dirname(source) === path.dirname(String(to))) {
+      publishes += 1;
+      if (failSecond && publishes === 2) throw Object.assign(new Error('合成原子发布中断'), { code: 'EIO' });
+    }
+    originalLink(from, to);
   });
   const first = await app.inject({
     method: 'POST', url: `/api/temp-projects/${record2.tempProjectId}/convert`,
