@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { fail, privateDir } from './index.js';
+import { fail, materialExcerpt, privateDir } from './index.js';
 import { atomicPublishImmutableFile } from '../../nutstoreGuard.js';
 import { runtimeConfig } from '../../config.js';
 import { isSafePersonalStyleText } from '@litigation/shared';
@@ -101,7 +101,7 @@ export function registerStyles(app: FastifyInstance) {
         (err, out) => {
           if (err || !out.trim())
             reject(Object.assign(new Error('旧版文书读取失败，请另存为 DOCX'), { statusCode: 422 }));
-          else resolve({ text: out.slice(0, 25000) });
+          else resolve({ text: materialExcerpt(out) });
         },
       );
       child.stdin?.on('error', () => {});

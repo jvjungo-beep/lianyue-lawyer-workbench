@@ -1,6 +1,7 @@
-import { resolveFilingFee } from '@litigation/shared';
+import { type RetainerProfile, invalidRetainerName, splitRetainerNames, resolveFilingFee, usableRetainerCaseNo, validRetainerStage } from '@litigation/shared';
 import type {
   CaseBusinessCategory,
+  CaseProfile,
   FilingDraft,
   LawyerProfile,
   RetainerGenerateResult
@@ -41,22 +42,102 @@ export interface IntakeOpenFormFacts extends Partial<IntakeObservationBinding> {
   observedParties?: IntakeObservedParties;
 }
 
-export function parseIntakePartyNames(value: string): string[] {
-  return value.split(/[、;；\n]/).map((name) => name.trim()).filter(Boolean);
+export function intakePartyText(parties: CaseProfile['ourParties']): string {
+  return parties.map((party) => party.name).join('、');
+}
+
+export function parseIntakePartyNames(value: string, original?: CaseProfile['ourParties']): string[] {
+  // 展示文字不携带行边界。没有编辑时，机构名称中的顿号和分号仍属于原来的那一行。
+  if (original && value.trim() === intakePartyText(original).trim()) {
+    return original.map((party) => party.name.trim());
+  }
+  return splitRetainerNames(value);
+}
+
+export type IntakeProfile = RetainerProfile;
+
+function attorneyNames(value = '') {
+  return value.split(/[、,，;；\n]/).map((item) => item.trim()).filter(Boolean);
+}
+
+/** 只同步向导中有变动的字段。两个窗口已改成同一值时无需写入。 */
+export function planIntakeProfileSync(base: IntakeProfile, latest: IntakeProfile,
+  form: { court: string; attorney: string; ourPartyName: string; oppPartyName: string }) {
+  const conflicts: string[] = [];
+  const patch: Partial<IntakeProfile> = {};
+  if ((base.businessCategory || 'civil') !== (latest.businessCategory || 'civil')) conflicts.push('业务类别');
+  if (base.stage !== latest.stage) conflicts.push('阶段');
+  if (base.causeOfAction !== latest.causeOfAction) conflicts.push('案由或罪名');
+  if (base.caseNumber !== latest.caseNumber) conflicts.push('案号');
+
+  function needsWrite(label: string, before: string, current: string, desired: string) {
+    if (current === desired) return false;
+    if (current === before) return true;
+    conflicts.push(label);
+    return false;
+  }
+  const court = form.court.trim();
+  if (needsWrite('办案机关', base.court.trim(), latest.court.trim(), court)) patch.court = court;
+  const lawyers = (value?: string) => attorneyNames(value).join('、');
+  if (needsWrite('承办律师', lawyers(base.attorney), lawyers(latest.attorney), lawyers(form.attorney))) patch.attorney = form.attorney.trim();
+  const names = (parties: CaseProfile['ourParties']) => JSON.stringify(parties.map((party) => party.name.trim()));
+  for (const field of ['ourParties', 'opponentParties'] as const) {
+    const clients = field === 'ourParties';
+    const desired = parseIntakePartyNames(clients ? form.ourPartyName : form.oppPartyName, base[field]);
+    const label = clients ? '委托方' : '对方当事人';
+    if (!needsWrite(label, names(base[field]), names(latest[field]), JSON.stringify(desired))) continue;
+    // 增减名单时，保留仍在名单内的同名当事人在最新资料中的别名与身份。
+    const remaining = latest[field].map((party, index) => ({ party, original: base[field][index] }));
+    patch[field] = desired.map((name) => {
+      const index = remaining.findIndex(({ party }) => party.name.trim() === name);
+      return index < 0 ? { name, aliases: [] } : remaining.splice(index, 1)[0].party;
+    });
+    // 此时两份名单的姓名与次序一致。只有将被更名或移除的原行会丢失另窗修改的身份资料。
+    if (remaining.some(({ party, original }) => party.roleLabel !== original.roleLabel ||
+      JSON.stringify(party.aliases) !== JSON.stringify(original.aliases))) {
+      conflicts.push(label);
+    }
+  }
+  return { conflicts, patch: conflicts.length ? {} : patch };
+}
+
+/** 保存期间表单又有编辑时，只把同案响应确认的本次改动记入下次比较基线。 */
+export function confirmedIntakeProfilePatch(caseId: string, sent: Partial<IntakeProfile>, saved: IntakeProfile & { caseId: string }): Partial<IntakeProfile> {
+  if (saved.caseId !== caseId) return {};
+  const confirmed: Partial<IntakeProfile> = {};
+  for (const field of ['court', 'attorney'] as const) {
+    if (sent[field] !== undefined && sent[field] === saved[field]) confirmed[field] = saved[field];
+  }
+  const rows = (parties: CaseProfile['ourParties']) => JSON.stringify(parties.map(({ name, aliases, roleLabel }) => [name, aliases, roleLabel]));
+  for (const field of ['ourParties', 'opponentParties'] as const) {
+    if (sent[field] && rows(sent[field]) === rows(saved[field])) confirmed[field] = saved[field];
+  }
+  return confirmed;
 }
 
 export function intakeCaseError(input: {
   caseName: string;
+  caseNumber?: string;
+  clientNames?: string;
   category: CaseBusinessCategory;
   causeOfAction: string;
   stage: string;
   opponentNames: string;
 }): string {
   if (!input.caseName.trim()) return '请填写案件名称';
+  for (const value of [input.clientNames, input.opponentNames]) {
+    if (value?.trim() && (!splitRetainerNames(value).length || splitRetainerNames(value).some((name) => invalidRetainerName(name)))) {
+      return '当事人姓名含占位或不明确的分隔符，请核对后用顿号逐人分列';
+    }
+  }
+  if (input.category === 'civil' || input.category === 'criminal') {
+    if (input.caseNumber?.trim() && !usableRetainerCaseNo(input.caseNumber)) return '请核对完整案号，立案前可留空';
+    if (input.stage.trim() && !validRetainerStage(input.stage, '342')) return '请逐项核对代理阶段，不能使用占位内容';
+  }
   if ((input.category === 'civil' || input.category === 'criminal') && !input.causeOfAction.trim()) {
     return input.category === 'criminal' ? '刑事辩护必须先填写罪名' : '民事 / 商事诉讼必须先填写案由';
   }
-  if (input.category === 'criminal' && !input.opponentNames.trim()) return '刑事辩护必须先填写犯罪嫌疑人 / 被告人';
+  if (input.category === 'criminal' && !parseIntakePartyNames(input.opponentNames).length) return '刑事辩护必须先填写犯罪嫌疑人 / 被告人';
   if (input.category !== 'non_litigation' && !input.stage.trim()) return '请填写当前阶段；系统不再默认一审';
   return '';
 }
@@ -74,18 +155,24 @@ export function intakeDocumentError(input: {
   counselTerm: string;
 }): string {
   if (!input.lawyerCount) return '请勾选至少一名承办律师';
-  if (!input.clientNames.trim()) return '请填写委托方 / 签约方';
+  const clients = parseIntakePartyNames(input.clientNames);
+  if (!clients.length) return '请填写委托方 / 签约方';
   if (!input.stage.trim()) return '请先在第一步填写当前阶段，不使用默认一审';
   if (input.category === 'civil') {
+    if (!parseIntakePartyNames(input.opponentNames).length) return '请填写对方当事人';
     if (!input.causeOfAction.trim()) return '民事委托手续必须先填写案由';
     if (!input.partyType) return '请选择民事主体类型，不默认个人或公司';
   }
   if (input.category === 'criminal') {
-    if (!input.opponentNames.trim()) return '刑事委托手续必须填写犯罪嫌疑人 / 被告人';
+    if (clients.length !== 1) return '刑事签约方只能填写一人，请核对委托人身份';
+    if (!parseIntakePartyNames(input.opponentNames).length) return '刑事委托手续必须填写犯罪嫌疑人 / 被告人';
     if (!input.causeOfAction.trim()) return '刑事委托手续必须填写罪名';
   }
   if (input.category === 'retainer' && (!input.counselStart || !input.counselEnd || !input.counselTerm.trim())) {
     return '常年法律顾问必须填写服务起止日期和顾问期限';
+  }
+  if (input.category === 'retainer' && input.counselEnd < input.counselStart) {
+    return '顾问服务结束日不得早于开始日';
   }
   return '';
 }
@@ -106,7 +193,12 @@ export function intakeFeeError(input: {
 
 /** 恢复名册时只允许唯一精确匹配；重名、未匹配、重复或超额都报错，不回落默认、不截断。 */
 export function resolveSelectedLawyerIds(attorney: string, lawyers: LawyerProfile[]): string[] {
-  const names = attorney.split(/[、,，;；\n]/).map((item) => item.trim()).filter(Boolean);
+  const names = attorneyNames(attorney);
+  const whole = attorney.trim();
+  // 案件只存姓名串。整串本身也是单条档案时，不能直接改选拆分后的另一组 ID。
+  if (whole && whole !== names[0] && lawyers.some((lawyer) => lawyer.name === whole)) {
+    throw new Error('承办律师姓名含分隔符，无法唯一确认原档案，请重新勾选');
+  }
   if (!names.length) {
     const defaults = lawyers.filter((lawyer) => lawyer.isDefault);
     if (defaults.length > 1) throw new Error('名册存在多个默认律师，请先修正默认设置');
@@ -121,6 +213,22 @@ export function resolveSelectedLawyerIds(attorney: string, lawyers: LawyerProfil
     ids.push(matches[0].id);
   }
   return ids;
+}
+
+/** 仅比较参与出件的律师资料，按勾选顺序保留缺失位置，不依赖名册排序。 */
+export function selectedRetainerLawyers(ids: string[], roster: LawyerProfile[]) {
+  return ids.map((id) => {
+    const row = roster.find((lawyer) => lawyer.id === id);
+    return row && { id, name: row.name, title: row.title, phone: row.phone };
+  });
+}
+
+export function retainerSelectionMatches(selected: ReturnType<typeof selectedRetainerLawyers>, roster: LawyerProfile[]): boolean {
+  return selected.every((lawyer) => {
+    if (!lawyer) return false;
+    const latest = roster.find((row) => row.id === lawyer.id);
+    return latest?.name === lawyer.name && latest.title === lawyer.title && latest.phone === lawyer.phone;
+  });
 }
 
 export function defaultRetainerTargetDir(caseRoot: string): string {

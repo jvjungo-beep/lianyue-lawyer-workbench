@@ -67,53 +67,57 @@ def _parse_chinese_rate(text):
     if whole < 0:
         fail('无法识别中文百分比')
     frac = parts[1] if len(parts) == 2 else ''
-    if frac and not re.fullmatch(r'[零一二三四五六七八九]+', frac):
+    if len(parts) == 2 and not re.fullmatch(r'[零一二三四五六七八九]{1,2}', frac):
         fail('小数百分比格式错误')
     mapping = '零一二三四五六七八九'
     return str(whole) + ('.' + ''.join(str(mapping.index(c)) for c in frac) if frac else '')
 
 
-def parse_fee_342(desc, fee_type):
+class FeeDescriptionError(ValueError):
+    pass
+
+
+# 旧接口没有结构化金额。只接受完整的一笔前期费和一个比例，不能跳过无法解释的字。
+_AMOUNT = (r'(?:前期(?:律师费|费用|费)?[：:为]?\s*)?(?P<amount>(?:人民币\s*)?[￥¥]?\s*'
+           r'(?:[0-9]{1,3}(?:[,，][0-9]{3})+|[0-9]+)(?:\.[0-9]{1,2})?\s*万?\s*元?)'
+           r'\s*(?:人民币)?\s*整?')
+_JOIN = (r'(?:(?<=[元万整币])[，,]|[，,](?!\s*[0-9])|[、；;＋+]|(?:另|再)?加(?:上|收)?|并|另计|另收|及|与|和|'
+         r'(?=按|执行回款|回款|实际回款|另按|后期|风险|律师费))')
+_RATE_VALUE = r'(?:(?P<number>[0-9]+(?:\.[0-9]{1,2})?)\s*%|百分之(?P<written>[零〇一二两三四五六七八九十百点]+))'
+
+
+def _rate_pattern(pure):
+    # 半风险旧合同允许完整的收费句式。只扩展连接词，不在正文中搜索金额或比例。
+    label = r'(?:风险)?(?:代理)?(?:律师费|收费|费率|比例)?'
+    basis = r'(?:执行|实际)?回款'
+    suffix = r'收费|计取|收取|风险'
+    if not pure:
+        label = r'(?:风险代理费|' + label + ')'
+        basis = r'(?:实际到账|' + basis + ')'
+        suffix += r'|收取律师费|计收|支付'
+    return (r'(?:后期|另)?' + label + r'[：:为]?\s*(?:按(?:照)?|收取)?\s*'
+            r'(?:' + basis + r'(?:总金额|金额|总额|额)?的?\s*)?' + _RATE_VALUE +
+            r'\s*(?:' + suffix + r')?[。.]?')
+
+
+def parse_fee_342(desc, fee_type, *, contract=True):
     s = str(desc or '').strip().replace('％', '%').replace('萬', '万')
-    numeric = re.findall(r'(\d+(?:\.\d+)?)\s*%', s)
-    chinese = re.findall(r'百分之([零〇一二两三四五六七八九十百点\d.]+)', s)
-    if len(numeric) + len(chinese) > 1:
-        fail('请只填写一个风险费率')
-    rate = None
-    if numeric:
-        rate = numeric[0]
-        s = s.replace(numeric[0] + '%', '', 1)
-    elif chinese:
-        rate = _parse_chinese_rate(chinese[0])
-        s = re.sub(r'百分之[零〇一二两三四五六七八九十百点\d.]+', '', s, count=1)
-    amounts = re.findall(r'\d[\d,]*(?:\.\d+)?\s*万?元?', s)
-    if len(amounts) > 1 or re.search(r'[-负]|结果|另付|后期\s*\d', s):
-        fail('请提供一个明确金额；多金额、分期或结果收费暂不支持自动生成')
-    if fee_type == 'pure_risk':
-        if amounts:
-            fail('全风险收费不填写前期金额，只填风险比例（例如 回款额的15%）')
-        if rate is None or Decimal(rate) <= 0 or Decimal(rate) > 100:
-            fail('全风险收费需要 0 至 100 之间的费率')
-        return {'upfront': '零元整', 'upfront_short': '0', 'cents': '0', 'risk_rate': _rate_text(rate), 'risk_rate_num': rate}
-    if len(amounts) != 1:
-        fail('请提供一个明确金额')
-    m = _money(amounts[0])
-    if fee_type == 'semi_risk':
-        if rate is None or Decimal(rate) <= 0 or Decimal(rate) > 100:
-            fail('半风险收费需要前期金额和 0 至 100 之间的费率')
-        m['risk_rate'] = _rate_text(rate)
-        m['risk_rate_num'] = rate
-    else:
-        if rate is not None or re.search(r'风险|回款|分成', s):
-            fail('固定收费（含刑事模板）不接受比例或结果收费')
-        m['risk_rate'] = '百分之___（___%）'
-    return m
-
-
-def _trim_name(name):
-    for suffix in ['有限责任公司', '股份有限公司', '有限公司', '有限合伙']:
-        name = name.replace(suffix, '')
-    return name[:6]
+    if fee_type == 'fixed':
+        return {**_money(s), 'risk_rate': '百分之___（___%）'}
+    pure = fee_type == 'pure_risk'
+    prefix = r'(?:[纯全](?=风险))?' if pure else _AMOUNT + r'\s*' + _JOIN + r'\s*'
+    match = re.fullmatch(prefix + _rate_pattern(pure), s)
+    if not match:
+        raise FeeDescriptionError('费用描述无法完整识别，请核对金额、单位和风险比例，仅支持一笔前期金额和一个比例' if not pure
+                                  else '全风险费用描述无法完整识别，请只填写一个明确的回款比例')
+    try:
+        rate = match['number'] or _parse_chinese_rate(match['written'])
+        if Decimal(rate) <= 0 or Decimal(rate) > 100:
+            fail('风险比例必须大于 0 且不超过 100')
+        money = {'upfront': '零元整', 'upfront_short': '0', 'cents': '0'} if pure else _money(match['amount'])
+        return {**money, 'risk_rate': _rate_text(rate), 'risk_rate_num': rate}
+    except ValueError as exc:
+        raise FeeDescriptionError(str(exc)) from exc
 
 
 def _display_lawyer(name, title):
@@ -122,7 +126,7 @@ def _display_lawyer(name, title):
     return name + title
 
 
-def _lawyer_replacements(inp, pending):
+def _lawyer_replacements(inp):
     lawyers = inp.get('lawyers') or []
     if not isinstance(lawyers, list) or not (1 <= len(lawyers) <= 2):
         fail('请明确勾选 1 至 2 名律师；系统不会回退到名册第一人')
@@ -135,7 +139,6 @@ def _lawyer_replacements(inp, pending):
         phone = str((lawyer or {}).get('phone') or '').strip()
         if not phone:
             phone = '______'
-            pending.append(f'律师 {name} 的手机号为空，已留空待补')
         vals[f'LAWYER_{i}_NAME'] = name
         vals[f'LAWYER_{i}_TITLE'] = title
         vals[f'LAWYER_{i}_PHONE'] = phone
@@ -164,12 +167,15 @@ def _get_any(obj, *keys):
 def _party_detail_lines(inp, plaintiff, party_type, legal_rep, legal_rep_position):
     raw = inp.get('parties') or []
     parties = []
-    for item in raw:
+    for index, item in enumerate(raw, 1):
         if not isinstance(item, dict):
             continue
+        name = _get_any(item, 'name')
+        legacy._validate_party_name_line_breaks(name, index)
         pt = _get_any(item, 'partyType', 'party_type') or 'individual'
+        legacy._check_party_name(name, pt)
         parties.append({
-            'name': _get_any(item, 'name'),
+            'name': name,
             'party_type': pt,
             'id_no': _get_any(item, 'idNo', 'id_no'),
             'credit_code': _get_any(item, 'creditCode', 'credit_code'),
@@ -179,6 +185,12 @@ def _party_detail_lines(inp, plaintiff, party_type, legal_rep, legal_rep_positio
         })
     if not parties:
         parties = [{'name': plaintiff, 'party_type': party_type, 'id_no': '', 'credit_code': '', 'legal_rep': legal_rep, 'legal_rep_position': legal_rep_position, 'relationship': ''}]
+    # 在拼授权书明细前补齐唯一组织，与证明使用同一组事实。多组织不共用顶层代表人。
+    organizations = [party for party in parties if party['party_type'] == 'organization']
+    if len(organizations) == 1:
+        org = organizations[0]
+        org['legal_rep'] = org['legal_rep'] or legal_rep
+        org['legal_rep_position'] = org['legal_rep_position'] or legal_rep_position
     lines = []
     total = len(parties)
     for idx, party in enumerate(parties, 1):
@@ -190,7 +202,18 @@ def _party_detail_lines(inp, plaintiff, party_type, legal_rep, legal_rep_positio
             fields.append('与委托人关系：' + party['relationship'])
         prefix = '委托人' if total == 1 else f'委托人（{idx}）'
         lines.append(prefix + '：' + party['name'] + '（' + '；'.join(fields) + '）')
-    return parties, '；'.join(lines)
+    return parties, organizations, '；'.join(lines)
+
+
+def _criminal_stages(value):
+    stages = legacy._normalize_stages(value, '342')
+    legacy._validate_criminal_stages(stages, CONFIG['criminalStages'])
+    return stages
+
+
+def _counsel_term_warning(inp):
+    start, end = legacy._parse_counsel_dates(inp['counsel_start_date'], inp['counsel_end_date'])
+    return legacy._check_counsel_term(start, end, inp['counsel_term'])
 
 
 def normalize_342(inp):
@@ -203,16 +226,21 @@ def normalize_342(inp):
     pending = []
     letter_only = bool(inp.get('letter_only'))
     year = str(inp.get('year') or __import__('datetime').date.today().year)
-    lawyer_vals = _lawyer_replacements(inp, pending)
+    lawyer_vals = _lawyer_replacements(inp)
     case_type = {'民事': 'civil', '民商事': 'civil', '商事': 'civil', 'civil': 'civil', '刑事': 'criminal', 'criminal': 'criminal', '常年法律顾问': 'legal_counsel', 'legal_counsel': 'legal_counsel'}.get(p['case_type'])
     if not case_type:
         fail('案件类型只能是 civil、criminal 或 legal_counsel')
+    if p['plaintiff']:
+        legacy._check_party_list(p['plaintiff'])
     if case_type == 'legal_counsel':
         if p['fee_type'] not in ('', 'fixed', '固定'):
             fail('常年法律顾问合同只支持固定收费')
         for key, label in [('plaintiff', '委托方'), ('fee_desc', '律师费'), ('counsel_start_date', '顾问服务开始日'), ('counsel_end_date', '顾问服务结束日'), ('counsel_term', '顾问期限')]:
             if not p[key] or '______' in p[key] or p[key] in ('待填', '待补充', '待核实'):
                 fail(label + '不能为空或使用占位内容')
+        warning = _counsel_term_warning(p)
+        if warning:
+            pending.append(warning)
         fi = parse_fee_342(p['fee_desc'], 'fixed')
         reps = {**lawyer_vals, 'YEAR': year, 'CLIENT_NAME': p['plaintiff'], 'COUNSEL_START_DATE': p['counsel_start_date'], 'COUNSEL_END_DATE': p['counsel_end_date'], 'COUNSEL_TERM': p['counsel_term'], 'COUNSEL_FEE_UPPER': fi['upfront'], 'COUNSEL_FEE_SHORT': fi['upfront_short']}
         return {'input': p, 'case_type': case_type, 'party_type': 'organization', 'fee_type': 'fixed', 'fee_info': fi, 'replacements': reps, 'group': '常年法律顾问', 'pending_items': pending}
@@ -233,18 +261,17 @@ def normalize_342(inp):
             continue
         if not p[key]:
             fail(label + '不能为空')
-    stages = [x.strip() for x in re.split(r'[、，,；;/]+', p['stage'].replace('阶段', '')) if x.strip()]
-    if not stages:
-        fail('代理阶段不能为空')
+    legacy._check_party_list(p['defendant'])
+    legacy._validate_case_no(p)
+    stages = _criminal_stages(p['stage']) if case_type == 'criminal' else legacy._normalize_stages(p['stage'], '342')
     if case_type == 'criminal':
-        allowed = CONFIG.get('criminalStages', [])
-        for st in stages:
-            if st not in allowed:
-                fail('未知刑事阶段：' + st)
+        legacy._validate_criminal_relationship(p)
     if letter_only:
         fi = {'upfront': '______', 'upfront_short': '______', 'risk_rate': '______', 'risk_rate_num': '______', 'second_instance_fee_short': '______'}
     else:
-        fi = parse_fee_342(p['fee_desc'], fee_type)
+        kinds = inp.get('document_kinds')
+        contract = not kinds or any(kind in ('civil_contract', 'civil_contract_org') for kind in kinds)
+        fi = parse_fee_342(p['fee_desc'], fee_type, contract=contract)
         fi.setdefault('risk_rate_num', '______')
         fi.setdefault('second_instance_fee_short', '______')
         if fee_type == 'fixed' and case_type == 'civil':
@@ -252,15 +279,13 @@ def normalize_342(inp):
             if second_raw:
                 second_amount = _money(second_raw)
                 fi['second_instance_fee_short'] = second_amount['upfront_short'].replace('¥', '')
-            else:
-                pending.append('二审阶段律师费未填写，已在文书中留空待补')
-    parties, party_details = _party_detail_lines(inp, p['plaintiff'], party_type, p['legal_rep'], p['legal_rep_position'])
-    org_party = next((x for x in parties if x['party_type'] == 'organization'), None)
+    parties, organizations, party_details = _party_detail_lines(inp, p['plaintiff'], party_type, p['legal_rep'], p['legal_rep_position'])
+    org_party = organizations[0] if organizations else None
     credit_code = (org_party or {}).get('credit_code') or '______'
     cause = re.sub(r'纠纷$', '', p['cause'])
     crime = re.sub(r'^涉嫌\s*', '', p['cause'])
     crime = re.sub(r'罪$', '', crime) + '罪'
-    label = (p['defendant'] + '涉嫌' + crime + '一案') if case_type == 'criminal' else (_trim_name(p['plaintiff']) + 'vs' + _trim_name(p['defendant']) + ' ' + p['cause'])
+    label = (p['defendant'] + '涉嫌' + crime + '一案') if case_type == 'criminal' else legacy._case_label(p['plaintiff'], p['defendant'], p['cause'])
     stage_map = {'侦查': '①', '审查起诉': '②', '一审': '③', '二审': '④', '再审': '⑤', '申诉': '申诉'}
     last = stages[-1]
     relationship = p['client_relationship']
@@ -291,7 +316,7 @@ def normalize_342(inp):
         'STAGE_DESC': last + ('阶段' if last in ('侦查', '审查起诉') else '') + '终结',
     }
     group = '刑事' if case_type == 'criminal' else ('公司委托' if party_type == 'organization' else '个人委托')
-    return {'input': p, 'case_type': case_type, 'party_type': party_type, 'fee_type': fee_type, 'fee_info': fi, 'replacements': reps, 'group': group, 'pending_items': pending}
+    return {'input': p, 'case_type': case_type, 'party_type': party_type, 'fee_type': fee_type, 'fee_info': fi, 'replacements': reps, 'group': group, 'pending_items': pending, 'parties': parties, 'organizations': organizations}
 
 
 def _set_paragraph_text(p, text):
@@ -425,7 +450,6 @@ def _assert_no_placeholders(out_path):
 
 def generate_342(inp, out_dir):
     out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
     norm = normalize_342(inp)
     group = norm['group']
     group_entries = MANIFEST['groups'][group]
@@ -443,16 +467,70 @@ def generate_342(inp, out_dir):
     for pid in proc_ids:
         if pid not in proc_map:
             fail('未知程序性文书模板：' + str(pid))
+    selected_kinds = {entry['kind'] for entry in selected}
+    if 'legal_rep_certificate' in selected_kinds:
+        legacy.validate_certificate_parties(inp)
+    pending = norm['pending_items']
+    # 清单仅使用第一名律师的电话；合同、告知书和代表人身份证明不使用律师电话。
+    contacts = {'civil_authorization', 'civil_authorization_org', 'criminal_authorization', 'law_firm_letter', 'meeting_letter'}
+    checklists = {'client_checklist', 'client_checklist_org', 'client_checklist_criminal'}
+    for index in (1, 2):
+        if not (selected_kinds & contacts or (index == 1 and selected_kinds & checklists)):
+            continue
+        name = norm['replacements'].get(f'LAWYER_{index}_NAME')
+        if name and legacy._is_placeholder(norm['replacements'].get(f'LAWYER_{index}_PHONE')):
+            pending.append(f'律师 {name} 的手机号为空，已留空待补')
+    if norm['case_type'] == 'criminal':
+        pending.extend(legacy._criminal_pending_items(norm['input'], selected_kinds))
+    if legacy._is_placeholder(norm['input']['court']):
+        court_docs = []
+        if 'law_firm_letter' in selected_kinds:
+            court_docs.append('律师事务所函')
+        if proc_ids:
+            court_docs.append('附加程序性文书')
+        if court_docs:
+            pending.append('补充办案机关后再出具' + '和'.join(court_docs) + '正式签署版')
+    # 所函可能在立案前单独出具，仅合同及授权书提示补案号。
+    numbered = {'civil_contract', 'civil_contract_org', 'civil_authorization', 'civil_authorization_org',
+                'criminal_contract', 'criminal_authorization'}
+    if selected_kinds & numbered and legacy._is_placeholder(norm['input']['case_no']):
+        pending.append('补充案件真实案号后再出具正式签署版（当前案号留空占位，不得编造）')
+    if selected_kinds & {'civil_contract', 'civil_contract_org'} and norm['fee_type'] == 'fixed' and not norm['input']['second_instance_fee']:
+        pending.append('二审阶段律师费未填写，已在文书中留空待补')
+    org_fields = [('credit_code', '统一社会信用代码'), ('legal_rep', '法定代表人姓名'), ('legal_rep_position', '法定代表人职务')]
+    if 'legal_rep_certificate' in selected_kinds:
+        for party in norm['organizations']:
+            for key, label in org_fields:
+                if legacy._is_placeholder(party[key]):
+                    pending.append(f"补充{party['name']}的{label}后再签署法定代表人身份证明")
+    if selected_kinds & {'civil_authorization', 'civil_authorization_org'}:
+        for party in norm['parties']:
+            fields = [('id_no', '身份证号码')]
+            if party['party_type'] == 'organization':
+                fields = org_fields
+            for key, label in fields:
+                if legacy._is_placeholder(party[key]):
+                    pending.append(f"补充委托人{party['name']}的{label}后再签署授权委托书")
+    out_dir.mkdir(parents=True, exist_ok=True)
     files = {}
     manifest = {}
     for entry in selected:
         tpl = ASSETS / entry['relativePath']
-        out = out_dir / entry['fileName']
         is_civil_contract = entry['kind'] in ('civil_contract', 'civil_contract_org') and norm['case_type'] == 'civil'
-        _fill_zip(tpl, out, norm['replacements'], norm['fee_type'] if is_civil_contract else None, is_civil_contract)
-        _assert_no_placeholders(out)
-        files[entry['fileName']] = str(out)
-        manifest[entry['fileName']] = {'kind': entry['kind'], 'role': entry['role'], 'path': str(out)}
+        outputs = [(entry['fileName'], norm['replacements'])]
+        if entry['kind'] == 'legal_rep_certificate':
+            outputs = [
+                (name, {**norm['replacements'], **fields, 'ORG_PARTY_NAME': fields['PLAINTIFF']})
+                for name, fields in legacy.certificate_outputs(entry['fileName'], norm['organizations'])
+            ]
+            if not outputs or len({name for name, _ in outputs}) != len(norm['organizations']):
+                fail('法定代表人身份证明与组织当事人数量不一致')
+        for name, replacements in outputs:
+            out = out_dir / name
+            _fill_zip(tpl, out, replacements, norm['fee_type'] if is_civil_contract else None, is_civil_contract)
+            _assert_no_placeholders(out)
+            files[name] = str(out)
+            manifest[name] = {'kind': entry['kind'], 'role': entry['role'], 'path': str(out)}
     for pid in proc_ids:
         entry = proc_map[pid]
         tpl = ASSETS / entry['relativePath']
@@ -467,6 +545,24 @@ def generate_342(inp, out_dir):
 
 
 def main(argv=None):
+    # 预检只通过标准输入接收所需字段，不生成文书或临时文件。
+    flags = sys.argv[1:] if argv is None else argv
+    if flags in (['--check-period'], ['--check-pure-risk']):
+        inp = json.load(sys.stdin)
+        try:
+            if flags == ['--check-pure-risk']:
+                parse_fee_342(inp['fee_desc'], 'pure_risk')
+            elif inp['case_type'] == 'legal_counsel':
+                _counsel_term_warning(inp)
+            elif inp['version'] == '342':
+                _criminal_stages(inp['stage'])
+            else:
+                legacy._validate_criminal_stages(legacy._normalize_stages(inp['stage']))
+            message = ''
+        except ValueError as exc:
+            message = str(exc)
+        print(json.dumps({'message': message}, ensure_ascii=False))
+        return 0
     parser = argparse.ArgumentParser()
     parser.add_argument('--input', required=True)
     parser.add_argument('--out-dir', required=True)
@@ -475,6 +571,8 @@ def main(argv=None):
     try:
         inp = _load_json(args.input)
         result = generate_342(inp, args.out_dir)
+    except FeeDescriptionError as exc:
+        result = {'success': False, 'error_kind': 'input', 'field': 'feeDesc', 'errors': [str(exc)]}
     except Exception as exc:
         result = {'success': False, 'error_kind': 'input', 'errors': [str(exc)]}
     Path(args.result_file).write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')

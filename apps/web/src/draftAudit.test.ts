@@ -24,6 +24,13 @@ test('整段身份取代旧字段，空白保留标记', () => {
     '案号【案号】',
   ]);
 });
+test('审校逐段保留序号和金额间的制表、换行以及原段号，不能定位粘连金额', () => {
+  const lines = paragraphs(['1\t【金额】元', '2\n【金额】元', '3 【金额】元', '4、【金额】元'],
+    ['100.00', '100.00', '100.00', '100.00'], {});
+  assert.deepEqual(lines, ['1\t100.00元', '2\n100.00元', '3 100.00元', '4、100.00元']);
+  assert.throws(() => matched(JSON.stringify([{ index: 0, quote: '1100.00元', reason: '核对' }]), lines));
+  assert.equal(matched(JSON.stringify([{ index: 1, quote: '100.00元', reason: '核对' }]), lines)[0].index, 1);
+});
 test('压缩包同名文件独立编号，不能写入子目录', () => {
   assert.notEqual(archiveName('相同.docx', 0), archiveName('相同.docx', 1));
   assert.doesNotMatch(archiveName('../案卷/模板.docx', 0), /[\\/]/);

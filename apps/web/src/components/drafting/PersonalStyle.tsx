@@ -1,4 +1,5 @@
 import { learned, prioritize, examples } from '../../styleLearning';
+import { styleExcerptNotice } from '../../referenceStyle';
 import { FileTarget } from './FileTarget';
 import React, { useState, useEffect, useRef } from 'react';
 import { styleApi, draftingApi } from '../../api';
@@ -13,12 +14,16 @@ import {
   isPersonalStyleDirty,
   isSafePersonalStyleText,
   safePersonalStyleCandidates,
+  loadStylePreview,
   type Profile,
   type Sample,
+  type StylePreview,
 } from '../../personalStyle';
 import {
+  ensureStyleAuthor,
   loadStyleAuthors,
   saveStyleAuthors,
+  STYLE_AUTHOR_NAME_LIMIT,
   type StyleAuthorStorage,
 } from '../../styleAuthors';
 
@@ -120,6 +125,10 @@ export function PersonalStyle(props: Props) {
             if (!confirmTransition('新增作者')) return;
             const name = prompt('新作者代号（仅在当前浏览器区分使用者）')?.trim();
             if (!name || list.some((a) => a.name === name)) return;
+            if (name.length > STYLE_AUTHOR_NAME_LIMIT) {
+              setStorageNote('作者代号最多 ' + STYLE_AUTHOR_NAME_LIMIT + ' 字，未新增作者。');
+              return;
+            }
             const id = crypto.randomUUID();
             const next = [...list, { id, name }];
             set(next);
@@ -137,6 +146,10 @@ export function PersonalStyle(props: Props) {
           learning={learning}
           key={owner + props.kind}
           owner={owner}
+          ensureOwner={() => {
+            ensureStyleAuthor(storage, { authors: list, activeId: owner });
+            setStorageNote('');
+          }}
           {...props}
           pending={props.pending || saving}
           onDirtyChange={reportDirty}
@@ -148,6 +161,7 @@ export function PersonalStyle(props: Props) {
 }
 function Library({
   owner,
+  ensureOwner,
   kind,
   context,
   edits,
@@ -158,7 +172,7 @@ function Library({
   pending: parentPending = false,
   onDirtyChange,
   onPendingChange,
-}: Props & { owner: string; learning: boolean; onPendingChange?: (pending: boolean) => void }) {
+}: Props & { owner: string; ensureOwner: () => void; learning: boolean; onPendingChange?: (pending: boolean) => void }) {
   const [baseline, mark] = useState<string>();
   const [selectedHabits, selectHabits] = useState<string[]>([]);
   const before = baseline ?? original;
@@ -220,7 +234,7 @@ function Library({
     [proposed, propose] = useState<string[]>([]),
     [text, write] = useState(''),
     [enabled, toggle] = useState(true),
-    [older, view] = useState<Profile>(),
+    [older, view] = useState<StylePreview>(),
     [paused, pause] = useState(false);
   const current = useRef(true);
   const running = useRef(false);
@@ -334,6 +348,7 @@ function Library({
   async function analyze() {
     const next = [...samples],
       errors: string[] = [];
+    let excerptNotice = '';
     for (const i of picked) {
       const f = files[i];
       if (!current.current) return;
@@ -346,6 +361,7 @@ function Library({
         const { text } = await (/\.doc$/i.test(f.name)
           ? styleApi.legacy(f)
           : draftingApi.upload(new File([f], 'sample.' + f.name.split('.').pop(), { type: f.type })));
+        excerptNotice += styleExcerptNotice(text, i + 1);
         const tags = safePersonalStyleCandidates(features(text));
         if (!tags.length) throw Error();
         next.push({ fingerprint, topic: topic(text), phrases: tags });
@@ -359,6 +375,7 @@ function Library({
       '待确认 ' +
         next.length +
         ' 份，重复样本自动跳过。' +
+        excerptNotice +
         (errors.length ? '未读出可用写法：' + errors.join('、') : ''),
     );
   }
@@ -398,6 +415,7 @@ function Library({
       )
     )
       return;
+    ensureOwner();
     const r = await styleApi.save(owner, kind, version, next);
     open(next, r.latest);
     scan([]);
@@ -593,11 +611,10 @@ function Library({
         <>
           <select
             aria-label="历史风格"
-            defaultValue=""
+            value={older?.version ?? ''}
             onChange={(e) => {
               const n = Number(e.target.value);
-              if (!n) return view(undefined);
-              run(async () => view((await styleApi.read(owner, kind, n)).profile));
+              run(() => loadStylePreview(n, v => styleApi.read(owner, kind, v), view));
             }}
           >
             <option value="">查看历史版本</option>
@@ -609,13 +626,14 @@ function Library({
           </select>
           {older && (
             <>
-              <pre>{older.phrases.join('\n')}</pre>
+              <pre>{older.profile.phrases.join('\n')}</pre>
               <button
                 onClick={() =>
                   run(async () => {
-                    if (!confirm('将历史风格另存为新版本？')) return;
-                    const r = await styleApi.save(owner, kind, version, older);
-                    open(older, r.latest);
+                    if (!confirm('将历史风格 V' + older.version + ' 另存为新版本？')) return;
+                    ensureOwner();
+                    const r = await styleApi.save(owner, kind, version, older.profile);
+                    open(older.profile, r.latest);
                   })
                 }
               >

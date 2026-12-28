@@ -8,22 +8,24 @@ import {
   isEvidencePanelDirty,
   rank,
   canUseWholePartyLine,
+  confirmedFieldKey,
+  nameFieldConflict,
   type Source,
   type Hit,
 } from '../../templateEvidence';
-import type { fieldsFor } from '../../templateCenter';
+import { confirmedSourceMatches, sourceScopeMatches, templateLimitIssue, type ConfirmedSource, type fieldsFor } from '../../templateCenter';
 
 import { categories, category } from '../../evidenceReview';
 import { EvidenceReview } from './EvidenceReview';
 import { extractDraftingSourceMeta, sourceExcerptSummary, sourceExcerptWarning } from '../../sourceExcerpt';
 type Input = { kind?: string; name: string; docId?: string; file?: File; selected: boolean; autoListed?: boolean };
-type Saved = Omit<Hit, 'source' | 'index'> & { key: string; docId: string; text: string };
-export type Memory = { scope: string; entries: Saved[] };
+export type Memory = { scope: string; entries: ConfirmedSource[] };
 type Props = {
   styles: string[];
   name: string;
   scope: string;
   lines: string[];
+  fieldOnlyRows?: number[];
   fields: ReturnType<typeof fieldsFor>;
   values: string[];
   parties: Record<string, string[]>;
@@ -38,6 +40,7 @@ export function EvidencePanel({
   name,
   scope,
   lines,
+  fieldOnlyRows,
   fields,
   values,
   parties,
@@ -75,8 +78,8 @@ export function EvidencePanel({
   const labels = [...fields.map((f) => f.label), '事实摘录（仅作起草依据）'];
   const role = (i: number) => fields[i]?.role || '';
   const identity = (i: number) =>
-    role(i) && canUseWholePartyLine(lines[fields[i]?.row] || '') && /姓名|名称/.test(labels[i]);
-  const key = (i: number) => role(i) + '/' + labels[i];
+    role(i) && !fieldOnlyRows?.includes(fields[i].row) &&
+    canUseWholePartyLine(lines[fields[i].row] || '') && /姓名|名称/.test(labels[i]);
   const sorted = [...inputs].sort((a, b) => rank(name, b.name) - rank(name, a.name));
   const selected = sorted.filter((x) => x.selected);
   const checked = picks.map((i) => hits[i]);
@@ -228,30 +231,43 @@ export function EvidencePanel({
     const requestSources = review.sources;
     run(async () => {
       const result = await draftingApi.assist('fields', text, '');
-      const found = evidence(result.text, requestSources, labels);
+      const found = evidence(result.text, requestSources, labels, fields, i => !!identity(i))
+        .filter(hit => sourceScopeMatches(fields[hit.index], requestSources[hit.source].text, hit));
       dispatch({ type: 'extract/succeeded', materialKey: requestMaterialKey, hits: found });
       reviewed(true);
-      notify('通过原文匹配 ' + found.length + ' 项。请核对身份、案号和语境，未匹配内容已排除。');
+      notify('通过原文匹配 ' + found.length + ' 项。异案或角色不符的内容请手工核对。姓名含独立栏位时仅可整段核对，其他情况请逐栏填写。');
     }, () => dispatch({ type: 'extract/failed' }));
   }
   function reuse() {
     run(async () => {
       const next: Source[] = [],
         rows: Hit[] = [];
+      const fresh = new Map<string, string | undefined>();
+      const valid: { old: ConfirmedSource; index: number }[] = [];
       for (const old of memory.entries) {
-        const i = fields.findIndex((_, i) => key(i) === old.key);
-        if (i < 0 || fields.filter((_, j) => key(j) === old.key).length !== 1) continue;
-        const r = await draftingApi.source(scope, old.docId);
-        if (r.text !== old.text) continue;
-        const source = next.push({ docId: old.docId, text: r.text, name: old.location }) - 1;
-        rows.push({ ...old, index: i, source });
+        if (!old.key || !scope || memory.scope !== scope) continue;
+        const index = fields.findIndex(f => f.reuseKey === old.key);
+        if (index < 0 || parties[fields[index].row]) continue;
+        if (!fresh.has(old.docId)) {
+          const source = await draftingApi.source(scope, old.docId).catch(() => undefined);
+          fresh.set(old.docId, source?.text);
+        }
+        const text = fresh.get(old.docId);
+        if (text && confirmedSourceMatches(old, text, fields, index)) valid.push({ old, index });
+      }
+      for (const { old, index } of valid) {
+        if (valid.some(e => e.index === index && e.old.value !== old.value)) continue;
+        const source = next.push({ docId: old.docId, text: old.text, name: old.location }) - 1;
+        rows.push({ index, source, value: old.value, quote: old.quote, location: old.location });
       }
       const materialKey = evidenceMaterialKey(next);
       dispatch({ type: 'materials/changed', materialKey, sources: next });
       dispatch({ type: 'extract/succeeded', materialKey, hits: rows });
       failedFiles([]);
       reviewed(true);
-      notify('重新核对已登记文字后找到 ' + rows.length + ' 项。不同角色或内容变化的材料已跳过。');
+      notify('重新核对已登记文字后找到 ' + rows.length + ' 项。' +
+        (rows.length < memory.entries.length
+          ? '已跳过来源不可核、角色或案别不符、多人或内容冲突的项目。请重新选择材料并提取核对。' : ''));
     });
   }
   function fill() {
@@ -260,9 +276,10 @@ export function EvidencePanel({
     for (const h of checked.filter((h) => h.index < fields.length)) {
       const i = h.index,
         row = fields[i].row;
+      const conflict = nameFieldConflict(fields, i, h.value);
       if (
         identity(i) &&
-        (checked.filter((x) => x.index === i).length > 1 ||
+        (conflict || checked.filter((x) => x.index === i).length > 1 ||
           ps[row] ||
           /公司|企业|中心|事务所|研究所|协会|医院|学校|合作社|银行|[，,]/.test(h.value))
       ) {
@@ -270,28 +287,35 @@ export function EvidencePanel({
           return notify('身份段已有手填内容，请先核对；未覆盖。');
         ps[row] = Array.from(new Set([...(ps[row] || []), h.value]));
       } else {
+        if (conflict)
+          return notify('第 ' + (i + 1) + ' 项含“' + conflict + '”栏，不能作为单一姓名或名称填入。请对照原文逐栏填写，取消勾选该项后可填入其他项。');
         if (ps[row]) return notify('该身份段已改为整段填写，请只选择完整主体描述。');
         if (v[i] && v[i] !== h.value)
           return notify('“' + labels[i] + '”有多个值或已填写。请核对后仅选一个，原稿未改变。');
         v[i] = h.value;
       }
     }
+    const issue = templateLimitIssue(v, ps);
+    if (issue) return notify(issue + '原稿和勾选已保留。');
     for (const h of checked.filter((h) => h.index < fields.length)) {
       const s = sources[h.source];
+      const reuseKey = confirmedFieldKey(fields, h.index, ps, h.value);
       if (
         scope &&
         s.docId &&
         memory.scope === scope &&
-        /案号|法院全称|姓名|名称|住所地/.test(labels[h.index]) &&
-        !memory.entries.some((e) => e.key === key(h.index) && e.value === h.value && e.text === s.text)
+        reuseKey &&
+        !memory.entries.some((e) => e.key === reuseKey && e.docId === s.docId && e.value === h.value &&
+          e.text === s.text && e.quote === h.quote && confirmedSourceMatches(e, s.text, fields, h.index))
       ) {
         memory.entries.push({
-          key: key(h.index),
+          key: reuseKey,
           docId: s.docId,
           text: s.text,
           value: h.value,
           quote: h.quote,
           location: h.location,
+          origin: { lines, index: h.index },
         });
       }
     }
@@ -517,7 +541,10 @@ export function EvidencePanel({
                       onClick={() => {
                         const v = [...values];
                         v[reasonIndex] = [v[reasonIndex], reason].filter(Boolean).join('\n');
+                        const issue = templateLimitIssue(v, parties);
+                        if (issue) return notify(issue + '已保留原文和待追加的理由。');
                         apply(v, parties);
+                        notify('已追加至理由栏，请核对。');
                         dispatch({ type: 'picks/changed', picks });
                       }}
                     >

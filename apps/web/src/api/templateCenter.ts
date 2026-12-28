@@ -7,10 +7,12 @@ export type Item = {
   category: string;
   count: number;
   docType: DraftingTemplateDocType;
+  /** 读取原件时识别的不可整段替换行，不写回模板库。 */
+  fieldOnlyRows?: number[];
 };
 export const templateCenter = {
   list: () => req<Item[]>(base),
-  read: (id: string) => req<{ lines: string[] }>(base + '/' + id),
+  read: (id: string) => req<{ lines: string[]; fieldOnlyRows?: number[] }>(base + '/' + id),
   add(file: File, category: string, docType?: DraftingTemplateDocType) {
     const body = new FormData();
     body.append('file', file);

@@ -1,4 +1,5 @@
 export const STYLE_AUTHORS_STORAGE_KEY = 'drafting.style.authors.v1';
+export const STYLE_AUTHOR_NAME_LIMIT = 80;
 
 export type StyleAuthor = { id: string; name: string };
 export type StyleAuthorState = { authors: StyleAuthor[]; activeId: string };
@@ -37,7 +38,7 @@ export function parseStyleAuthors(raw: string | null, createId: () => string = b
       const { id, name } = candidate as Record<string, unknown>;
       if (typeof id !== 'string' || !uuid.test(id) || seen.has(id) || typeof name !== 'string') continue;
       const trimmed = name.trim();
-      if (!trimmed || trimmed.length > 80) continue;
+      if (!trimmed || trimmed.length > STYLE_AUTHOR_NAME_LIMIT) continue;
       seen.add(id);
       authors.push({ id, name: trimmed });
     }
@@ -86,6 +87,20 @@ export function saveStyleAuthors(
   state: StyleAuthorState,
   key = STYLE_AUTHORS_STORAGE_KEY,
 ): StyleAuthorSaveResult {
+  // 作者只允许新增、切换。不能用损坏配置的回退值或另一窗口的旧列表覆盖已有映射。
+  const conflict = {
+    ok: false, sessionOnly: true, listPersisted: false, activePersisted: false,
+    message: '作者配置已变化或无法核对，未覆盖浏览器存储。请保留当前编辑并核对作者。',
+  } as const;
+  try {
+    const stored = storage.getItem(key);
+    const prior = stored === null ? [] : JSON.parse(stored);
+    if (!Array.isArray(prior) || (!prior.length && storage.getItem(key + '.active')) ||
+        prior.some(old => !state.authors.some(a => a.id === old?.id && a.name === old?.name)) ||
+        state.authors.some(a => !a.name.trim() || a.name.length > STYLE_AUTHOR_NAME_LIMIT)) return conflict;
+  } catch {
+    return conflict;
+  }
   try {
     storage.setItem(key, JSON.stringify(state.authors));
   } catch {
@@ -109,4 +124,17 @@ export function saveStyleAuthors(
       message: '作者列表已保存；当前作者选择仅在本次会话有效。',
     };
   }
+}
+
+/** 只在用户明确保存风格时补记临时作者。已有作者不重写其他窗口的选择。 */
+export function ensureStyleAuthor(storage: StyleAuthorStorage, state: StyleAuthorState) {
+  try {
+    const roster = storage.getItem(STYLE_AUTHORS_STORAGE_KEY);
+    const active = storage.getItem(STYLE_AUTHORS_STORAGE_KEY + '.active');
+    if (active && parseStyleAuthors(roster, () => '').some(a => a.id === state.activeId)) return;
+  } catch {
+    throw new Error('无法读取浏览器作者配置，请保留当前编辑，恢复存储后重试。');
+  }
+  const result = saveStyleAuthors(storage, state);
+  if (!result.ok) throw new Error(result.message + '风格版本尚未保存。');
 }

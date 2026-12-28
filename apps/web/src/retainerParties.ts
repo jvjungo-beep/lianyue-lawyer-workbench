@@ -1,4 +1,4 @@
-import type { RetainerPartyFact } from '@litigation/shared';
+import { invalidRetainerName, usableRetainerCaseNo, type RetainerPartyFact } from '@litigation/shared';
 
 /**
  * R-10：委托手续「当事人明细」的表单草稿与校验。
@@ -39,8 +39,6 @@ export interface RetainerPartiesBuildResult {
 
 /** 与服务端 retainerService 的上限保持一致，避免前端超限后才被拒绝。 */
 export const RETAINER_PARTY_LIMIT = 10;
-/** 与服务端一致：当事人姓名中出现分隔符即视为把多人并成一条。 */
-export const PARTY_NAME_SEPARATORS = /[、，,；;/／\\|]/;
 /** 证件、信用代码、法定代表人与关系等可选事实的服务端长度上限。 */
 export const RETAINER_PARTY_FACT_LIMIT = 60;
 
@@ -94,12 +92,12 @@ export function validateRetainerPartyDrafts(drafts: RetainerPartyDraft[]): strin
     const name = draft.name.trim();
     if (!name) {
       errors.push(`第 ${position} 位当事人缺少姓名/名称；若该行不适用请删除，系统不会自动丢弃已填内容`);
-    } else if (PARTY_NAME_SEPARATORS.test(draft.name)) {
-      errors.push(`第 ${position} 位当事人姓名“${name}”包含分隔符（顿号、逗号、分号等）；请逐人各建一行，不要把多人写成一条`);
+    } else if (invalidRetainerName(draft.name, draft.partyType)) {
+      errors.push(`第 ${position} 位当事人姓名“${name}”含占位或不明确的分隔符；请逐人各建一行，不要把多人写成一条`);
     } else if (name.length > RETAINER_PARTY_FACT_LIMIT) {
       errors.push(`第 ${position} 位当事人姓名超过 ${RETAINER_PARTY_FACT_LIMIT} 个字符，请核对是否误把多人或说明写进姓名`);
     }
-    if (name && !PARTY_NAME_SEPARATORS.test(draft.name)) {
+    if (name && !invalidRetainerName(draft.name, draft.partyType)) {
       const previous = seen.get(name);
       if (previous !== undefined) {
         errors.push(`当事人姓名重复：第 ${previous} 位与第 ${position} 位均为“${name}”；请合并或改用可区分的完整名称`);
@@ -219,10 +217,7 @@ export interface RetainerPartyComposeResult {
  * 让服务端按旧规则回退到案件资料并在文书中留空占位，避免旧案件被新校验挡住。
  */
 export function usableCaseNo(value: string): string {
-  const text = value.trim();
-  if (!text || text.includes('______') || ['待填', '待补充', '待核实', '无'].includes(text)) return '';
-  if (text.length > 80 || /[\r\n\0]/.test(text) || !/[0-9]/.test(text)) return '';
-  return text;
+  return usableRetainerCaseNo(value);
 }
 
 /**
@@ -238,9 +233,17 @@ export function composeRetainerPartyFields(input: RetainerPartyComposeInput): Re
   const caseNo = usableCaseNo(input.caseNumber);
   if (input.caseType !== 'legal_counsel' && caseNo) result.caseNo = caseNo;
   if (input.caseType === 'criminal') {
-    const fallback = criminalClientFieldsFromParties(build.parties);
-    result.clientIdNo = input.legacyClientIdNo?.trim() || fallback.clientIdNo;
-    result.clientRelationship = input.legacyClientRelationship?.trim() || fallback.clientRelationship;
+    result.clientIdNo = optionalFact(input.legacyClientIdNo ?? '');
+    result.clientRelationship = optionalFact(input.legacyClientRelationship ?? '');
+    if (build.parties.length && (!result.clientIdNo || !result.clientRelationship)) {
+      const fallback = criminalClientFieldsFromParties(build.parties, input.declaredClientNames);
+      if (!fallback) {
+        result.errors.push('请核对刑事签约方与当事人明细。仅能从唯一同名的自然人明细补填证件号和关系，也可直接填写这两项。');
+      } else {
+        result.clientIdNo ??= fallback.clientIdNo;
+        result.clientRelationship ??= fallback.clientRelationship;
+      }
+    }
     return result;
   }
   if (input.caseType !== 'civil') return result;
@@ -260,11 +263,12 @@ export function composeRetainerPartyFields(input: RetainerPartyComposeInput): Re
  * 刑事委托服务端只收单一委托方字段、不接受 parties，
  * 因此明细里的证件号与关系只在旧字段留空时补位，界面上同步展示补位结果。
  */
-export function criminalClientFieldsFromParties(parties: RetainerPartyFact[]): {
+export function criminalClientFieldsFromParties(parties: RetainerPartyFact[], clientNames: string[]): {
   clientIdNo?: string;
   clientRelationship?: string;
-} {
-  const first = parties.find((party) => party.partyType === 'individual') || parties[0];
-  if (!first) return {};
-  return { clientIdNo: first.idNo, clientRelationship: first.relationship };
+} | undefined {
+  if (clientNames.length !== 1) return;
+  const matches = parties.filter((party) => party.partyType === 'individual' && party.name === clientNames[0].trim());
+  if (matches.length !== 1) return;
+  return { clientIdNo: matches[0].idNo, clientRelationship: matches[0].relationship };
 }

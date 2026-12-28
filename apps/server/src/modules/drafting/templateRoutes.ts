@@ -2,14 +2,19 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { runtimeConfig } from '../../config.js';
 import { fail } from './index.js';
-import { library, loadTemplate, installTemplate, renderTemplate } from './templates.js';
-import { isDraftingTemplateDocType, type DraftingTemplateDocType } from '@litigation/shared';
+import { library, loadTemplate, installTemplate, renderTemplate, templateBytes } from './templates.js';
+import {
+  DRAFTING_TEMPLATE_LIMITS as limits,
+  isDraftingTemplateDocType,
+  type DraftingTemplateDocType,
+} from '@litigation/shared';
 export function registerTemplateCenter(app: FastifyInstance) {
   const url = '/api/drafting/templates';
   app.get(url, async () => library(runtimeConfig.caseStorageRoot));
-  app.get<{ Params: { id: string } }>(url + '/:id', async (req) => ({
-    lines: loadTemplate(runtimeConfig.caseStorageRoot, req.params.id).lines,
-  }));
+  app.get<{ Params: { id: string } }>(url + '/:id', async (req) => {
+    const { lines, fieldOnlyRows } = loadTemplate(runtimeConfig.caseStorageRoot, req.params.id);
+    return fieldOnlyRows.length ? { lines, fieldOnlyRows } : { lines };
+  });
   app.post<{ Querystring: { category?: string; docType?: DraftingTemplateDocType } }>(url, async (req) => {
     const docType = req.query.docType;
     if (docType !== undefined && !isDraftingTemplateDocType(docType)) return fail('模板类型无效');
@@ -24,18 +29,21 @@ export function registerTemplateCenter(app: FastifyInstance) {
     );
   });
   app.post<{ Params: { id: string } }>(url + '/:id/word', async (req, reply) => {
-    const { contents } = loadTemplate(runtimeConfig.caseStorageRoot, req.params.id);
+    const data = templateBytes(runtimeConfig.caseStorageRoot, req.params.id);
     const input = z
       .object({
         parties: z
-          .record(z.string().regex(/^\d+$/), z.array(z.string().trim().min(1).max(1500)).min(1).max(50))
+          .record(
+            z.string().regex(/^\d+$/),
+            z.array(z.string().trim().min(1).max(limits.party)).min(1).max(limits.partiesPerRow),
+          )
           .optional(),
-        values: z.array(z.string().max(20000)).max(500),
+        values: z.array(z.string().max(limits.value)).max(500),
       })
       .strict()
       .safeParse(req.body);
     if (!input.success) return fail('填写内容无效');
-    const out = renderTemplate(Buffer.from(contents, 'base64'), input.data.values, input.data.parties);
+    const out = renderTemplate(data, input.data.values, input.data.parties);
     return reply.type('application/vnd.openxmlformats-officedocument.wordprocessingml.document').send(out);
   });
 }

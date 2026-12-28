@@ -41,6 +41,12 @@ function normalizeTitle(title: unknown): LawyerTitle {
   return title === undefined ? '律师' : validatedTitle(title);
 }
 
+function defaultFlag(value: unknown, fallback: number): number {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'boolean') throw Object.assign(new Error('默认主办标志必须是布尔值'), { statusCode: 400 });
+  return value ? 1 : 0;
+}
+
 function sanitizePhone(phone: unknown): string {
   return String(phone || '').replace(/[^\d+\-]/g, '').slice(0, 20);
 }
@@ -68,7 +74,7 @@ export function createLawyer(input: { name: string; phone?: string; title?: stri
   const db = getDb();
   const now = new Date().toISOString();
   const id = `lawyer_${crypto.randomUUID().slice(0, 8)}`;
-  const isDefault = input.isDefault ? 1 : 0;
+  const isDefault = defaultFlag(input.isDefault, 0);
   withLawyerTransaction(db, () => {
     if (isDefault) db.exec('UPDATE lawyers SET is_default = 0');
     const maxOrder = db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS m FROM lawyers').get() as { m: number };
@@ -90,9 +96,9 @@ export function updateLawyer(id: string, patch: { name?: string; phone?: string;
   const nextSortOrder = patch.sortOrder !== undefined ? patch.sortOrder : existing.sort_order;
   if (!Number.isFinite(nextSortOrder) || !Number.isSafeInteger(Math.trunc(nextSortOrder))) throw new Error('律师排序必须是有效整数');
   const nextPhone = patch.phone !== undefined ? sanitizePhone(patch.phone) : existing.phone;
-  const nextDefault = patch.isDefault === undefined ? existing.is_default : (patch.isDefault ? 1 : 0);
+  const nextDefault = defaultFlag(patch.isDefault, existing.is_default);
   withLawyerTransaction(db, () => {
-    if (patch.isDefault === true) db.exec('UPDATE lawyers SET is_default = 0');
+    if (patch.isDefault !== undefined && nextDefault) db.exec('UPDATE lawyers SET is_default = 0');
     db.prepare(
       'UPDATE lawyers SET name = ?, phone = ?, title = ?, is_default = ?, sort_order = ?, updated_at = ? WHERE id = ?'
     ).run(nextName, nextPhone, nextTitle, nextDefault, Math.trunc(nextSortOrder), new Date().toISOString(), id);

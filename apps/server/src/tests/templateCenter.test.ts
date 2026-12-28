@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate';
 import mammoth from 'mammoth';
 import { parseTemplate, renderTemplate, installTemplate, library, loadTemplate } from '../modules/drafting/templates.js';
-import { decodeXmlEntities } from '../modules/drafting/xmlText.js';
+import { decodeXmlEntities, scanXmlElementTags } from '../modules/drafting/xmlText.js';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -37,6 +37,82 @@ test('recognize split Word runs, repeated names and unnamed dates independently'
   assert.doesNotMatch(xml, /【/);
   assert.throws(() => renderTemplate(sample, []));
 });
+
+test('显示保留正文制表与换行，不把制表位设置当作正文，跨片段写回仍按文字定位', () => {
+  const stops = '<w:pPr><w:tabs><w:tab w:val="left" w:pos="320"/></w:tabs></w:pPr>';
+  const start = '题头</w:t></w:r></w:p><w:p>' + stops + '<w:r><w:t>';
+  for (const [separator, visible] of [
+    ['<w:tab/>', '\t'], ['<w:ptab w:alignment="left" />', '\t'],
+    ['<w:br/>', '\n'], ['<w:br w:type="page"/>', '\n'], ['<w:cr></w:cr>', '\n'],
+  ]) {
+    const input = doc(start + '1</w:t>' + separator + '<w:t>【金</w:t></w:r><w:r><w:t>额】元，2</w:t>' +
+      separator + '<w:t>【金额】元，尾注&amp;【备注】。');
+    const line = '1' + visible + '【金额】元，2' + visible + '【金额】元，尾注&【备注】。';
+    assert.deepEqual(parseTemplate(input), ['题头', line]);
+    const body = strFromU8(unzipSync(renderTemplate(input, ['100.00', '55.00', '']))[key]);
+    scanXmlElementTags(body);
+    assert(body.includes(stops));
+    assert(body.includes('1</w:t>' + separator + '<w:t>100.00</w:t></w:r><w:r><w:t>元，2</w:t>' +
+      separator + '<w:t>55.00元，尾注&amp;【备注】。'));
+  }
+});
+
+test('占位符跨片段且内部含分隔时，审校顺序与写回后的位置一致', () => {
+  const input = doc('序号【序</w:t><w:tab/><w:br/><w:t>号】【金额】元。');
+  assert.deepEqual(parseTemplate(input), ['序号【序号】\t\n【金额】元。']);
+  const body = strFromU8(unzipSync(renderTemplate(input, ['1', '100.00']))[key]);
+  assert(body.includes('序号1</w:t><w:tab/><w:br/><w:t>100.00元。'));
+});
+
+test('M7-24 旧模板软分隔保留原件坐标，整段身份恢复完整角色，混合段仍须逐栏', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ly7-old-role-'));
+  const para = '</w:t></w:r></w:p><w:p><w:r><w:t>';
+  const literal = installTemplate(root, '不同换行.docx', '示例',
+    doc('被\n申请人：【姓名】' + para + '被</w:t><w:br/><w:t>申请人：【姓名】'));
+  assert.deepEqual(loadTemplate(root, literal.id).fieldOnlyRows, [0]);
+  for (const role of ['申请人', '上诉人']) {
+    for (const control of ['br', 'cr', 'tab', 'ptab']) {
+      const sep = '</w:t><w:' + control + '/><w:t>';
+      const display = control.endsWith('tab') ? '\t' : '\n';
+      const head = '被' + sep + role + sep + '：';
+      const data = doc(head + '【姓名】，住所地：【住所地】。' + para + head +
+        '【姓</w:t></w:r><w:r><w:t>名】，1' + sep + '【金额】元。' + para + '被' + para + role + '：【姓名】');
+      const { id } = installTemplate(root, '样本.docx', '示例', data);
+      const file = join(root, '.letter-drafts', 'templates', id + '.json');
+      const saved = JSON.parse(readFileSync(file, 'utf8'));
+      const old = JSON.stringify({ ...saved, lines: saved.lines.map((s: string) => s.replace(/\s/g, '')) });
+      writeFileSync(file, old);
+      const shown = '被' + display + role + display + '：';
+      assert.deepEqual(loadTemplate(root, id).lines, [
+        shown + '【姓名】，住所地：【住所地】。', shown + '【姓名】，1' + display + '【金额】元。', '被', role + '：【姓名】',
+      ]);
+      const values = ['', '', '乙', '120', '甲'];
+      const xml = strFromU8(unzipSync(renderTemplate(data, values, { 0: ['乙，住所地：乙街'] }))[key]);
+      assert(xml.includes('被' + role + '：乙，住所地：乙街'));
+      assert(xml.includes(head + '乙</w:t></w:r><w:r><w:t>，1' + sep + '120元。' + para + '被' + para + role + '：甲'));
+      assert.throws(() => renderTemplate(data, values, { 1: ['不可整段覆盖'] }), status400);
+      assert.equal(readFileSync(file, 'utf8'), old);
+    }
+  }
+});
+
+test('旧模板按已校验的原件恢复显示行，不覆盖缓存，不改文书类型与数量', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ly7-old-breaks-'));
+  const data = doc('1</w:t><w:tab/><w:t>【金额】元</w:t><w:cr/><w:t>2、【金额】元');
+  const { id } = installTemplate(root, '旧表.docx', '示例', data, 'other');
+  const file = join(root, '.letter-drafts', 'templates', id + '.json');
+  const saved = JSON.parse(readFileSync(file, 'utf8'));
+  const expected = ['1\t【金额】元\n2、【金额】元'];
+  assert.deepEqual(saved.lines, expected);
+  saved.lines = ['1【金额】元2、【金额】元'];
+  const old = JSON.stringify(saved);
+  writeFileSync(file, old);
+  assert.deepEqual(loadTemplate(root, id).lines, expected);
+  assert.equal(library(root)[0].count, 2);
+  assert.equal(installTemplate(root, '副本.docx', '示例', data, 'preserve').docType, 'other');
+  assert.equal(readFileSync(file, 'utf8'), old);
+});
+
 test('local library deduplicates by file, rejects invalid templates and paths', () => {
   const root = mkdtempSync(join(tmpdir(), 'ly7-library-'));
   for (let n = 0; n < 2; n++) installTemplate(root, '示例.docx', '示例', sample);
@@ -53,6 +129,28 @@ test('replace natural-person row with multiple verified parties, escape XML and 
   assert.match(xml, /申请人：示例自然人/);
   assert.match(xml, /内部草稿/);
   assert.throws(() => renderTemplate(doc('事实：【内容】'), [''], { '0': ['不准替换'] }));
+});
+
+test('表尾或行尾的自闭合空段不占用栏位索引，逐栏和整段填写均保留原表格', () => {
+  const paragraph = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
+  const party = '原告：【姓名】，住所地：【住所地】。';
+  for (const inTable of [false, true]) {
+    const withParty = (text: string) => {
+      const first = '<w:tr><w:tc>' + paragraph('首格') + '</w:tc><w:tc><w:p w:rsidR="12345678"/></w:tc></w:tr>';
+      const second = '<w:tr><w:tc>' + paragraph(text) + '</w:tc><w:tc>' + paragraph('末格') + '</w:tc></w:tr>';
+      return '<w:tbl>' + first + (inTable ? second : '') + '</w:tbl>' + (inTable ? '' : paragraph(text));
+    };
+    const xml = `<w:document xmlns:w="${wordNamespace}"><w:body>${withParty(party)}${paragraph('金额：【金额】元')}</w:body></w:document>`;
+    const input = Buffer.from(zipSync({ [key]: strToU8(xml) }));
+    assert.deepEqual(parseTemplate(input), ['首格', party, ...(inTable ? ['末格'] : []), '金额：【金额】元']);
+    for (const whole of [false, true]) {
+      const output = renderTemplate(input, ['甲', '虚拟街', '888'], whole ? { 1: ['乙，住所地：虚拟巷'] } : {});
+      const body = strFromU8(unzipSync(output)[key]);
+      scanXmlElementTags(body);
+      assert.ok(body.includes(withParty(whole ? '原告：乙，住所地：虚拟巷' : '原告：甲，住所地：虚拟街。')));
+      assert.ok(body.includes(paragraph('金额：888元')));
+    }
+  }
 });
 
 test('decodes named, decimal and hexadecimal entities once across Word runs', async () => {
@@ -295,6 +393,40 @@ test('标准 XML 声明和普通 w:t 正文继续可解析并填写', () => {
 test('多角色槽位身份段不得被 parties 整段替换而丢失其他角色', () => {
   for (const text of ['原告：【　】被告：【　】', '原告：【　】及被告：【　】'])
     assert.throws(() => renderTemplate(doc(text), ['甲', '乙'], { '0': ['甲', '甲二'] }), status400, text);
+});
+
+test('整段身份不能掩盖非身份栏、重复角色或不确定内容，逐栏填写保留金额与空位', () => {
+  const mixed = '原告：【姓名】，申请金额：【金额】元。';
+  for (const text of [mixed, '原告：【姓名】、原告：【姓名】', '原告 ：【姓名】', '原告：【金额】',
+    '原告：【姓名】，其他事项', '原告：【姓名】，委托代理人：【姓名】', '原告：【姓名】，住所地：【电话】']) {
+    const values = Array.from(text.matchAll(/【/g), () => '');
+    assert.throws(() => renderTemplate(doc(text), values, { 0: ['甲'] }), status400, text);
+  }
+  for (const value of ['', '123']) {
+    const xml = strFromU8(unzipSync(renderTemplate(doc(mixed), ['甲', value]))[key]);
+    assert.ok(xml.includes('原告：甲，申请金额：' + (value || '【金额】') + '元。'));
+  }
+  const pure = doc('原告：【姓名】，住所地：【住所地】，身份证号码：【　】。');
+  const xml = strFromU8(unzipSync(renderTemplate(pure, ['', '', ''], { 0: ['甲', '乙'] }))[key]);
+  assert.match(xml, /原告：甲.*原告：乙/);
+});
+
+test('仅纯身份段接受角色内和冒号前的 Word 制表符，逐栏保留制表且整段角色完整', () => {
+  const tab = '</w:t><w:tab/><w:t>';
+  for (const head of ['原\t告：', '原告\t：', '原告：\t', '被\t申请人\t:', '申\t请\t执行人\t：']) {
+    const role = head.replace(/[\t：:]/g, '');
+    const line = head + '【姓名】，住所地：【住所地】。';
+    const source = doc(line.replaceAll('\t', tab));
+    assert.deepEqual(parseTemplate(source), [line]);
+    const separate = strFromU8(unzipSync(renderTemplate(source, ['甲', '甲街']))[key]);
+    assert.ok(separate.includes(head.replaceAll('\t', tab) + '甲，住所地：甲街。'));
+    const whole = strFromU8(unzipSync(renderTemplate(source, ['', ''], { 0: ['乙，住所地：乙街。'] }))[key]);
+    assert.ok(whole.includes('<w:t>' + role + '：乙，住所地：乙街。</w:t>'));
+    for (const tail of ['【姓名】，金额：【金额】元', '【姓名】、【单位名称】', '【姓名】，被告：【姓名】'])
+      assert.throws(() => renderTemplate(doc(head.replaceAll('\t', tab) + tail), ['', ''], { 0: ['乙'] }), status400);
+  }
+  for (const head of ['原 告：', '原告 ：', '原\n告：', '原告\n：', '反诉原\t告：'])
+    assert.throws(() => renderTemplate(doc(head + '【姓名】'), [''], { 0: ['甲'] }), status400);
 });
 
 test('单一长角色前缀的完整身份段继续支持多方当事人整段替换', () => {

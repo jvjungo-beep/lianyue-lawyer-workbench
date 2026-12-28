@@ -6,6 +6,7 @@ import { privateDir, fail } from './index.js';
 import { atomicPublishImmutableFile } from '../../nutstoreGuard.js';
 import { assertValidXml10Text, decodeXmlEntities, encodeXmlText, scanXmlElementTags } from './xmlText.js';
 import {
+  draftingWholePartyRole,
   inferDraftingTemplateDocType,
   isDraftingTemplateDocType,
   type DraftingTemplateDocType,
@@ -13,9 +14,11 @@ import {
 
 const key = 'word/document.xml',
   slot = /【[^【】\n]*】/g;
-const paragraphs = /<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g;
+// Only paired paragraphs take a row index. A self-closing w:p must not absorb the next cell or row.
+const paragraphs = /<w:p(?:\s(?:[^>"'/]|"[^"]*"|'[^']*')*)?>[\s\S]*?<\/w:p\s*>/g;
 const runs = /(<w:t(?:\s[^>]*?)?>)([^<]*)(<\/w:t>)/g;
-const roleSlot = /(申请执行人|被申请人|被上诉人|被执行人|申请人|上诉人|原告|被告)[：:]\s*【[^【】\n]*】/g;
+const paragraphProperties = /<w:pPr(?:\s(?:[^>"'/]|"[^"]*"|'[^']*')*)?>[\s\S]*?<\/w:pPr\s*>/g;
+const inlineContent = new RegExp(runs.source + '|<w:(tab|ptab|br|cr)(?=[\\s/>])[^>]*>', 'g');
 function unpack(data: Buffer) {
   if (data.length > 8 * 1024 * 1024) fail('模板超过 8 MiB');
   let size = 0;
@@ -85,16 +88,48 @@ function unpack(data: Buffer) {
   const xml = strFromU8(files[key]);
   return { files, xml };
 }
-function line(p: string) {
+// 写回的偏移量只按 w:t 中的实际文字计算，不能把独立的分隔节点算入。
+function textLine(p: string) {
   return [...p.matchAll(runs)].map((m) => decodeXmlEntities(m[2])).join('');
 }
-export function parseTemplate(data: Buffer) {
+function displayLine(p: string) {
+  let text = '', pending = '', inSlot = false;
+  // w:pPr/w:tabs 下的 w:tab 只定义制表位，不是正文字符。
+  for (const [, , raw, , control] of p.replace(paragraphProperties, '').matchAll(inlineContent)) {
+    if (control) {
+      const separator = control === 'tab' || control === 'ptab' ? '\t' : '\n';
+      if (inSlot) pending += separator;
+      else text += separator;
+      continue;
+    }
+    let part = decodeXmlEntities(raw);
+    // 跨片段占位的替换值写在首个文字节点，内部的分隔节点会留在替换值之后。
+    if (pending && part.includes('】')) {
+      part = part.replace('】', '】' + pending);
+      pending = '';
+    }
+    if (/[【】]/.test(part)) inSlot = part.lastIndexOf('【') > part.lastIndexOf('】');
+    text += part;
+  }
+  return text + pending;
+}
+// w:t 中的字面换行和 w:br、w:cr 在显示行里都是 \n。只有后两者是明确的软分隔。
+function literalBreakInHead(p: string) {
+  return /[\r\n]/.test(textLine(p).split(/[：:]/, 1)[0]);
+}
+function templateLayout(data: Buffer) {
   const { xml } = unpack(data);
-  const lines = (xml.match(paragraphs) || []).map(line);
+  const rows = xml.match(paragraphs) || [];
+  const lines = rows.map(displayLine);
   const count = lines.reduce((n, p) => n + (p.match(slot)?.length || 0), 0);
   if (!count || count > 500 || lines.length > 2000 || lines.some((p) => /[【】]/.test(p.replace(slot, ''))))
     fail('请使用成对的【字段名】或【　】，不要跨段落');
-  return lines;
+  const fieldOnlyRows = lines.flatMap((line, row) =>
+    draftingWholePartyRole(line) && literalBreakInHead(rows[row]) ? [row] : []);
+  return { lines, fieldOnlyRows };
+}
+export function parseTemplate(data: Buffer) {
+  return templateLayout(data).lines;
 }
 export function renderTemplate(data: Buffer, values: string[], parties: Record<string, string[]> = {}) {
   for (const value of values) assertValidXml10Text(value, '填写内容含 XML 1.0 不允许的字符');
@@ -105,21 +140,15 @@ export function renderTemplate(data: Buffer, values: string[], parties: Record<s
     row = -1,
     used = 0;
   const body = xml.replace(paragraphs, (p) => {
-    const matches = [...line(p).matchAll(slot)].map((m) => ({
+    const matches = [...textLine(p).matchAll(slot)].map((m) => ({
       start: m.index!,
       end: m.index! + m[0].length,
       value: values[index++]?.trim() || m[0],
     }));
     const names = parties[String(++row)];
     if (names) {
-      const roleMatches = [...line(p).matchAll(roleSlot)];
-      const role = roleMatches.length === 1 && roleMatches[0].index === 0 ? roleMatches[0][1] : undefined;
-      if (
-        !role ||
-        !names.length ||
-        names.some((x) => !x.trim()) ||
-        /[，。；](?:被申请人|被告)[：:]/.test(line(p))
-      )
+      const role = draftingWholePartyRole(displayLine(p));
+      if (!role || literalBreakInHead(p) || !names.length || names.some((x) => !x.trim()))
         fail('身份段不适合整段替换');
       used++;
       const style = p.match(/<w:pPr>[\s\S]*?<\/w:pPr>/)?.[0] || '';
@@ -172,14 +201,23 @@ function location(root: string, id: string) {
   if (!/^[a-f0-9]{64}$/.test(id)) fail('模板编号无效');
   return path.join(privateDir(root, 'templates'), id + '.json');
 }
-export function loadTemplate(root: string, id: string): Template {
+function storedTemplate(root: string, id: string) {
   const file = location(root, id);
   if (!fs.existsSync(file) || !fs.lstatSync(file).isFile()) fail('找不到模板', 404);
   const entry: TemplateJson = JSON.parse(fs.readFileSync(file, 'utf8'));
-  if (createHash('sha256').update(Buffer.from(entry.contents, 'base64')).digest('hex') !== id)
+  const data = Buffer.from(entry.contents, 'base64');
+  if (createHash('sha256').update(data).digest('hex') !== id)
     fail('模板已变动');
   if (entry.docType !== undefined && !isDraftingTemplateDocType(entry.docType)) fail('模板类型无效');
-  return { ...entry, docType: entry.docType ?? inferDraftingTemplateDocType(entry.name) };
+  return { data, entry: { ...entry, docType: entry.docType ?? inferDraftingTemplateDocType(entry.name) } };
+}
+export function loadTemplate(root: string, id: string): Template & { fieldOnlyRows: number[] } {
+  // 旧缓存行缺少制表与换行。只在打开时从已核对的原件还原，不改写旧记录。
+  const { entry, data } = storedTemplate(root, id);
+  return { ...entry, ...templateLayout(data) };
+}
+export function templateBytes(root: string, id: string) {
+  return storedTemplate(root, id).data;
 }
 export function installTemplate(
   root: string,
@@ -200,7 +238,7 @@ export function installTemplate(
   const lines = parseTemplate(data);
   const id = createHash('sha256').update(data).digest('hex');
   const dest = location(root, id);
-  if (fs.existsSync(dest)) return { id, added: false, docType: loadTemplate(root, id).docType };
+  if (fs.existsSync(dest)) return { id, added: false, docType: storedTemplate(root, id).entry.docType };
   try {
     atomicPublishImmutableFile(
       dest,
@@ -208,7 +246,7 @@ export function installTemplate(
     );
   } catch (error) {
     if ((error as { statusCode?: number })?.statusCode !== 409) throw error;
-    return { id, added: false, docType: loadTemplate(root, id).docType };
+    return { id, added: false, docType: storedTemplate(root, id).entry.docType };
   }
   return { id, added: true, docType };
 }
@@ -218,7 +256,7 @@ export function library(root: string) {
     .readdirSync(dir)
     .filter((f) => /^[a-f0-9]{64}\.json$/.test(f))
     .map((f) => {
-      const { id, name, category, docType, lines } = loadTemplate(root, f.slice(0, -5));
+      const { id, name, category, docType, lines } = storedTemplate(root, f.slice(0, -5)).entry;
       return { id, name, category, docType, count: lines.join('\n').match(slot)?.length || 0 };
     });
 }

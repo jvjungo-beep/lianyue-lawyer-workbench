@@ -23,12 +23,20 @@ import {
   blankLetter,
   balance,
   compose,
+  composeLocalLetter,
   applySuggestion,
+  letterSuggestionIssue,
+  LETTER_BODY_LIMIT,
+  letterConflictDetails,
+  letterFactIssue,
+  letterLawyerMatches,
+  LETTER_FACT_LIMIT,
   protectedAfterEdit,
   mergeLines,
   reviewIssues,
   isDraftingDirty,
   isBlankLetter,
+  saveLetterCopy,
   saveLetterSession,
   type Letter,
   type LetterSaveSession,
@@ -44,6 +52,13 @@ import './letter.css';
 
 type Props = { current: CaseProfile | null; close: () => void };
 const errorText = (e: unknown) => (e instanceof Error ? e.message : '操作失败');
+async function readLawyers() {
+  try {
+    return await api.listLawyers();
+  } catch (e) {
+    throw Error('读取律师名册失败，请重试。' + errorText(e));
+  }
+}
 export function LetterWorkspace({ current, close }: Props) {
   const [scope, setScope] = useState(current?.caseId || '');
   return createPortal(<Editor key={scope} {...{ scope, current, close, setScope }} />, document.body);
@@ -56,7 +71,7 @@ function Editor({
 }: Props & { scope: string; setScope: (v: string) => void }) {
   const [d, set] = useState(blankLetter),
     [meta, setMeta] = useState<Awaited<ReturnType<typeof service.list>>>(),
-    [lawyers, setLawyers] = useState<LawyerProfile[]>([]),
+    [lawyers, setLawyers] = useState<LawyerProfile[]>(),
     [busy, loading] = useState(''),
     [err, error] = useState(''),
     [saved, status] = useState('新草稿'),
@@ -80,19 +95,25 @@ function Editor({
   const [rewriteDeepThinking, setRewriteDeepThinking] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
   const saveSession = useRef<LetterSaveSession>({ id: crypto.randomUUID(), version: 0, last: d });
+  const conflict = saveSession.current.conflict;
+  const differences = conflict && history && preview ? letterConflictDetails(preview.data, d) : undefined;
   const queue = useRef(Promise.resolve()),
     latest = useRef(d);
   const inFlightRef = useRef(new LatestOperationLock());
   const aiOperation = useRef(new RevisionOperationGuard());
   const mounted = useRef(true);
   const amount = balance(d.total, d.paid);
+  const factIssue = letterFactIssue(d.facts);
+  const suggestionIssue = suggest && letterSuggestionIssue(suggest);
+  const saveDisabled = !!busy || !!conflict || !!factIssue;
+  const signerSelected = letterLawyerMatches(d, lawyers ?? []);
   const ready = !!(
+    !factIssue &&
     d.sender.trim() &&
     d.recipient.trim() &&
     d.sender.trim() !== d.recipient.trim() &&
     d.facts.trim() &&
-    d.lawyer &&
-    lawyers.some((l) => l.name === d.lawyer) &&
+    signerSelected &&
     d.firm.trim() &&
     d.date.trim() &&
     d.term.trim() &&
@@ -113,7 +134,9 @@ function Editor({
     personalStyleDirty: personalDirty,
   });
   async function refresh() {
-    setMeta(await service.list(scope));
+    const result = await service.list(scope);
+    setMeta(result);
+    return result;
   }
   useEffect(() => {
     mounted.current = true;
@@ -121,11 +144,17 @@ function Editor({
     aiOperation.current = restartRevisionOperation(aiOperation.current);
     loading('');
     refresh().catch((e) => error(errorText(e)));
-    api
-      .listLawyers()
-      .then(setLawyers)
-      .catch((e) => error(errorText(e)));
+    let active = true;
+    readLawyers().then(
+      (list) => { if (active) setLawyers(list); },
+      (e) => {
+        if (!active) return;
+        setLawyers([]);
+        error(errorText(e));
+      },
+    );
     return () => {
+      active = false;
       mounted.current = false;
       inFlightRef.current.invalidate();
       aiOperation.current.dispose();
@@ -150,10 +179,12 @@ function Editor({
     verify(false);
     propose(undefined);
     select(undefined);
-    status('等待保存');
+    status(conflict ? '版本冲突，修改未保存' : letterFactIssue(next.facts) ? '事实超限，未保存' : '等待保存');
   }
   function save() {
     const value = latest.current;
+    const issue = letterFactIssue(value.facts);
+    if (issue) return Promise.reject(new Error(issue));
     const session = saveSession.current;
     const draftScope = scope;
     const expectedJson = JSON.stringify(value);
@@ -214,15 +245,15 @@ function Editor({
       if (saveSession.current === session && latest.current === value) status('本机已保存（已读回核对） · V' + session.version);
     });
     queue.current = task.catch(() => {
-      if (saveSession.current === session) status('保存结果待核实，请保留当前页面');
+      if (saveSession.current === session) status(session.conflict ? '版本冲突，修改未保存' : '未保存，请保留当前页面');
     });
     return task;
   }
   useEffect(() => {
-    if (d === saveSession.current.last) return;
+    if (conflict || factIssue || d === saveSession.current.last) return;
     const t = setTimeout(() => save().catch((e) => error(errorText(e))), 1200);
     return () => clearTimeout(t);
-  }, [d]);
+  }, [d, conflict, factIssue]);
   async function run(label: string, fn: () => Promise<void>) {
     const token = inFlightRef.current.begin();
     if (token === null) return;
@@ -301,6 +332,20 @@ function Editor({
   function edit(body: string) {
     change({ body, protectedLines: protectedAfterEdit(d.body, body, d.protectedLines) });
   }
+  function runCompose(label: string, action: () => Promise<void>) {
+    run('核对律师名册', async () => {
+      const guard = aiOperation.current;
+      const revision = guard.contentRevision;
+      const list = await readLawyers();
+      if (!mounted.current || guard !== aiOperation.current) return;
+      if (latest.current !== d || guard.contentRevision !== revision)
+        throw Error('起草信息已变化，已保留修改。请重新起草。');
+      setLawyers(list);
+      if (!letterLawyerMatches(d, list)) return;
+      loading(label);
+      await action();
+    });
+  }
   function requestAI(mode: 'rewrite' | 'compose' | 'extract') {
     const from = range?.[0] ?? 0,
       to = range?.[1] ?? d.body.length;
@@ -329,7 +374,8 @@ function Editor({
       )
     )
       return;
-    run('模型处理中', async () => {
+    const start = mode === 'compose' ? runCompose : run;
+    start('模型处理中', async () => {
       const effort = mode === 'compose'
         ? (composeDeepThinking ? 'high' : 'off')
         : mode === 'rewrite'
@@ -377,6 +423,45 @@ function Editor({
       previewVersion({ ...v, id: key, version: n });
     });
   }
+  function toggleHistory() {
+    if (history) return showHistory(false);
+    run('读取记录', async () => {
+      const session = saveSession.current;
+      if (!session.conflict) {
+        try {
+          await save();
+        } catch (err) {
+          if (!session.conflict) throw err;
+        }
+      }
+      const { items } = await refresh();
+      const newest = session.conflict && items.find(item => item.id === session.id);
+      if (newest) {
+        const v = await service.read(scope, newest.id, newest.version);
+        previewVersion({ ...v, id: newest.id, version: newest.version });
+      } else previewVersion(undefined);
+      showHistory(true);
+    });
+  }
+  function saveCopy() {
+    run('另存中', async () => {
+      await queue.current;
+      const session = saveSession.current;
+      if (!session.conflict) return;
+      const value = latest.current;
+      const copy = await saveLetterCopy(value, scope, service.save);
+      if (!mounted.current || session !== saveSession.current) return;
+      saveSession.current = copy;
+      if (latest.current === value) {
+        latest.current = copy.last;
+        set(copy.last);
+      }
+      verify(false);
+      status('已另存为新稿 · V' + copy.version);
+      showHistory(false);
+      previewVersion(undefined);
+    });
+  }
   return (
     <>
       {word && (
@@ -394,7 +479,7 @@ function Editor({
       aria-label="律师函起草"
     >
       <header>
-        <button onClick={() => leave(close)} disabled={!!busy}>
+        <button onClick={() => leave(close)} disabled={saveDisabled}>
           <ChevronLeft />
           工作台
         </button>
@@ -402,28 +487,25 @@ function Editor({
         <span className="lw-tag">内部草稿</span>
         <small>{busy || saved}</small>
         <div style={{ flex: 1 }} />
-        <button disabled={!!busy} onClick={() => leave(() => reset(blankLetter()))}>
+        <button disabled={saveDisabled} onClick={() => leave(() => reset(blankLetter()))}>
           新建草稿
         </button>
-        <button
-          disabled={!!busy}
-          onClick={() =>
-            run('读取记录', async () => {
-              await save();
-              await refresh();
-              previewVersion(undefined);
-              showHistory(!history);
-            })
-          }
-        >
+        <button disabled={!!busy || (!!factIssue && !conflict)} onClick={toggleHistory}>
           <History />
           草稿与版本
         </button>
-        <button disabled={!!busy} onClick={() => run('保存中', save)}>
+        <button disabled={saveDisabled} onClick={() => run('保存中', save)}>
           保存
         </button>
       </header>
-      {err && (
+      {conflict && (
+        <div className="lw-error" role="alert">
+          其他窗口已保存新版。可在“草稿与版本”只读核对，另存会保留本窗口的正文、表单和材料。
+          <button disabled={!!busy || !!factIssue} onClick={saveCopy}>将当前修改另存为新稿</button>
+        </div>
+      )}
+      {factIssue && <div className="lw-error" role="alert">{factIssue}</div>}
+      {err && err !== conflict?.message && (
         <div className="lw-error" role="alert">
           {err}
           <button onClick={() => error('')}>关闭提示</button>
@@ -453,17 +535,35 @@ function Editor({
               <p>
                 {new Date(preview.time).toLocaleString()} · V{preview.version}
               </p>
+              {differences?.changed.map(({ label, saved, local }) => (
+                <div key={label}>
+                  <strong>{label}不同</strong>
+                  <div className="lw-pair">
+                    <pre>所选版本　{saved}</pre>
+                    <pre>本窗口　{local}</pre>
+                  </div>
+                </div>
+              ))}
+              {differences?.materialsChanged && <p>所选版本与本窗口的起草材料不同，请核对名称、顺序和内容。</p>}
+              {conflict && <h3>所选版本的内容</h3>}
               <pre>
                 {preview.data.body || preview.data.facts || preview.data.recipient || '仅保存了表单资料'}
               </pre>
-              <div className="lw-row">
+              {conflict ? (
+                <>
+                  <h3>本窗口尚未保存的内容</h3>
+                  <pre>{d.body || d.facts || d.recipient || '仅填写了表单资料'}</pre>
+                </>
+              ) : (
+                <div className="lw-row">
                   <button onClick={() => leave(() => reset({ ...preview.data, confirmed: false }))}>恢复为独立新稿</button>
-                {meta?.items.find((a) => a.id === preview.id)?.version === preview.version && (
-                  <button className="lw-primary" onClick={() => leave(() => reset(preview.data, preview))}>
-                    继续编辑此稿
-                  </button>
-                )}
-              </div>
+                  {meta?.items.find((a) => a.id === preview.id)?.version === preview.version && (
+                    <button className="lw-primary" onClick={() => leave(() => reset(preview.data, preview))}>
+                      继续编辑此稿
+                    </button>
+                  )}
+                </div>
+              )}
             </>
           )}
         </div>
@@ -477,6 +577,7 @@ function Editor({
             </h2>
             <select
               aria-label="起草范围"
+              disabled={saveDisabled}
               value={scope}
               onChange={(e) => {
                 const val = e.target.value;
@@ -591,7 +692,11 @@ function Editor({
                 <pre>{analysis}</pre>
                 <button
                   onClick={() => {
-                    change({ facts: [d.facts, analysis].filter(Boolean).join('\n') });
+                    const facts = [d.facts, analysis].filter(Boolean).join('\n');
+                    if (facts.length > LETTER_FACT_LIMIT)
+                      return error('追加后事实与依据将超过 ' + LETTER_FACT_LIMIT + ' 字，已保留原文和摘录。');
+                    error('');
+                    change({ facts });
                     showReview(false);
                     setAnalysis('');
                   }}
@@ -618,7 +723,7 @@ function Editor({
                 反馈选段
               </button>
               <button
-                disabled={!d.body.trim() || !!suggest}
+                disabled={!d.body.trim() || !!suggest || saveDisabled}
                 onClick={() =>
                   run('加载模板', async () => {
                     await save();
@@ -635,7 +740,7 @@ function Editor({
               <button onClick={() => expand(!focus)}>{focus ? '返回三栏' : '专注编辑'}</button>
               <button
                 className="lw-primary"
-                disabled={!d.body.trim() || !!suggest}
+                disabled={!d.body.trim() || !!suggest || saveDisabled}
                 onClick={() =>
                   run('导出中', async () => {
                     await save();
@@ -654,7 +759,7 @@ function Editor({
                 aria-label="律师函正文"
                 ref={area}
                 value={d.body}
-                maxLength={50000}
+                maxLength={LETTER_BODY_LIMIT}
                 onChange={(e) => edit(e.target.value)}
                 placeholder="可直接在此输入正文，或核对左侧信息后起草。标题与内部标记由系统添加。"
               />
@@ -696,24 +801,41 @@ function Editor({
                   <textarea
                     rows={5}
                     value={d.facts}
+                    aria-invalid={!!factIssue}
                     placeholder="填写履行情况、原文出处及付款归属"
                     onChange={(e) => change({ facts: e.target.value })}
                   />
+                  <small>{d.facts.length} / {LETTER_FACT_LIMIT} 字</small>
                 </label>
                 {field('firm', '律所全称')}
                 <label>
                   经办律师
-                  <select value={d.lawyer} onChange={(e) => change({ lawyer: e.target.value })}>
+                  <select
+                    value={signerSelected ? d.lawyerId : ''}
+                    onChange={(e) => {
+                      const selected = lawyers?.find((l) => l.id === e.target.value);
+                      change({ lawyerId: selected?.id ?? '', lawyer: selected?.name ?? '' });
+                    }}
+                  >
                     <option value="">选择名册律师</option>
-                    {lawyers.map((l) => (
-                      <option key={l.id} value={l.name}>
+                    {lawyers?.map((l) => (
+                      <option key={l.id} value={l.id}>
                         {l.name}
+                        {lawyers.some((other) => other.id !== l.id && other.name === l.name) && ' · ' + l.id}
                       </option>
                     ))}
                   </select>
                 </label>
-                {!lawyers.length && (
-                  <small>名册暂无律师，可先在中栏手写内部草稿。名册在设置的委托手续档案中维护。</small>
+                {lawyers && d.lawyer && !signerSelected && (
+                  <small role="alert">原署名“{d.lawyer}”与当前名册无法对应。重新起草前请重新选择经办律师并核对信息。</small>
+                )}
+                {lawyers && !lawyers.length && (
+                  <small>
+                    暂无可选律师，可先在中栏手写内部草稿。名册在设置的委托手续档案中维护。
+                    <button onClick={() => run('读取律师名册', async () => setLawyers(await readLawyers()))}>
+                      重新读取名册
+                    </button>
+                  </small>
                 )}
                 {field('date', '落款日期', '年 月 日')}
                 <label>
@@ -738,11 +860,12 @@ function Editor({
                     <button
                       className="lw-primary"
                       disabled={!ready}
-                      onClick={() => {
-                        remember(compose(d));
-                        change({ body: compose(d) });
+                      onClick={() => runCompose('本机起草', async () => {
+                        const body = composeLocalLetter(d);
+                        remember(body);
+                        change({ body });
                         showReview(true);
-                      }}
+                      })}
                     >
                       本机起草
                       <ArrowRight />
@@ -818,8 +941,10 @@ function Editor({
                 {suggest && (
                   <>
                     <Compare before={suggest.base.slice(suggest.from, suggest.to)} after={suggest.text} />
+                    {suggestionIssue && <p role="alert">{suggestionIssue}</p>}
                     <div className="lw-row">
                       <button
+                        disabled={!!suggestionIssue}
                         onClick={() => {
                           if (!original) remember(d.body);
                           edit(applySuggestion(d.body, suggest));
