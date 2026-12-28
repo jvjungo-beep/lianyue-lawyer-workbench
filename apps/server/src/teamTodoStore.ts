@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
-import { assertSafeLocalSqliteRoot, isIgnoredSyncNoiseFile, isNutstoreConflictFileName, localPath } from './nutstoreGuard.js';
+import { assertSafeLocalSqliteRoot, canonicalPathForGuard, isIgnoredSyncNoiseFile, isNutstoreConflictFileName, localPath } from './nutstoreGuard.js';
+import { getDb } from './db.js';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import type {
@@ -339,7 +340,48 @@ function normalizeBindings(value: unknown): Record<string, string> {
   return Object.fromEntries(entries);
 }
 
-export function readTeamTodoConfig(): TeamTodoConfig {
+function foldPathForMixCheck(value: string): string {
+  const folded = canonicalPathForGuard(value);
+  return process.platform === 'darwin' || process.platform === 'win32' ? folded.toLowerCase() : folded;
+}
+
+/**
+ * 旧全局目录（todoRoot/workLogRoot/memberFolders）不得指向任何已登记案件的文件夹协作协议目录。
+ * 双向隔离：旧接口保存和读取配置时拒绝，避免旧待办/成员发现写入或读取 B/tasks、B/authors。
+ */
+export function assertNoFolderCollabProtocolMix(
+  config: Pick<TeamTodoConfig, 'todoRoot' | 'workLogRoot' | 'memberFolders'>
+): void {
+  const candidates: string[] = [];
+  if (config.todoRoot) candidates.push(config.todoRoot);
+  if (config.workLogRoot) candidates.push(config.workLogRoot);
+  for (const folder of config.memberFolders || []) {
+    if (folder) candidates.push(folder);
+  }
+  if (candidates.length === 0) return;
+  let protocolBases: string[] = [];
+  try {
+    const rows = getDb().prepare('SELECT root_path FROM cases').all() as Array<{ root_path?: unknown }>;
+    protocolBases = rows
+      .map((row) => String(row.root_path || '').trim())
+      .filter(Boolean)
+      .map((rootPath) => foldPathForMixCheck(path.join(rootPath, '协作记录', '工作台', 'v1', 'data')));
+  } catch {
+    // 台账尚未初始化或 cases 表不可用时保持旧行为，不阻断旧流程。
+    return;
+  }
+  if (protocolBases.length === 0) return;
+  for (const candidate of candidates) {
+    const foldedCandidate = foldPathForMixCheck(candidate);
+    for (const base of protocolBases) {
+      if (foldedCandidate === base || foldedCandidate.startsWith(`${base}${path.sep}`)) {
+        throw teamTodoError('旧团队目录不能指向案件文件夹协作协议目录，请选择独立的共享目录', 400);
+      }
+    }
+  }
+}
+
+export function readTeamTodoConfig(options: { allowProtocolConflict?: boolean } = {}): TeamTodoConfig {
   const target = teamTodoConfigPath();
   if (!lstatIfExists(target)) return defaultTeamTodoConfig();
   const raw = readJsonFile(target, '团队待办私有配置');
@@ -354,7 +396,7 @@ export function readTeamTodoConfig(): TeamTodoConfig {
   const currentOperatorPersonKey = record.currentOperatorPersonKey === null || record.currentOperatorPersonKey === undefined
     ? null
     : requiredString(record.currentOperatorPersonKey, 'currentOperatorPersonKey', 200);
-  return {
+  const config: TeamTodoConfig = {
     todoRoot: record.todoRoot ? requiredString(record.todoRoot, 'todoRoot', 4000) : '',
     workLogRoot: record.workLogRoot ? requiredString(record.workLogRoot, 'workLogRoot', 4000) : '',
     ...(Array.isArray(record.memberFolders) ? { memberFolders: record.memberFolders.map(p => requiredString(p, '成员目录', 4000)) } : {}),
@@ -363,6 +405,8 @@ export function readTeamTodoConfig(): TeamTodoConfig {
     wechatBindings: normalizeBindings(record.wechatBindings),
     members
   };
+  if (!options.allowProtocolConflict) assertNoFolderCollabProtocolMix(config);
+  return config;
 }
 
 export function writeTeamTodoConfig(config: TeamTodoConfig): void {
@@ -558,7 +602,7 @@ function readEventFiles(eventsRoot: string, records: Map<string, TeamTodoRawReco
   }
 }
 
-function readDiskSnapshot(todoRoot: string): TeamTodoStoreSnapshot {
+export function readDiskSnapshot(todoRoot: string): TeamTodoStoreSnapshot {
   const issues: TeamTodoIssue[] = [];
   const records = new Map<string, TeamTodoRawRecord>();
   if (!todoRoot) return { records: [], issues };
@@ -587,6 +631,22 @@ function readDiskSnapshot(todoRoot: string): TeamTodoStoreSnapshot {
   };
 }
 
+function validateTeamTodoEventsMarker(marker: string): void {
+  const stat = lstatIfExists(marker);
+  if (!stat) throw teamTodoError('团队待办事件目录标记不存在，拒绝写入', 400);
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw teamTodoError('团队待办事件目录标记必须是普通文件且不能是符号链接', 400);
+  }
+  if (stat.size <= 0 || stat.size > TEAM_TODO_MAX_FILE_BYTES) {
+    throw teamTodoError('团队待办事件目录标记大小异常', 400);
+  }
+  const parsed = readJsonFile(marker, '团队待办事件目录标记');
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)
+    || (parsed as { schemaVersion?: unknown }).schemaVersion !== 1) {
+    throw teamTodoError('团队待办事件目录标记版本不受支持或已损坏', 400);
+  }
+}
+
 export function ensureTeamTodoStoreWritable(todoRoot: string): { itemsDir: string; eventsRoot: string } {
   if (!todoRoot) throw teamTodoError('尚未配置团队待办共享目录', 400);
   const root = path.resolve(todoRoot);
@@ -607,6 +667,8 @@ export function ensureTeamTodoStoreWritable(todoRoot: string): { itemsDir: strin
     try { atomicPublishNew(marker, encodedRecord({ schemaVersion: 1 })); }
     catch (error) { if ((error as { statusCode?: number }).statusCode !== 409) throw error; }
   }
+  // 首次写入前（含并发创建后）核验事件目录标记；损坏文件或符号链接一律拒绝。
+  validateTeamTodoEventsMarker(marker);
   return { itemsDir, eventsRoot };
 }
 

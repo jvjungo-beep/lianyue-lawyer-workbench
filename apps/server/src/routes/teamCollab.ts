@@ -16,7 +16,7 @@ import {
 import { monitorTeamLogs } from '../modules/teamCollab/watch.js';
 import { teamLogs } from '../modules/teamCollab/logSync.js';
 import { getCaseRow, getDb } from '../db.js';
-import { verifyWorkbenchSessionRequest } from '../workbenchSession.js';
+import { isWorkbenchSessionRequest, verifyWorkbenchSessionRequest } from '../workbenchSession.js';
 import { caseEvents } from '../caseManager.js';
 import { bindings, sharedNodes } from '../sharedLedger.js';
 import {
@@ -118,7 +118,15 @@ import {
   listWorkLogOutboxV2, reconcileWorkLogOperationV2
 } from '../modules/teamCollab/logOutboxV2.js';
 import { getProfileCredential, getProfileKey, listWorkLogProfiles, requireWorkLogProfileRow } from '../modules/teamCollab/logProfiles.js';
+import { assertCaseNotTakenOverByV2 } from '../modules/teamCollab/logAuthorityV2.js';
 import { workLogV2Request } from '../modules/teamCollab/logRemoteV2Client.js';
+import {
+  addFolderCollabTodoEvent,
+  createFolderCollabLog,
+  createFolderCollabTodo,
+  FolderCollabError,
+  getFolderCollabSnapshot
+} from '../modules/teamCollab/folderCollab.js';
 
 /** 模块 3：团队办案日志与多用户任务管理（单案日志、待办转日志、双栏批量事务、客户日志导出、每日日志与团队待办）。 */
 function requestWorkbenchSessionId(req: { headers: Record<string, unknown> }): string | undefined {
@@ -1027,6 +1035,63 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
     }
   }
   monitorTeamLogs(app);
+  // ─── 案件物理文件夹协作（单案、按案目录，与旧全局目录并存） ───────────────
+  async function folderCollabRoute(reply: FastifyReply, action: () => unknown | Promise<unknown>) {
+    try {
+      return await action();
+    } catch (error) {
+      if (error instanceof FolderCollabError) {
+        return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+      }
+      if (error instanceof WorkLogV2Error) {
+        return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+      }
+      const typed = error as Error & { statusCode?: number; code?: string; cause?: { code?: string } };
+      if (typed?.statusCode && typed.statusCode >= 400 && typed.statusCode < 500) {
+        return reply.code(typed.statusCode).send({ error: typed.message || '请求被拒绝', ...(typed.code ? { code: typed.code } : {}) });
+      }
+      const systemCode = typed?.code || typed?.cause?.code;
+      const offline = new Set(['ENOENT', 'EACCES', 'EPERM', 'EIO', 'ENOTDIR', 'ENXIO', 'ENODEV', 'ESTALE', 'EBUSY', 'EHOSTUNREACH', 'ENETUNREACH', 'ETIMEDOUT', 'EROFS'])
+        .has(systemCode || '');
+      if (offline) {
+        return reply.code(503).send({ error: '案件文件夹暂不可用或未挂载', code: 'DIRECTORY_UNAVAILABLE' });
+      }
+      throw error;
+    }
+  }
+  function assertFolderCollabAccess(req: { headers: Record<string, unknown> }, caseId: string): void {
+    if (!isWorkbenchSessionRequest(req as any)) {
+      throw new FolderCollabError('需要持有工作台会话 Cookie 与 CSRF 令牌', 403, 'WORKBENCH_SESSION_REQUIRED');
+    }
+    if (collabMode() !== 'local') {
+      throw new FolderCollabError('案件文件夹协作仅支持本机模式', 426, 'LOCAL_MODE_REQUIRED');
+    }
+    assertCaseNotTakenOverByV2(getDb(), caseId);
+  }
+  function assertFolderCollabDirectUser(req: { headers: Record<string, unknown> }): void {
+    if (req.headers['x-litigation-direct-user'] !== '1') {
+      throw new FolderCollabError('案件文件夹协作写入须由本机用户直接操作', 403, 'DIRECT_USER_REQUIRED');
+    }
+  }
+  app.get<{ Params: { caseId: string } }>('/api/cases/:caseId/folder-collab', async (req, reply) => folderCollabRoute(reply, () => {
+    assertFolderCollabAccess(req, req.params.caseId);
+    return getFolderCollabSnapshot(req.params.caseId);
+  }));
+  app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/folder-collab/logs', async (req, reply) => folderCollabRoute(reply, () => {
+    assertFolderCollabAccess(req, req.params.caseId);
+    assertFolderCollabDirectUser(req);
+    return createFolderCollabLog(req.params.caseId, req.body);
+  }));
+  app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/folder-collab/todos', async (req, reply) => folderCollabRoute(reply, () => {
+    assertFolderCollabAccess(req, req.params.caseId);
+    assertFolderCollabDirectUser(req);
+    return createFolderCollabTodo(req.params.caseId, req.body);
+  }));
+  app.post<{ Params: { caseId: string; todoId: string } }>('/api/cases/:caseId/folder-collab/todos/:todoId/events', async (req, reply) => folderCollabRoute(reply, () => {
+    assertFolderCollabAccess(req, req.params.caseId);
+    assertFolderCollabDirectUser(req);
+    return addFolderCollabTodoEvent(req.params.caseId, req.params.todoId, req.body);
+  }));
   app.post<{ Params: { caseId: string }; Body: TeamLogAction }>('/api/cases/:caseId/team-logs', async (req, reply) => {
     if (req.headers['x-litigation-direct-user'] !== '1') return reply.code(403).send({ error: '团队日志共享须由本机用户操作' });
     return teamTodoRoute(reply, async () => {
