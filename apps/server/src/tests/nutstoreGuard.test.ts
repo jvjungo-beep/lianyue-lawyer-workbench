@@ -515,3 +515,30 @@ test('N5 隔离目录在首次打开前被接手，不改变已有目录的权�
     hook.mock.restore();
   }
 });
+
+test('合并后原子发布保留目录复核凭据与按案禁止重建父目录选项', () => {
+  const base = fs.mkdtempSync(path.join(tmpDir, '合并选项-'));
+  const missing = path.join(base, '不存在父目录', '文件');
+  assert.throws(() => atomicPublishImmutableFile(missing, '内容', { createParents: false }), (err: unknown) => {
+    return err instanceof Error && (err as { statusCode?: number }).statusCode === 503;
+  });
+  assert.equal(fs.existsSync(path.dirname(missing)), false, '缺父目录时不得重建目录');
+  atomicPublishImmutableFile(missing, '内容', { createParents: true });
+  assert.equal(fs.readFileSync(missing, 'utf8'), '内容');
+
+  const ordinary = fs.mkdtempSync(path.join(tmpDir, '普通目录-'));
+  const target = path.join(ordinary, '按案文件');
+  assert.equal(atomicPublishImmutableFile(target, '按案', { createParents: false }), undefined);
+  assert.equal(fs.readFileSync(target, 'utf8'), '按案');
+  const checked = atomicPublishImmutableFile(path.join(ordinary, '受保护'), '受保护', () => {});
+  assert.equal(checked.nlink, 1n);
+
+  if (process.platform !== 'win32') {
+    const linked = path.join(base, '链接父目录');
+    fs.symlinkSync(ordinary, linked, 'dir');
+    assert.throws(() => atomicPublishImmutableFile(path.join(linked, '拒绝'), '禁止', { createParents: false }), (err: unknown) => {
+      return err instanceof Error && (err as { statusCode?: number }).statusCode === 409;
+    });
+    assert.equal(fs.existsSync(path.join(ordinary, '拒绝')), false);
+  }
+});
