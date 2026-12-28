@@ -1,30 +1,27 @@
 import React, { useState } from 'react';
-import { Loader2, Save, Trash2, X } from 'lucide-react';
-import type { DeadlineDeleteResult, DeadlineEditInput, DeadlineRecord } from '@litigation/shared';
-import { ApiError, api } from '../api';
+import { Loader2, Save, X } from 'lucide-react';
+import type { DeadlineEditInput, DeadlineRecord } from '@litigation/shared';
+import { api } from '../api';
+import { deadlineActionFailureMessage, shouldRefreshAfterDeadlineFailure } from '../deadlineActions';
 
 interface DeadlineEditorModalProps {
   deadline: DeadlineRecord;
   focusDate?: boolean;
   onClose: () => void;
   onSaved: (deadline: DeadlineRecord) => void;
-  onDeleted: (result: DeadlineDeleteResult) => void;
   onRefresh: () => void;
   onNotify: (message: string) => void;
 }
 
-function mutationFailure(action: '修改' | '删除', error: unknown): { message: string; refresh?: boolean } {
-  if (error instanceof ApiError) {
-    if (error.status === 409) return { message: '此待办已变更，请刷新清单并重新核对后再操作。', refresh: true };
-    if (error.status === 404) {
-      if (error.code === 'DEADLINE_NOT_FOUND') return { message: error.message, refresh: true };
-      return { message: `当前工作台后端版本不支持${action}待办。请更新并重启本机工作台服务后重试。` };
-    }
-  }
-  return { message: `${action}失败，${error instanceof Error ? error.message : String(error)}` };
+function mutationFailure(error: unknown): { message: string; refresh?: boolean } {
+  const refresh = shouldRefreshAfterDeadlineFailure(error);
+  return {
+    message: deadlineActionFailureMessage('修改', error),
+    ...(refresh ? { refresh: true } : {})
+  };
 }
 
-export const DeadlineEditorModal: React.FC<DeadlineEditorModalProps> = ({ deadline, focusDate = false, onClose, onSaved, onDeleted, onRefresh, onNotify }) => {
+export const DeadlineEditorModal: React.FC<DeadlineEditorModalProps> = ({ deadline, focusDate = false, onClose, onSaved, onRefresh, onNotify }) => {
   const [form, setForm] = useState({
     title: deadline.title, eventType: deadline.eventType, eventDate: deadline.eventDate,
     eventTime: deadline.eventTime || '', place: deadline.place || '', owner: deadline.owner || '',
@@ -32,7 +29,6 @@ export const DeadlineEditorModal: React.FC<DeadlineEditorModalProps> = ({ deadli
     propertySummary: deadline.propertySummary || '', preservationCourt: deadline.preservationCourt || ''
   });
   const [saving, setSaving] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState(false);
   const [failure, setFailure] = useState<ReturnType<typeof mutationFailure>>();
   const blocked = saving || failure?.refresh;
 
@@ -52,12 +48,11 @@ export const DeadlineEditorModal: React.FC<DeadlineEditorModalProps> = ({ deadli
     }
     setSaving(true);
     setFailure(undefined);
-    setConfirmDelete(false);
     let saved: DeadlineRecord;
     try {
       ({ deadline: saved } = await api.editDeadline(deadline.id, payload()));
     } catch (error) {
-      setFailure(mutationFailure('修改', error));
+      setFailure(mutationFailure(error));
       return;
     } finally {
       setSaving(false);
@@ -66,31 +61,13 @@ export const DeadlineEditorModal: React.FC<DeadlineEditorModalProps> = ({ deadli
     onNotify(deadline.sourceKind === 'shared' ? '已保存到工作台本地视图' : '待办已修改，后续表格同步会保留人工修改');
   };
 
-  const remove = async () => {
-    if (!confirmDelete) { setConfirmDelete(true); return; }
-    setSaving(true);
-    setFailure(undefined);
-    let result: DeadlineDeleteResult;
-    try {
-      result = await api.deleteDeadline(deadline.id, { expectedUpdatedAt: deadline.updatedAt });
-    } catch (error) {
-      setConfirmDelete(false);
-      setFailure(mutationFailure('删除', error));
-      return;
-    } finally {
-      setSaving(false);
-    }
-    onDeleted(result);
-    onNotify(deadline.sourceKind === 'shared' ? '已在工作台隐藏共享待办' : '待办已删除，后续同步会保留删除状态');
-  };
-
   return (
     <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/30 p-4" role="dialog" aria-modal="true" aria-label="修改待办事项">
       <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
           <div>
             <h2 className="text-base font-semibold text-slate-900">修改待办事项</h2>
-            <p className="mt-1 text-[11px] text-slate-500">修改和删除仅作用于工作台；业务总控源文件始终保持只读。</p>
+            <p className="mt-1 text-[11px] text-slate-500">修改仅作用于工作台；业务总控源文件始终保持只读。删除请使用待办上的删除图标并二次确认。</p>
           </div>
           <button type="button" disabled={saving} onClick={onClose} aria-label="关闭" className="rounded p-1.5 text-slate-400 hover:bg-slate-100 cursor-pointer disabled:opacity-50"><X className="h-4 w-4" /></button>
         </div>
@@ -132,16 +109,11 @@ export const DeadlineEditorModal: React.FC<DeadlineEditorModalProps> = ({ deadli
             {failure.refresh && <button type="button" onClick={onRefresh} className="cursor-pointer underline">刷新待办清单</button>}
           </div>
         )}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-5 py-4">
-          <button type="button" disabled={blocked} onClick={() => void remove()} className={`flex items-center gap-1.5 rounded border px-3 py-2 text-xs cursor-pointer disabled:opacity-50 ${confirmDelete ? 'border-rose-300 bg-rose-50 text-rose-700' : 'border-slate-200 bg-white text-slate-600'}`}>
-            <Trash2 className="h-3.5 w-3.5" />{confirmDelete ? '再次点击确认删除' : '删除待办'}
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-5 py-4">
+          <button type="button" disabled={saving} onClick={onClose} className="btn-secondary px-4 py-2 text-xs cursor-pointer disabled:opacity-50">取消</button>
+          <button type="button" disabled={blocked} onClick={() => void save()} className="brand-primary flex items-center gap-1.5 px-4 py-2 text-xs text-white cursor-pointer disabled:opacity-50">
+            {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}保存修改
           </button>
-          <div className="flex gap-2">
-            <button type="button" disabled={saving} onClick={onClose} className="btn-secondary px-4 py-2 text-xs cursor-pointer disabled:opacity-50">取消</button>
-            <button type="button" disabled={blocked} onClick={() => void save()} className="brand-primary flex items-center gap-1.5 px-4 py-2 text-xs text-white cursor-pointer disabled:opacity-50">
-              {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}保存修改
-            </button>
-          </div>
         </div>
       </div>
     </div>

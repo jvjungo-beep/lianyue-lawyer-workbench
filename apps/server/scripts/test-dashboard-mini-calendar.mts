@@ -204,7 +204,7 @@ async function run(): Promise<void> {
 
   await day(hearingDate).click();
   await agenda.waitFor();
-  await page.getByRole('button', { name: '完成案件待办：迷你月历开庭A', exact: true }).click();
+  await page.getByRole('button', { name: '办结待办：迷你月历开庭A', exact: true }).click();
   await agenda.getByText('迷你月历开庭A', { exact: true }).waitFor({ state: 'hidden' });
   await agenda.getByText('迷你月历开庭B', { exact: true }).waitFor();
   assert.equal(await day(hearingDate).count(), 0, '当天视图保持打开，不跳回月历');

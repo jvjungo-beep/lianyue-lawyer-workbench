@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, CalendarClock, Check, ChevronDown, GripVertical, Pencil, RefreshCw, X } from 'lucide-react';
+import { CalendarClock, Check, GripVertical, RefreshCw, X } from 'lucide-react';
 import type { DeadlineParseResult, DeadlineRecord, NaturalDeadlineDraft } from '@litigation/shared';
 import { api } from '../api';
 import { DEADLINE_DRAG_MIME } from '../caseWorkspace';
-import { DeadlineEditorModal } from './DeadlineEditorModal';
+import { useDeadlineItemActions, type DeadlineRescheduleRequest } from './DeadlineItemActions';
 
 interface DeadlinesPanelProps {
   focusId?: string;
@@ -70,14 +70,10 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({
   const [planNotice, setPlanNotice] = useState('');
   const [parsing, setParsing] = useState(false);
   const [drafts, setDrafts] = useState<NaturalDeadlineDraft[]>([]);
-  const [resultDrafts, setResultDrafts] = useState<Record<string, string>>({});
-  const [nextDrafts, setNextDrafts] = useState<Record<string, { eventDate: string; title: string }>>({});
-  const [expandedActionId, setExpandedActionId] = useState<string | null>(null);
-  const [completingId, setCompletingId] = useState<string | null>(null);
   const [convertingId, setConvertingId] = useState<string | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
-  const [move, setMove] = useState<{ id: string; date: string; time: string; expected: string }>();
-  const [editing, setEditing] = useState<DeadlineRecord | null>(null);
+  const [rescheduleRequest, setRescheduleRequest] = useState<({ id: string } & DeadlineRescheduleRequest)>();
+  const rescheduleTokenRef = useRef(0);
 
   const load = async () => {
     const request = ++latestLoad.current;
@@ -94,18 +90,12 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({
       if (request === latestLoad.current) setLoading(false);
     }
   };
-  const closeAndRefresh = () => {
-    setEditing(null);
-    void load();
-    onDataChanged?.();
-  };
   useEffect(() => {
     setDeadlines([]);
     setShared(false);
-    setEditing(null);
     setDrafts([]);
-    setExpandedActionId(null);
-    setMove(undefined);
+    setConvertingId(null);
+    setRescheduleRequest(undefined);
     setStatusFilter('all');
   }, [caseId]);
 
@@ -122,7 +112,7 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({
 
   const applyPlan = async (result: DeadlineParseResult, sourceText = '', notifyInline = true) => {
     setDrafts(result.drafts);
-    setMove(undefined);
+    setRescheduleRequest(undefined);
     setPlanNotice(result.message || '');
     if (result.intent !== 'clarify') {
       setManual(undefined);
@@ -184,8 +174,8 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({
       return;
     }
     const item = pending[0];
-    setMove({ id: item.id, date: change.eventDate, time: change.eventTime || item.eventTime || '', expected: item.updatedAt });
-    setExpandedActionId(null);
+    const token = ++rescheduleTokenRef.current;
+    setRescheduleRequest({ id: item.id, date: change.eventDate, time: change.eventTime || item.eventTime || '', token });
     window.requestAnimationFrame(() => document.getElementById(`node-${item.id}`)?.scrollIntoView({ block: 'center' }));
   };
 
@@ -194,7 +184,7 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({
     setParsing(true);
     setPlanNotice('');
     setDrafts([]);
-    setMove(undefined);
+    setRescheduleRequest(undefined);
     const apply = async () => {
       try {
         await applyPlan(
@@ -234,39 +224,6 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({
     }
   };
 
-  const complete = async (deadline: DeadlineRecord) => {
-    if (completingId) return;
-    const result = (resultDrafts[deadline.id] || '').trim();
-    const nextDraft = nextDrafts[deadline.id];
-    const isPreservation = /保全|续封/.test(deadline.eventType);
-    setCompletingId(deadline.id);
-    try {
-      await api.completeDeadline(deadline.id, {
-        expectedUpdatedAt: deadline.updatedAt,
-        result,
-        next: nextDraft?.eventDate ? {
-          eventType: isPreservation ? '保全到期' : '其他',
-          title: nextDraft.title || (isPreservation ? '下一次保全到期' : '后续跟进'),
-          eventDate: nextDraft.eventDate,
-          ...(isPreservation ? {
-            propertySummary: deadline.propertySummary,
-            preservationCourt: deadline.preservationCourt,
-            relatedDeadlineId: deadline.id,
-            remindBeforeDays: [30, 15, 7, 1]
-          } : {})
-        } : undefined
-      });
-      setExpandedActionId(null);
-      await load();
-      onDataChanged?.();
-      onNotify(result ? '已记录备注并办结该事项' : '事项已办结');
-    } catch (err) {
-      onNotify(`办结失败：${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setCompletingId(null);
-    }
-  };
-
   const triggerConvert = async (deadline: DeadlineRecord) => {
     if (!onConvertToLog || convertingId) return;
     setConvertingId(deadline.id);
@@ -275,6 +232,10 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({
     } finally {
       setConvertingId(null);
     }
+  };
+  const refreshItems = async () => {
+    await load();
+    onDataChanged?.();
   };
 
   const counts = useMemo(() => ({
@@ -305,7 +266,7 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
               <h2 className="text-sm font-semibold text-slate-900">待办事项</h2>
-              <p className="text-[11px] text-slate-500 truncate">向右拖拉卡片或点「转日志」，随时记入本案工作日志</p>
+              <p className="text-[11px] text-slate-500 truncate">向右拖拉卡片或点「记为日志」图标，随时记入本案工作日志</p>
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
               <button
@@ -353,7 +314,7 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({
           <div className="flex items-center justify-between">
             <div>
               <h2 className="text-sm font-semibold text-slate-900">本案待办事项</h2>
-              <p className="text-xs text-slate-500 mt-0.5">点击「转日志」即可记入办案日志，或用上方 AI 副驾驶批量处理</p>
+              <p className="text-xs text-slate-500 mt-0.5">点待办上的「记为日志」图标即可记入办案日志，或用上方 AI 副驾驶批量处理</p>
             </div>
             <div className="flex items-center gap-2">
               <button type="button" onClick={() => setManual({ title: '', eventType: '其他', eventDate: '', eventTime: '' })} className="btn-secondary px-3 py-1.5 text-xs cursor-pointer">+ 新增待办</button>
@@ -536,214 +497,25 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({
           </section>
         )}
 
-        {filteredDeadlines.map((d) => {
-          const isActionOpen = expandedActionId === d.id;
-          const isMoveOpen = move?.id === d.id;
-          const isConverted = Boolean(convertedDeadlineIds?.has(d.id));
-          const canDrag = !isActionOpen && !isMoveOpen;
-          return (
-            <section
-              id={`node-${d.id}`}
-              key={d.id}
-              data-deadline-id={d.id}
-              draggable={canDrag}
-              onDragStart={(event) => {
-                if (!canDrag) return;
-                event.dataTransfer.effectAllowed = 'copyMove';
-                event.dataTransfer.setData(DEADLINE_DRAG_MIME, d.id);
-                event.dataTransfer.setData('text/plain', d.id);
-                setDraggingId(d.id);
-              }}
-              onDragEnd={() => setDraggingId(null)}
-              className={`overflow-hidden rounded-xl bg-white border p-3.5 space-y-2.5 transition-all ${
-                draggingId === d.id
-                  ? 'border-[#b42343] opacity-55 shadow-md ring-2 ring-[#f4e1e6]'
-                  : focusId === d.id
-                    ? 'border-[#b42343] ring-2 ring-[#f9edf0]'
-                    : 'border-slate-200 hover:border-slate-300'
-              } ${canDrag ? 'cursor-grab active:cursor-grabbing' : ''}`}
-            >
-              <div className={compactColumn ? 'flex flex-col gap-2' : 'flex items-start justify-between gap-2.5'}>
-                <div className="min-w-0 flex-1 flex items-start gap-2">
-                  <span
-                    className="mt-0.5 shrink-0 text-slate-300 hover:text-[#b42343]"
-                    title="拖到右侧日志区即可转为本案工作日志"
-                    aria-hidden="true"
-                  >
-                    <GripVertical className="h-4 w-4" />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="text-xs font-semibold text-slate-900 break-words leading-5">{d.title}</span>
-                      <span className={`shrink-0 text-[10px] px-2 py-0.5 rounded ${d.status === 'pending' ? 'bg-amber-100 text-amber-800' : d.status === 'done' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-500'}`}>
-                        {d.status === 'pending' ? '待办' : d.status === 'done' ? '已办结' : '已取消'}
-                      </span>
-                      {isConverted && (
-                        <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
-                          已转日志
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-[11px] text-slate-500 mt-1 flex items-center gap-2 flex-wrap">
-                      <span className="break-words">{d.eventType} · {d.eventDate}{d.eventTime ? ` ${d.eventTime}` : ''}{d.place ? ` · ${d.place}` : ''}</span>
-                      {!!d.remindBeforeDays?.length && <span className="shrink-0 text-[10px] text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded">提前 {d.remindBeforeDays.join('、')} 天</span>}
-                    </div>
-                  </div>
-                </div>
-                <div className={compactColumn ? 'flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2' : 'flex shrink-0 flex-wrap items-center justify-end gap-1'}>
-                  {onConvertToLog && (
-                    <button
-                      type="button"
-                      disabled={convertingId === d.id}
-                      onClick={() => void triggerConvert(d)}
-                      title={isConverted ? '该待办已有日志；如另有实际工作可另记一条' : '先确认日期、内容与是否同时办结，再记为工作日志'}
-                      className="flex items-center gap-1 rounded border border-[#e7c9d2] bg-[#fdf7f8] px-2 py-1 text-[11px] font-medium text-[#9f1e3a] hover:bg-[#f9edf0] disabled:opacity-50 cursor-pointer"
-                    >
-                      <ArrowRight className="h-3 w-3" />
-                      {convertingId === d.id ? '处理中…' : isConverted ? '另记一条' : '记为日志'}
-                    </button>
-                  )}
-                  <button type="button" onClick={() => { setEditing(d); setMove(undefined); setExpandedActionId(null); }} title="修改或删除待办" aria-label={`修改 ${d.title}`} className="rounded border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-50 cursor-pointer"><Pencil className="h-3 w-3" /></button>
-                  {d.status === 'pending' && (
-                    <>
-                    {!shared && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setExpandedActionId(null);
-                          setMove(isMoveOpen ? undefined : { id: d.id, date: d.eventDate, time: d.eventTime || '', expected: d.updatedAt });
-                        }}
-                        className="rounded border border-slate-200 px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-50 cursor-pointer"
-                      >
-                        改期
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      disabled={completingId === d.id}
-                      onClick={() => void complete(d)}
-                      title="直接办结（无需填写具体情况）"
-                      className="flex items-center gap-1 rounded brand-primary px-2 py-1 text-[11px] text-white cursor-pointer disabled:opacity-60"
-                    >
-                      <Check className="w-3 h-3" />{completingId === d.id ? '办结中…' : '办结'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMove(undefined);
-                        setExpandedActionId(isActionOpen ? null : d.id);
-                      }}
-                      title="展开填写可选备注、派生下步节点或取消"
-                      className={`flex items-center gap-0.5 rounded border px-2 py-1 text-[11px] cursor-pointer ${isActionOpen ? 'border-[#e2bdc8] bg-[#f9edf0] text-[#9f1e3a]' : 'border-slate-200 text-slate-500 hover:bg-slate-50'}`}
-                    >
-                      <span>更多</span>
-                      <ChevronDown className={`w-3 h-3 transition-transform ${isActionOpen ? 'rotate-180' : ''}`} />
-                    </button>
-                    </>
-                  )}
-                </div>
-              </div>
-
-              {d.locallyEdited && <div className="text-[10px] text-amber-700">已人工修改；{d.sourceKind === 'shared' ? '仅覆盖工作台本地视图' : '同步时保留此修改'}</div>}
-
-              {d.sourceDocId && (
-                <div>
-                  <button type="button" className="text-[11px] text-[#334c6d] underline cursor-pointer" onClick={() => onOpenSource(d.sourceDocId!, Number(d.notes?.match(/来源第(\d+)页/)?.[1] || 1))}>
-                    查看原件
-                  </button>
-                </div>
-              )}
-
-              {(d.preservationCourt || d.propertySummary) && (
-                <div className="rounded bg-amber-50 px-3 py-2 text-[11px] leading-5 text-slate-600">
-                  {d.preservationCourt && <div>保全法院：{d.preservationCourt}</div>}
-                  {d.propertySummary && <div>财产摘要：{d.propertySummary}</div>}
-                </div>
-              )}
-
-              {(d.notes || d.result) && <div className="text-xs text-slate-600 whitespace-pre-wrap">{d.result || d.notes}</div>}
-
-              {d.status === 'pending' && isMoveOpen && move && (
-                <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center gap-2 text-xs">
-                  <input aria-label="新日期" type="date" value={move.date} onChange={e => setMove({ ...move, date: e.target.value })} className="field-control" />
-                  <input aria-label="新时间" type="time" value={move.time} onChange={e => setMove({ ...move, time: e.target.value })} className="field-control" />
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        await api.rescheduleDeadline(d.id, move.date, move.time, move.expected);
-                        setMove(undefined);
-                        await load();
-                        onDataChanged?.();
-                        onNotify('节点日期已更新');
-                      } catch (err) {
-                        onNotify(String(err));
-                      }
-                    }}
-                    className="brand-primary px-3 py-1 text-white text-[11px] cursor-pointer"
-                  >
-                    确认改期
-                  </button>
-                  <button type="button" onClick={() => setMove(undefined)} className="btn-secondary px-2.5 py-1 text-[11px] cursor-pointer">取消</button>
-                </div>
-              )}
-
-              {d.status === 'pending' && isActionOpen && (
-                <div className="pt-2.5 border-t border-slate-100 space-y-2">
-                  <textarea
-                    value={resultDrafts[d.id] || ''}
-                    onChange={(e) => setResultDrafts({ ...resultDrafts, [d.id]: e.target.value })}
-                    placeholder="办理备注（可选，不填也可直接点上方「办结」）"
-                    className="w-full p-2 rounded border border-slate-200 text-xs"
-                    rows={2}
-                  />
-                  <div className="grid grid-cols-2 gap-2">
-                    <input
-                      aria-label="下一节点标题"
-                      placeholder={/保全|续封/.test(d.eventType) ? '下一次到期节点标题（可选）' : '下一节点标题（可选）'}
-                      value={nextDrafts[d.id]?.title || ''}
-                      onChange={(e) => setNextDrafts({ ...nextDrafts, [d.id]: { title: e.target.value, eventDate: nextDrafts[d.id]?.eventDate || '' } })}
-                      className="p-2 rounded border border-slate-200 text-xs"
-                    />
-                    <input
-                      aria-label="下一节点日期"
-                      type="date"
-                      value={nextDrafts[d.id]?.eventDate || ''}
-                      onChange={(e) => setNextDrafts({ ...nextDrafts, [d.id]: { title: nextDrafts[d.id]?.title || '', eventDate: e.target.value } })}
-                      className="p-2 rounded border border-slate-200 text-xs"
-                    />
-                  </div>
-                  <div className="flex justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        try {
-                          await api.updateDeadline(d.id, { status: 'cancelled', result: resultDrafts[d.id] || '律师确认取消', expectedUpdatedAt: d.updatedAt });
-                          setExpandedActionId(null);
-                          await load();
-                          onDataChanged?.();
-                        } catch (err) {
-                          onNotify(String(err));
-                        }
-                      }}
-                      className="px-3 py-1.5 rounded border border-slate-200 text-xs text-slate-500 cursor-pointer"
-                    >
-                      取消节点
-                    </button>
-                    <button
-                      type="button"
-                      disabled={completingId === d.id}
-                      onClick={() => void complete(d)}
-                      className="px-3 py-1.5 rounded brand-primary text-white text-xs flex items-center gap-1 cursor-pointer disabled:opacity-60"
-                    >
-                      <Check className="w-3.5 h-3.5" />{completingId === d.id ? '办结中…' : '保存并办结'}
-                    </button>
-                  </div>
-                </div>
-              )}
-            </section>
-          );
-        })}
+        {filteredDeadlines.map((d) => (
+          <DeadlineCard
+            key={d.id}
+            deadline={d}
+            shared={shared}
+            compactColumn={compactColumn}
+            focusId={focusId}
+            dragging={draggingId === d.id}
+            converted={Boolean(convertedDeadlineIds?.has(d.id))}
+            converting={convertingId === d.id}
+            rescheduleRequest={rescheduleRequest?.id === d.id ? rescheduleRequest : undefined}
+            onConvertToLog={onConvertToLog ? triggerConvert : undefined}
+            onChanged={refreshItems}
+            onOpenSource={onOpenSource}
+            onNotify={onNotify}
+            onDragStart={setDraggingId}
+            onDragEnd={() => setDraggingId(null)}
+          />
+        ))}
 
         {!loading && !refreshError && filteredDeadlines.length === 0 && (
           <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-400 space-y-1.5">
@@ -752,24 +524,126 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({
           </div>
         )}
       </div>
-      {editing && (
-        <DeadlineEditorModal
-          deadline={editing}
-          onClose={() => setEditing(null)}
-          onSaved={saved => {
-            setDeadlines(previous => previous.map(item => item.id === saved.id ? saved : item)
-              .sort((a, b) => a.eventDate.localeCompare(b.eventDate) || (a.eventTime || '').localeCompare(b.eventTime || '')));
-            closeAndRefresh();
-          }}
-          onDeleted={result => {
-            const deletedIds = new Set(result.deletedIds ?? [result.id]);
-            setDeadlines(previous => previous.filter(item => !deletedIds.has(item.id)));
-            closeAndRefresh();
-          }}
-          onRefresh={closeAndRefresh}
-          onNotify={onNotify}
-        />
+    </section>
+  );
+};
+
+interface DeadlineCardProps {
+  deadline: DeadlineRecord;
+  shared: boolean;
+  compactColumn: boolean;
+  focusId?: string;
+  dragging: boolean;
+  converted: boolean;
+  converting: boolean;
+  rescheduleRequest?: DeadlineRescheduleRequest;
+  onDragStart: (id: string) => void;
+  onDragEnd: () => void;
+  onConvertToLog?: (deadline: DeadlineRecord) => Promise<void> | void;
+  onChanged: () => Promise<void> | void;
+  onOpenSource: (id: string, page: number) => void;
+  onNotify: (message: string) => void;
+}
+
+const DeadlineCard: React.FC<DeadlineCardProps> = ({
+  deadline: d,
+  shared,
+  compactColumn,
+  focusId,
+  dragging,
+  converted,
+  converting,
+  rescheduleRequest,
+  onDragStart,
+  onDragEnd,
+  onConvertToLog,
+  onChanged,
+  onOpenSource,
+  onNotify
+}) => {
+  const actions = useDeadlineItemActions(d, {
+    shared,
+    converting,
+    converted,
+    onConvertToLog,
+    onChanged,
+    onNotify,
+    rescheduleRequest
+  });
+  const canDrag = !actions.expanded;
+  return (
+    <section
+      id={`node-${d.id}`}
+      data-deadline-id={d.id}
+      draggable={canDrag}
+      onDragStart={(event) => {
+        if (!canDrag) return;
+        event.dataTransfer.effectAllowed = 'copyMove';
+        event.dataTransfer.setData(DEADLINE_DRAG_MIME, d.id);
+        event.dataTransfer.setData('text/plain', d.id);
+        onDragStart(d.id);
+      }}
+      onDragEnd={onDragEnd}
+      className={`overflow-hidden rounded-xl bg-white border p-3.5 space-y-2.5 transition-all ${
+        dragging
+          ? 'border-[#b42343] opacity-55 shadow-md ring-2 ring-[#f4e1e6]'
+          : focusId === d.id
+            ? 'border-[#b42343] ring-2 ring-[#f9edf0]'
+            : 'border-slate-200 hover:border-slate-300'
+      } ${canDrag ? 'cursor-grab active:cursor-grabbing' : ''}`}
+    >
+      <div className={compactColumn ? 'flex flex-col gap-2' : 'flex items-start justify-between gap-2.5'}>
+        <div className="min-w-0 flex-1 flex items-start gap-2">
+          <span
+            className="mt-0.5 shrink-0 text-slate-300 hover:text-[#b42343]"
+            title="拖到右侧日志区即可转为本案工作日志"
+            aria-hidden="true"
+          >
+            <GripVertical className="h-4 w-4" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-xs font-semibold text-slate-900 break-words leading-5">{d.title}</span>
+              <span className={`shrink-0 text-[10px] px-2 py-0.5 rounded ${d.status === 'pending' ? 'bg-amber-100 text-amber-800' : d.status === 'done' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-500'}`}>
+                {d.status === 'pending' ? '待办' : d.status === 'done' ? '已办结' : '已取消'}
+              </span>
+              {converted && (
+                <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
+                  已转日志
+                </span>
+              )}
+            </div>
+            <div className="text-[11px] text-slate-500 mt-1 flex items-center gap-2 flex-wrap">
+              <span className="break-words">{d.eventType} · {d.eventDate}{d.eventTime ? ` ${d.eventTime}` : ''}{d.place ? ` · ${d.place}` : ''}</span>
+              {!!d.remindBeforeDays?.length && <span className="shrink-0 text-[10px] text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded">提前 {d.remindBeforeDays.join('、')} 天</span>}
+            </div>
+          </div>
+        </div>
+        <div className={compactColumn ? 'flex flex-wrap items-center justify-end gap-1.5 border-t border-slate-100 pt-2' : 'flex shrink-0 items-center justify-end'}>
+          {actions.toolbar}
+        </div>
+      </div>
+
+      {d.locallyEdited && <div className="text-[10px] text-amber-700">已人工修改；{d.sourceKind === 'shared' ? '仅覆盖工作台本地视图' : '同步时保留此修改'}</div>}
+
+      {d.sourceDocId && (
+        <div>
+          <button type="button" className="text-[11px] text-[#334c6d] underline cursor-pointer" onClick={() => onOpenSource(d.sourceDocId!, Number(d.notes?.match(/来源第(\d+)页/)?.[1] || 1))}>
+            查看原件
+          </button>
+        </div>
       )}
+
+      {(d.preservationCourt || d.propertySummary) && (
+        <div className="rounded bg-amber-50 px-3 py-2 text-[11px] leading-5 text-slate-600">
+          {d.preservationCourt && <div>保全法院：{d.preservationCourt}</div>}
+          {d.propertySummary && <div>财产摘要：{d.propertySummary}</div>}
+        </div>
+      )}
+
+      {(d.notes || d.result) && <div className="text-xs text-slate-600 whitespace-pre-wrap">{d.result || d.notes}</div>}
+
+      {actions.panels}
     </section>
   );
 };

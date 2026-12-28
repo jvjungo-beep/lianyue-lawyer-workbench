@@ -140,10 +140,13 @@ test('界面提供首次确认、结果未知只核对与另记一条入口', ()
   const view = fs.readFileSync(new URL('./components/CaseTodosView.tsx', import.meta.url), 'utf8');
   const workspace = fs.readFileSync(new URL('./components/CaseTodosLogsWorkspace.tsx', import.meta.url), 'utf8');
   const panel = fs.readFileSync(new URL('./components/DeadlinesPanel.tsx', import.meta.url), 'utf8');
+  const actionBar = fs.readFileSync(new URL('./components/DeadlineItemActions.tsx', import.meta.url), 'utf8');
   assert.match(view, /ToLogConfirmDialog/);
   assert.match(workspace, /ToLogConfirmDialog/);
   assert.match(panel, /记为日志/);
-  assert.match(panel, /另记一条/);
+  assert.match(panel, /useDeadlineItemActions/);
+  assert.match(actionBar, /记为日志/);
+  assert.match(actionBar, /另记一条/);
   // 不再在点击时裸调转日志接口。
   assert.doesNotMatch(view, /api\.convertDeadlineToLog\(caseId, deadline\.id/);
   assert.doesNotMatch(workspace, /api\.convertDeadlineToLog\(caseId, deadlineId/);

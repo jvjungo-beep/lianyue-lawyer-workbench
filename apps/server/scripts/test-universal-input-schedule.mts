@@ -218,21 +218,19 @@ async function run(): Promise<void> {
 
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.getByRole('tab', { name: /未来事项/ }).click();
-  await page.getByRole('button', { name: '完成案件待办：右栏完成案件事项', exact: true }).click();
-  await page.getByRole('button', { name: '完成案件待办：右栏完成案件事项', exact: true }).waitFor({ state: 'hidden' });
+  await page.getByRole('button', { name: '办结待办：右栏完成案件事项', exact: true }).click();
+  await page.getByRole('button', { name: '办结待办：右栏完成案件事项', exact: true }).waitFor({ state: 'hidden' });
 
-  await page.getByRole('button', { name: '延期案件待办：右栏延期案件事项', exact: true }).click();
-  const deadlineDialog = page.getByRole('dialog', { name: '修改待办事项' });
-  await deadlineDialog.locator('input[type="date"]').fill('2099-05-20');
-  await deadlineDialog.getByRole('button', { name: '保存修改', exact: true }).click();
-  await deadlineDialog.waitFor({ state: 'hidden' });
+  await page.getByRole('button', { name: '改期待办：右栏延期案件事项', exact: true }).click();
+  await page.getByLabel('新日期', { exact: true }).fill('2099-05-20');
+  await page.getByRole('button', { name: '确认改期', exact: true }).click();
   await page.getByText('05/20', { exact: true }).waitFor();
 
-  await page.getByRole('button', { name: '删除案件待办：右栏删除案件事项', exact: true }).click();
+  await page.getByRole('button', { name: '删除待办：右栏删除案件事项', exact: true }).click();
   await page.getByText('确定删除“右栏删除案件事项”这条案件待办吗？案卷文件不会被删除。').waitFor();
   assert.equal(deletedIds.includes(deadlineIds.delete), false, '第一次点击删除不得发送案件节点 DELETE');
   await page.getByRole('button', { name: '确认删除', exact: true }).click();
-  await page.getByRole('button', { name: '删除案件待办：右栏删除案件事项', exact: true }).waitFor({ state: 'hidden' });
+  await page.getByRole('button', { name: '删除待办：右栏删除案件事项', exact: true }).waitFor({ state: 'hidden' });
   assert.equal(deletedIds.filter((id) => id === deadlineIds.delete).length, 1);
 
   await page.getByRole('tab', { name: /未立项/ }).click();

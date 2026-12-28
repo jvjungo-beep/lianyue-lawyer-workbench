@@ -9,12 +9,14 @@ import type { BulkUpdateCaseWorkStatusResult } from '../bulkCaseActions';
 import { BusinessControlSyncModal } from './BusinessControlSyncModal';
 import { CaseCardGrid } from './CaseCardGrid';
 import { DailyCaseLog } from './DailyCaseLog';
-import { DeadlineEditorModal } from './DeadlineEditorModal';
+import { useDeadlineItemActions } from './DeadlineItemActions';
 import { PendingReviewModal } from './PendingReviewModal';
 import { StandaloneTodoDocumentModal } from './StandaloneTodoDocumentModal';
 import { TeamSchedulePage } from './TeamSchedulePage';
 import { WechatConversationModal } from './WechatConversationModal';
 import { DashboardMiniCalendar } from './DashboardMiniCalendar';
+import { ToLogConfirmDialog } from './ToLogConfirmDialog';
+import { useWorkAuthor } from '../workAuthor';
 import { getDashboardScheduleItems } from '../scheduleCalendar';
 import { businessDateOf, getSameDayGroups, getTimeOverlapGroups, projectSchedule } from '../scheduleProjection';
 
@@ -57,11 +59,92 @@ interface TodayDashboardProps {
 }
 
 type ScheduleDeleteTarget = {
-  kind: 'deadline' | 'standalone';
   id: string;
   title: string;
   expectedUpdatedAt: string;
-  shared: boolean;
+};
+
+function tagForDeadline(item: DeadlineRecord, today: string) {
+  if (today && item.eventDate && item.eventDate < today) return { label: '逾期', cls: 'bg-rose-50 text-rose-700' };
+  if (item.eventType === '法院文书' || item.title.startsWith('处理法院文书')) return { label: '文书', cls: 'bg-amber-50 text-amber-800' };
+  if (isHearingScheduleItem(item)) return { label: '开庭', cls: 'bg-[#f9edf0] text-[#9f1e3a]' };
+  if (/保全|续封|查封/.test(`${item.eventType} ${item.title}`)) return { label: '保全', cls: 'bg-amber-50 text-amber-700' };
+  if (today && item.eventDate === today) return { label: '今日', cls: 'bg-sky-50 text-sky-700' };
+  return { label: item.eventType || '待办', cls: 'bg-[#f5f7fa] text-slate-600' };
+}
+
+interface DashboardDeadlineRowProps {
+  item: DeadlineRecord;
+  caseName: string;
+  today: string;
+  converting: boolean;
+  converted: boolean;
+  onEnterCase: (caseId: string, tab?: LegacyCaseWorkspaceTab, deadlineId?: string) => void;
+  onConvertToLog: (deadline: DeadlineRecord) => Promise<void> | void;
+  onChanged: () => Promise<void> | void;
+  onNotify: (message: string) => void;
+  onError: (message: string) => void;
+}
+
+/** 首页日程待办行：与案件内待办共用同一套图标按钮与删除二次确认。 */
+const DashboardDeadlineRow: React.FC<DashboardDeadlineRowProps> = ({
+  item,
+  caseName,
+  today,
+  converting,
+  converted,
+  onEnterCase,
+  onConvertToLog,
+  onChanged,
+  onNotify,
+  onError
+}) => {
+  const isOverdue = Boolean(today && item.eventDate && item.eventDate < today);
+  const isToday = Boolean(today && item.eventDate === today);
+  const tag = tagForDeadline(item, today);
+  const actions = useDeadlineItemActions(item, {
+    shared: item.sourceKind === 'shared',
+    converting,
+    converted,
+    onConvertToLog,
+    onChanged,
+    onNotify,
+    onError
+  });
+  return (
+    <div className="border-b border-[#f2f4f8] py-3" data-dashboard-deadline-id={item.id}>
+      <div className="flex items-start gap-3">
+        <div className={`w-[54px] shrink-0 rounded-lg py-1.5 text-center tabular-nums ${
+          isOverdue ? 'bg-[#fdf2f4] text-[#b42343]' : isToday ? 'bg-sky-50 text-sky-700' : 'bg-[#f5f7fa] text-slate-600'
+        }`}>
+          <div className="text-[12.5px] font-semibold leading-tight">
+            {isToday ? '今天' : item.eventDate ? item.eventDate.slice(5).replace('-', '/') : '待定'}
+          </div>
+          <div className="mt-0.5 text-[10.5px] opacity-85">
+            {item.eventTime || (isOverdue ? '逾期' : '全天')}
+          </div>
+        </div>
+        <div className="min-w-0 flex-1">
+          <button
+            type="button"
+            aria-label={`打开案件待办：${item.title}`}
+            onClick={() => onEnterCase(item.caseId, 'deadlines', item.id)}
+            className="block w-full cursor-pointer text-left"
+          >
+            <div className="truncate text-[13px] font-medium text-[#17243a] hover:text-[#9f1e3a]">{item.title}</div>
+            <div className="mt-0.5 truncate text-[11.5px] text-slate-400">
+              {caseName}{item.place ? ` · ${item.place}` : ''}
+            </div>
+          </button>
+          <div className="mt-2">{actions.toolbar}</div>
+          {actions.expanded && <div className="mt-2 space-y-2">{actions.panels}</div>}
+        </div>
+        <span className={`shrink-0 rounded-md px-2 py-0.5 text-[11px] font-medium ${tag.cls}`}>
+          {tag.label}
+        </span>
+      </div>
+    </div>
+  );
 };
 
 export const TodayDashboard: React.FC<TodayDashboardProps> = ({
@@ -117,7 +200,17 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   const [manualScanRunning, setManualScanRunning] = useState(false);
   const [contractReviewDropActive, setContractReviewDropActive] = useState(false);
   const [contractReviewDropError, setContractReviewDropError] = useState('');
-  const [editingDeadline, setEditingDeadline] = useState<DeadlineRecord | null>(null);
+  const author = useWorkAuthor();
+  const [toLogPrompt, setToLogPrompt] = useState<{
+    caseId: string;
+    caseName: string;
+    deadline: DeadlineRecord;
+    existingLogs: CaseLogEntry[];
+    converted: boolean;
+  } | null>(null);
+  const [logLoadingId, setLogLoadingId] = useState<string | null>(null);
+  const [convertedDeadlineIds, setConvertedDeadlineIds] = useState<Set<string>>(new Set());
+  const logRequestSeq = useRef(0);
   const [deleteTarget, setDeleteTarget] = useState<ScheduleDeleteTarget | null>(null);
   const [standalonePostpone, setStandalonePostpone] = useState<{ todo: StandaloneTodoRecord; eventDate: string } | null>(null);
   const [mutatingId, setMutatingId] = useState('');
@@ -242,21 +335,40 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
     await runScheduleMutation(todo.id, '未立项待办已完成。', () => api.completeStandaloneTodo(todo.id, todo.updatedAt));
   };
 
-  const completeCaseDeadline = async (deadline: DeadlineRecord) => {
-    await runScheduleMutation(deadline.id, '事项已完成。', () => api.completeDeadline(deadline.id, {
-      expectedUpdatedAt: deadline.updatedAt
-    }));
-  };
-
   const removeScheduleItem = async () => {
     const target = deleteTarget;
     if (!target || mutationLock.current) return;
-    const message = target.kind === 'standalone'
-      ? '已删除未立项提醒；收件箱原件未删除。'
-      : target.shared ? '已在工作台隐藏该共享事项，总控源文件未修改。' : '案件待办已删除。';
-    await runScheduleMutation(target.id, message, () => target.kind === 'standalone'
-      ? api.deleteStandaloneTodo(target.id, target.expectedUpdatedAt)
-      : api.deleteDeadline(target.id, { expectedUpdatedAt: target.expectedUpdatedAt }));
+    await runScheduleMutation(target.id, '已删除未立项提醒；收件箱原件未删除。', () =>
+      api.deleteStandaloneTodo(target.id, target.expectedUpdatedAt));
+  };
+
+  const openDeadlineToLog = async (deadline: DeadlineRecord) => {
+    const seq = ++logRequestSeq.current;
+    const caseId = deadline.caseId;
+    const caseName = caseMap.get(caseId) || caseId;
+    setLogLoadingId(deadline.id);
+    setOperationError('');
+    try {
+      const { logs } = await api.listCaseLogs(caseId);
+      if (seq !== logRequestSeq.current) return;
+      const convertedIds = logs
+        .map((log) => log.sourceDeadlineId)
+        .filter((id): id is string => Boolean(id));
+      if (convertedIds.length > 0) {
+        setConvertedDeadlineIds((previous) => {
+          const next = new Set(previous);
+          for (const id of convertedIds) next.add(id);
+          return next;
+        });
+      }
+      const existingLogs = logs.filter((log) => log.sourceDeadlineId === deadline.id);
+      setToLogPrompt({ caseId, caseName, deadline, existingLogs, converted: existingLogs.length > 0 });
+    } catch (error) {
+      if (seq !== logRequestSeq.current) return;
+      setOperationError(`读取案件日志失败：${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      if (seq === logRequestSeq.current) setLogLoadingId(null);
+    }
   };
 
   const today = data?.today || '';
@@ -298,15 +410,6 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   > = scheduleTab === 'standalone'
     ? standaloneTodos.slice(0, 5).map((item) => ({ kind: 'standalone', item }))
     : (scheduleTab === 'future' ? futureItems.slice(0, 5) : recentSchedule).map((item) => ({ kind: 'deadline', item }));
-
-  const tagForDeadline = (item: DeadlineRecord) => {
-    if (today && item.eventDate && item.eventDate < today) return { label: '逾期', cls: 'bg-rose-50 text-rose-700' };
-    if (item.eventType === '法院文书' || item.title.startsWith('处理法院文书')) return { label: '文书', cls: 'bg-amber-50 text-amber-800' };
-    if (isHearingScheduleItem(item)) return { label: '开庭', cls: 'bg-[#f9edf0] text-[#9f1e3a]' };
-    if (/保全|续封|查封/.test(`${item.eventType} ${item.title}`)) return { label: '保全', cls: 'bg-amber-50 text-amber-700' };
-    if (today && item.eventDate === today) return { label: '今日', cls: 'bg-sky-50 text-sky-700' };
-    return { label: item.eventType || '待办', cls: 'bg-[#f5f7fa] text-slate-600' };
-  };
 
   if (scheduleDetailOpen) {
     return (
@@ -753,7 +856,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                                 disabled={Boolean(mutatingId)}
                                 onClick={() => {
                                   setStandalonePostpone(null);
-                                  setDeleteTarget({ kind: 'standalone', id: todo.id, title: todo.title, expectedUpdatedAt: todo.updatedAt, shared: false });
+                                  setDeleteTarget({ id: todo.id, title: todo.title, expectedUpdatedAt: todo.updatedAt });
                                 }}
                                 className="flex items-center gap-1 rounded-md border border-rose-200 bg-white px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 cursor-pointer disabled:opacity-45"
                               >
@@ -786,7 +889,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                             <button type="button" disabled={Boolean(mutatingId)} onClick={() => setStandalonePostpone(null)} className="btn-secondary px-2.5 py-1.5 text-[11px] cursor-pointer disabled:opacity-45">取消</button>
                           </form>
                         )}
-                        {deleteTarget?.kind === 'standalone' && deleteTarget.id === todo.id && (
+                        {deleteTarget?.id === todo.id && (
                           <div className="ml-[66px] mt-2 rounded-lg border border-rose-200 bg-rose-50 p-2.5" aria-label={`确认删除未立项待办：${todo.title}`}>
                             <p className="text-[11px] leading-5 text-rose-900">确定删除“{deleteTarget.title}”这条提醒吗？不会删除收件箱原件；保留取消记录以防止重复导入。</p>
                             <div className="mt-2 flex gap-2">
@@ -799,88 +902,20 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                     );
                   }
                   const item = row.item;
-                  const isOverdue = Boolean(today && item.eventDate && item.eventDate < today);
-                  const isToday = Boolean(today && item.eventDate === today);
-                  const tag = tagForDeadline(item);
                   return (
-                    <div key={item.id} className="border-b border-[#f2f4f8] py-3">
-                      <div className="flex items-start gap-3">
-                        <div className={`w-[54px] shrink-0 rounded-lg py-1.5 text-center tabular-nums ${
-                          isOverdue ? 'bg-[#fdf2f4] text-[#b42343]' : isToday ? 'bg-sky-50 text-sky-700' : 'bg-[#f5f7fa] text-slate-600'
-                        }`}>
-                          <div className="text-[12.5px] font-semibold leading-tight">
-                            {isToday ? '今天' : item.eventDate ? item.eventDate.slice(5).replace('-', '/') : '待定'}
-                          </div>
-                          <div className="mt-0.5 text-[10.5px] opacity-85">
-                            {item.eventTime || (isOverdue ? '逾期' : '全天')}
-                          </div>
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <button
-                            type="button"
-                            aria-label={`打开案件待办：${item.title}`}
-                            onClick={() => onEnterCase(item.caseId, 'deadlines', item.id)}
-                            className="block w-full cursor-pointer text-left"
-                          >
-                            <div className="truncate text-[13px] font-medium text-[#17243a] hover:text-[#9f1e3a]">{item.title}</div>
-                            <div className="mt-0.5 truncate text-[11.5px] text-slate-400">
-                              {caseMap.get(item.caseId) || item.caseId}{item.place ? ` · ${item.place}` : ''}
-                            </div>
-                          </button>
-                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                            <button
-                              type="button"
-                              aria-label={`完成案件待办：${item.title}`}
-                              disabled={Boolean(mutatingId)}
-                              onClick={() => void completeCaseDeadline(item)}
-                              className="flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100 cursor-pointer disabled:opacity-45"
-                            >
-                              <Check className="h-3 w-3" />完成
-                            </button>
-                            <button
-                              type="button"
-                              aria-label={`延期案件待办：${item.title}`}
-                              disabled={Boolean(mutatingId)}
-                              onClick={() => {
-                                setDeleteTarget(null);
-                                setEditingDeadline(item);
-                              }}
-                              className="flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 cursor-pointer disabled:opacity-45"
-                            >
-                              <CalendarClock className="h-3 w-3" />延期
-                            </button>
-                            <button
-                              type="button"
-                              aria-label={`删除案件待办：${item.title}`}
-                              disabled={Boolean(mutatingId)}
-                              onClick={() => setDeleteTarget({
-                                kind: 'deadline', id: item.id, title: item.title, expectedUpdatedAt: item.updatedAt,
-                                shared: item.sourceKind === 'shared'
-                              })}
-                              className="flex items-center gap-1 rounded-md border border-rose-200 bg-white px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 cursor-pointer disabled:opacity-45"
-                            >
-                              <Trash2 className="h-3 w-3" />删除
-                            </button>
-                          </div>
-                        </div>
-                        <span className={`shrink-0 rounded-md px-2 py-0.5 text-[11px] font-medium ${tag.cls}`}>
-                          {tag.label}
-                        </span>
-                      </div>
-                      {deleteTarget?.kind === 'deadline' && deleteTarget.id === item.id && (
-                        <div className="ml-[66px] mt-2 rounded-lg border border-rose-200 bg-rose-50 p-2.5" aria-label={`确认删除案件待办：${item.title}`}>
-                          <p className="text-[11px] leading-5 text-rose-900">
-                            {deleteTarget.shared
-                              ? `确定从工作台隐藏“${deleteTarget.title}”吗？业务总控源文件不会被修改。`
-                              : `确定删除“${deleteTarget.title}”这条案件待办吗？案卷文件不会被删除。`}
-                          </p>
-                          <div className="mt-2 flex gap-2">
-                            <button type="button" disabled={Boolean(mutatingId)} onClick={() => void removeScheduleItem()} className="rounded-md bg-rose-700 px-2.5 py-1 text-[11px] font-medium text-white cursor-pointer disabled:opacity-45">确认删除</button>
-                            <button type="button" disabled={Boolean(mutatingId)} onClick={() => setDeleteTarget(null)} className="btn-secondary px-2.5 py-1 text-[11px] cursor-pointer disabled:opacity-45">保留待办</button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
+                    <DashboardDeadlineRow
+                      key={item.id}
+                      item={item}
+                      caseName={caseMap.get(item.caseId) || item.caseId}
+                      today={today}
+                      converting={logLoadingId === item.id}
+                      converted={convertedDeadlineIds.has(item.id)}
+                      onEnterCase={onEnterCase}
+                      onConvertToLog={openDeadlineToLog}
+                      onChanged={load}
+                      onNotify={setOperationMessage}
+                      onError={setOperationError}
+                    />
                   );
                 })
               )}
@@ -903,24 +938,20 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
         />
       </div>
 
-      {editingDeadline && (
-        <DeadlineEditorModal
-          deadline={editingDeadline}
-          focusDate
-          onClose={() => setEditingDeadline(null)}
-          onSaved={() => {
-            setEditingDeadline(null);
+      {toLogPrompt && (
+        <ToLogConfirmDialog
+          caseId={toLogPrompt.caseId}
+          caseName={toLogPrompt.caseName}
+          deadline={toLogPrompt.deadline}
+          author={author}
+          converted={toLogPrompt.converted}
+          existingLogs={toLogPrompt.existingLogs}
+          onClose={() => setToLogPrompt(null)}
+          onCompleted={() => {
+            setConvertedDeadlineIds((previous) => new Set(previous).add(toLogPrompt.deadline.id));
             void load();
           }}
-          onDeleted={() => {
-            setEditingDeadline(null);
-            setDeleteTarget(null);
-            void load();
-          }}
-          onRefresh={() => {
-            setEditingDeadline(null);
-            void load();
-          }}
+          onRefreshed={() => { void load(); }}
           onNotify={setOperationMessage}
         />
       )}
