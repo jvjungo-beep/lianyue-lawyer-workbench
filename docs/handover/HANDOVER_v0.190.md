@@ -80,3 +80,12 @@ B 侧第三轮 31 项根因修复与 22 项保护在合并前代码点 `1775b72`
 ## 后续发布
 
 本地集成点已通过 I2 实现回归与 I3 独立复验，但**是否发布、推送到远端、打标签、合入 `main` 或创建 Release 均需用户明确确认**；本次均未执行。发布前建议按需补齐 Windows/Linux 实机、真实外置卷与相关暂缓验收，并先确认保留意见的处理口径。
+
+## I5 独立复跑与边界回归补丁（2026-12-28，仅文档追加，未发布）
+
+- **背景与提交**：I4 本地交付后，I5 在当前分支 `fix/b-systematic-1227-v190` 的 `7f5d8120` 之上追加 3 个本地提交：`1fce0d49870b2754616ec7779cdef8c6e69834c4`（`v0.190 docs: 修正系统性修改计划本地v0.181交接链接`）、`8bb46aaa4ad7d871202b39ebc229f140685552fe`（`v0.190 fix: 重复案件重绑拒绝异案身份并补充回归`）、`064dea61e895e0c5491a1e9d27fe982f7011a8f1`（`v0.190 fix: 发布后最终核验失败纳入转正不确定语义并补充回归`）。**最终代码点 `064dea61`**；本文档仅追加 I5 补丁记录，上方 I2/I3/I4 记录与 `be291b5d`/`7f5d8120` 保留为历史节点，不删改。
+- **文档链接修复**：`系统性修改计划.md` 第 24 行“本地 v0.181 交接”由远端标准 `docs/handover/HANDOVER_v0.181.md` 改指本地另存 `docs/handover/HANDOVER_LOCAL_B_v0.181.md`（仅改该链接，历史原文保留）；全仓核对本地 v0.181 其他链接均已指向另存文档，其余 `HANDOVER_v0.181.md` 引用均为远端标准 v0.181，无其他同类误指。
+- **边界 A（`resolveDuplicateCaseIdentity(relocate_existing)` 身份断言）**：在 `folderTagService.ts` 任何写入前校验目标有效身份；目标标识无效拒绝 `IDENTITY_MARKER_INVALID`，标识与元数据冲突、有效身份属于其他案件或与原案件不一致拒绝 409 `IDENTITY_MISMATCH`，零写（原 root/绑定/登记/缓存与目标元数据字节不变）；同案标识与无标识旧案卷（沿用本机绑定）兼容。`folderTagAndIdentity.test.ts` 新增 1 项覆盖反例（属乙案标识、未绑定异身份）与正例（同案、旧案无标识）。
+- **边界 B（`transferBatch.publish` 末尾 `verifyFiles` 失败统一不确定语义）**：在 `contractReviewService.ts` 将发布循环后的 `verifyFiles` 失败置 `uncertain=true`，由 `executeConversionPlan` 统一返回 409 `CONTRACT_TRANSFER_VERIFY_REQUIRED`（保留 `conversionPlan` 详情与人工核对提示）；未改原子发布/撤回/换主/两稿/遮蔽保护。`contractReviewService.test.ts` 新增 1 项覆盖发布后文件缺失（重试只补缺恢复成功）与文件被异内容替换（重试 409 `CONTRACT_CONVERT_CONFLICT`、保留接手稿不覆盖不删除），断言计划 `failed`/`completed`、文件与临时项目/审查关联状态。
+- **验证计数**：首次 `pnpm test:all`（`7f5d8120`，exit 0）server 1335/1335、web 494/494、collab 69/69、mcp 5/5、vendor Python 143/143 + Node 1/1、module7 PASS（2,047 项）；改动后受影响定向 32/32、`pnpm build` exit 0、最终 `pnpm test:all`（exit 0）server **1337/1337**（+2 新回归）、web **494/494**、collab **69/69**、mcp **5/5**、vendor Python **143/143** + Node **1/1**、module7 **PASS**（2,049 项）。证据根 `/private/tmp/b31-v190-1228/I5`（`I5/results.md`、`I5/progress.md` 及 `test-all-1/2.log`、`targeted-1.log`、`build.log`）。
+- **保留边界**：直接函数仍未被现网 HTTP/Agent 路径调用（Agent 走自带身份校验的 `relocateCaseFolder`）；发布后最终核验失败按不确定语义保留已发布文件待人工核对，缺失可断点恢复、换主/异内容 fail-closed；未新增迁移/依赖；未做 Windows/Linux 实机、真实外置卷/坚果云/断电、真实模型/OCR/金助理、真实 3090 或桌面人工验收；**仍仅本地，未 push、未合主线、未打 tag、未发布、未重启 3090**。
