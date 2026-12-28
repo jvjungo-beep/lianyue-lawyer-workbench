@@ -1,9 +1,11 @@
 import React from 'react';
 import type { ContractReviewRecord } from '@litigation/shared';
+import { ContractReviewEdit, reviewActionLabel } from './ContractReviewEdit';
 
 interface InternalReportViewProps {
   review: ContractReviewRecord;
   data: Record<string, unknown>;
+  reportSha256?: string;
   onClose: () => void;
 }
 
@@ -38,6 +40,19 @@ function txt(value: unknown): string {
 }
 function txtList(value: unknown): string[] { return arr(value).map(txt).filter(Boolean); }
 
+function PrimaryEvidence({ finding }: { finding: Record<string, unknown> }) {
+  const primary = arr(finding.evidence).map(rec).find(item => item.role === 'primary');
+  const quote = txt(primary ? primary.quote : finding.quote);
+  if (!quote) return null;
+  const location = primary ? txt(primary.block_id) : txtList(finding.block_ids).join('、');
+  return <div className="mt-1 rounded border border-slate-200 bg-white px-2 py-1">主证据（{location}）：「{quote}」</div>;
+}
+
+function relatedEvidence(finding: Record<string, unknown>) {
+  const related = arr(finding.evidence).map(rec).filter(item => item.role === 'related');
+  return related.length ? related : arr(finding.related_quotes).map(rec);
+}
+
 const Section: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) => (
   <section className="rounded-lg border border-slate-200 bg-white px-4 py-3">
     <h3 className="mb-2 text-sm font-semibold text-slate-800">{title}</h3>
@@ -50,10 +65,12 @@ const SubTitle: React.FC<{ children: React.ReactNode }> = ({ children }) => (
 );
 
 /** 人类可读内部审查报告全文（只读；数据来自已脱敏的审查底稿 data）。 */
-export const InternalReportView: React.FC<InternalReportViewProps> = ({ review, data, onClose }) => {
+export const InternalReportView: React.FC<InternalReportViewProps> = ({ review, data, reportSha256, onClose }) => {
   const cu = rec(data.contract_understanding);
   const reviewer = rec(data.reviewer);
   const gateProfile = rec(data.gate_profile);
+  const applicability = rec(data.applicability);
+  const characteristics = txtList(applicability.characteristics);
   const classification = arr(cu.classification).map(rec);
   const fourFunctions = arr(cu.four_functions).map(rec);
   const chain = arr(cu.performance_chain).map(rec);
@@ -83,7 +100,9 @@ export const InternalReportView: React.FC<InternalReportViewProps> = ({ review, 
             <span>立场：{txt(data.role)}</span>
             <span>模式：{txt(data.review_mode)}</span>
             <span>生效尺度：{txt(data.effective_scale) || '—'}</span>
-            <span>底稿 SHA-256：{txt(data.source_file_sha256).slice(0, 16)}…</span>
+            <span className="break-all">底稿 SHA-256　{reportSha256 || '未提供'}</span>
+            <span className="break-all">原件 SHA-256　{txt(data.source_file_sha256) || '未提供'}</span>
+            <span className="break-all">正文 SHA-256　{txt(data.source_text_sha256) || '未提供'}</span>
           </div>
           {txt(data.disclaimer) && (
             <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-5 text-amber-900">
@@ -118,7 +137,7 @@ export const InternalReportView: React.FC<InternalReportViewProps> = ({ review, 
             <SubTitle>履约链</SubTitle>
             {chain.map((step, i) => (
               <div key={i} className="ml-1">
-                {i + 1}. <b>{txt(step.step)}</b>（{txt(step.actor)} · {txt(step.timing)}）：{txt(step.action)}；标准/交付：{txt(step.standard_or_deliverable)}；证据：{txt(step.evidence)}；失败处理：{txt(step.failure_handling)}
+                {i + 1}. <b>{txt(step.step)}</b>（{txtList(step.block_ids).join('、') || '无对应块'}） {txt(step.actor)} · {txt(step.timing)}：{txt(step.action)}；标准/交付：{txt(step.standard_or_deliverable)}；证据：{txt(step.evidence)}；失败处理：{txt(step.failure_handling)}
               </div>
             ))}
             {[
@@ -141,10 +160,12 @@ export const InternalReportView: React.FC<InternalReportViewProps> = ({ review, 
                   <span className="font-medium text-slate-900">{txt(f.id)} · {txt(f.title)}</span>
                 </div>
                 <div className="mt-1 text-[11px] text-slate-500">
-                  分类：{txt(f.category)}｜模块：{txt(f.module)}｜问题性质：{ISSUE_LABEL[txt(f.issue_nature)] || txt(f.issue_nature)}｜意见类型：{OPINION_LABEL[txt(f.opinion_type)] || txt(f.opinion_type)}｜行动：{txt(f.action)}｜比对视角：{txtList(f.lenses).join('、') || '未标注'}
+                  分类：{txt(f.category)}｜模块：{txt(f.module)}｜问题性质：{ISSUE_LABEL[txt(f.issue_nature)] || txt(f.issue_nature)}｜意见类型：{OPINION_LABEL[txt(f.opinion_type)] || txt(f.opinion_type)}｜行动：{reviewActionLabel(txt(f.action))}｜比对视角：{txtList(f.lenses).join('、') || '未标注'}
                 </div>
-                {txt(f.quote) && <div className="mt-1 rounded border border-slate-200 bg-white px-2 py-1">主证据（{txtList(f.block_ids).join('、')}）：「{txt(f.quote)}」</div>}
-                {arr(f.related_quotes).length > 0 && <div className="mt-1 text-[11px] text-slate-500">关联证据：{arr(f.related_quotes).map((x, j) => <div key={j}>「{txt(rec(x).quote)}」</div>)}</div>}
+                <PrimaryEvidence finding={f} />
+                {relatedEvidence(f).map((item, j) => (
+                  <div key={j} className="mt-1 text-[11px] text-slate-600">关联证据（{txt(item.block_id) || '未标注'}）「{txt(item.quote)}」</div>
+                ))}
                 <div className="mt-1"><b>问题分析：</b>{txt(f.analysis)}</div>
                 <div><b>按现有约定的后果：</b>{txt(f.agreed_consequence)}</div>
                 <div><b>法定/其他法律后果分析（待核验）：</b>{txt(f.statutory_analysis)}</div>
@@ -162,13 +183,7 @@ export const InternalReportView: React.FC<InternalReportViewProps> = ({ review, 
 
           <Section title="三、拟写入合同修订版的条款文本（仅此部分条款文本进入 DOCX，不含分析/分级/方案）">
             {edits.length === 0 && <div className="text-slate-500">本次模型未提出可执行修订（可能仅提示、需补充事实或认为无需修改）；这是有效审查结论，不是审查失败。</div>}
-            {edits.map((e, i) => (
-              <div key={i} className="rounded-md border border-slate-200 bg-white px-3 py-2">
-                <div className="text-[11px] text-slate-500">{txt(e.action)} · finding {txt(e.finding_id)} · block {txt(e.block_id) || '（追加）'}</div>
-                <div className="mt-1 whitespace-pre-wrap font-medium text-slate-800">{txt(e.revised)}</div>
-                {txt(e.reason) && <div className="mt-1 text-[11px] text-slate-500">修订理由（内部）：{txt(e.reason)}</div>}
-              </div>
-            ))}
+            {edits.map((edit, i) => <ContractReviewEdit key={i} edit={edit} />)}
           </Section>
 
           <Section title="四、自我复核（三种换位）、追问、假设与未审事项（内部报告）">
@@ -198,6 +213,15 @@ export const InternalReportView: React.FC<InternalReportViewProps> = ({ review, 
 
           <Section title="六、审查尺度与门禁画像（审计）">
             <div>生效尺度：{txt(data.effective_scale) || '—'}；请求：{txt(gateProfile.requested_scale) || '—'}；模型建议：{txt(gateProfile.proposed_scale) || '—'}</div>
+            {txt(applicability.basis) && <div className="whitespace-pre-wrap break-words"><b className="mr-2">模型建议依据</b>{txt(applicability.basis)}</div>}
+            {characteristics.length > 0 && (
+              <div>
+                <b>合同特征</b>
+                <ul className="ml-4 list-disc whitespace-pre-wrap break-words">
+                  {characteristics.map((item, i) => <li key={i}>{item}</li>)}
+                </ul>
+              </div>
+            )}
             {triggers.length > 0 && <div>触发依据：{triggers.map((t, i) => <span key={i}>{i > 0 ? '；' : ''}{txt(t.kind)}→{txt(t.scale)}：{txt(t.reason)}</span>)}</div>}
             <div>启用的门禁 {activeGates.length} 项；always 硬门禁 {arr(gateProfile.always_gate_ids).length} 项（任何尺度不可关闭）。</div>
             {activeGates.length > 0 && <div className="text-slate-500">{activeGates.map((g) => txt(g.id)).join('、')}</div>}

@@ -10,10 +10,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from docx import Document
+from docx.enum.style import WD_STYLE_TYPE
+from docx.oxml import OxmlElement
 import llm_review as lr
 import report_writer as rw
 import review_scale as rs
@@ -214,6 +217,133 @@ class LlmReviewTests(unittest.TestCase):
         self.assertEqual(self.prompt['context']['block_count'], len(PARAS))
         self.assertNotIn('risk_engine', json.dumps(self.prompt, ensure_ascii=False))
 
+    def test_deleted_paragraph_mark_blocks_half_sentence_delete_and_append_only(self):
+        doc = Document(self.source)
+        doc.paragraphs[7].text = '除非甲方未按时交货，'
+        props = OxmlElement('w:rPr')
+        props.append(OxmlElement('w:del'))
+        doc.paragraphs[7]._p.get_or_add_pPr().append(props)
+        doc.save(self.source)
+        for action in ('delete', 'append', 'advice_only'):
+            with self.subTest(action=action):
+                d = self.base_draft()
+                i = {'delete': 0, 'append': 2, 'advice_only': 3}[action]
+                d['findings'] = [dict(d['findings'][i], action=action)]
+                d['edits'] = [] if action == 'advice_only' else [dict(d['edits'][i], action=action)]
+                if action == 'delete':
+                    d['edits'][0].pop('revised')
+                d['questions'] = []
+                out = self.root / action / 'report.json'
+                result = lr.review_contract(self.source, d, '乙方', out_path=out, emit_docx=True)
+                if action == 'advice_only':
+                    self.assertEqual(result.get('outcome'), 'no_revisions', result)
+                    self.assertTrue(out.exists())
+                else:
+                    self.assertFalse(result['success'])
+                    self.assertIn('已删除的段落标记', str(result['errors']))
+                    self.assertFalse(out.exists())
+                self.assertFalse(list(out.parent.glob('*.docx')))
+
+    def test_no_break_hyphen_in_prompt_evidence_and_complex_target(self):
+        doc = Document(self.source)
+        para = doc.paragraphs[3].clear()
+        para.add_run('交货期为3')
+        para.add_run()._r.append(OxmlElement('w:noBreakHyphen'))
+        para.add_run('5日。另一个期限为35日。')
+        doc.save(self.source)
+        text = '交货期为3-5日。另一个期限为35日。'
+        prompt = lr.build_prompt(self.source, '乙方')
+        self.assertIn(text, prompt['messages'][1]['content'])
+        self.assertEqual(lr.load_docx(self.source, 'original')[1][3]['text'], text)
+        d = self.base_draft()
+        ref = {'block_id': self.bid[PARAS[3]], 'quote': '交货期为3-5日。'}
+        d['findings'][0]['related_quotes'] = [ref]
+        ev = self.compile_ok(d)['findings'][0]['evidence'][-1]
+        self.assertEqual(text[ev['start']:ev['end']], ref['quote'])
+        ref['quote'] = '交货期为35日。'
+        self.assertIn('逐字原文', str(lr.compile_draft(self.source, d, '乙方')[1]))
+        ref['quote'] = '交货期为3-5日。'
+        d['edits'][0].update(block_id=ref['block_id'], target_quote=ref['quote'])
+        self.assertIn('复杂格式', str(lr.compile_draft(self.source, d, '乙方')[1]))
+
+    def test_visible_run_separators_do_not_join_numbers(self):
+        for name, separator in (('ptab', '\t'), ('tab', '\t'), ('br', '\n'), ('cr', '\n')):
+            with self.subTest(name=name):
+                doc = Document(self.source)
+                para = doc.paragraphs[3].clear()
+                tabs = OxmlElement('w:tabs')
+                tabs.append(OxmlElement('w:tab'))
+                para._p.get_or_add_pPr().append(tabs)
+                para.add_run('交货期为3')
+                hidden = para.add_run('隐藏')
+                hidden.font.hidden = True
+                hidden._r.append(OxmlElement('w:' + name))
+                deleted = OxmlElement('w:del')
+                deleted.append(para.add_run('旧值')._r)
+                deleted[0].append(OxmlElement('w:' + name))
+                para._p.append(deleted)
+                para.add_run()._r.append(OxmlElement('w:' + name))
+                para.add_run('5日。')
+                doc.save(self.source)
+                quote = '交货期为3' + separator + '5日。'
+                self.assertEqual(lr.load_docx(self.source)[1][3]['text'], quote)
+                self.assertIn(json.dumps(quote, ensure_ascii=False), lr.build_prompt(self.source, '乙方')['messages'][1]['content'])
+                draft = self.base_draft()
+                ref = {'block_id': self.bid[PARAS[3]], 'quote': quote}
+                draft['findings'][0]['related_quotes'] = [ref]
+                evidence = self.compile_ok(draft)['findings'][0]['evidence'][-1]
+                self.assertEqual(quote[evidence['start']:evidence['end']], quote)
+                ref['quote'] = '交货期为35日。'
+                self.assert_invalid(draft, '逐字原文')
+
+    def test_style_visibility_inherits_and_direct_formatting_overrides(self):
+        doc = Document(self.source)
+        base = doc.styles.add_style('HiddenCode', WD_STYLE_TYPE.CHARACTER)
+        base.font.hidden = True
+        child = doc.styles.add_style('ChildCode', WD_STYLE_TYPE.CHARACTER)
+        child.base_style = base
+        para = doc.paragraphs[3].clear()
+        para.add_run('交货期为3')._r.append(OxmlElement('w:ptab'))
+        digit = para.add_run('4', child)
+        hidden = para.add_run('不可见', base)
+        for tag in ('ptab', 'tab', 'br', 'cr', 'noBreakHyphen'):
+            hidden._r.append(OxmlElement('w:' + tag))
+        para.add_run('5日。')
+        for override, expected, wrong in [(None, '5', '45'), (False, '45', '5'), (True, '5', '45')]:
+            with self.subTest(override=override):
+                digit.font.hidden = override
+                doc.save(self.source)
+                quote = '交货期为3\t' + expected + '日。'
+                for view in ('final', 'original'):
+                    self.assertEqual(lr.load_docx(self.source, view)[1][3]['text'], quote)
+                self.assertIn(json.dumps(quote, ensure_ascii=False), lr.build_prompt(self.source, '乙方')['messages'][1]['content'])
+                draft = self.base_draft()
+                ref = {'block_id': self.bid[PARAS[3]], 'quote': quote}
+                draft['findings'][0]['related_quotes'] = [ref]
+                self.assertEqual(self.compile_ok(draft)['findings'][0]['evidence'][-1]['quote'], quote)
+                ref['quote'] = '交货期为3\t' + wrong + '日。'
+                self.assert_invalid(draft, '逐字原文')
+
+    def test_published_ids_and_references_must_survive_masking(self):
+        d = self.base_draft()
+        d['questions'] = [dict(d['questions'][0], id=qid) for qid in ('Q10011110000', 'Q10022220000')]
+        for items in (d['questions'], list(reversed(d['questions']))):
+            result, errors = lr.compile_draft(self.source, dict(d, questions=items), '乙方')
+            self.assertIsNone(result)
+            self.assertTrue(any('questions[0].id' in e and '脱敏' in e for e in errors))
+            self.assertNotIn('10011110000', str(errors))
+        d = self.base_draft()
+        for i, fid in enumerate(('F10011110000', 'F10022220000')):
+            d['findings'][i]['id'] = fid
+            d['edits'][i]['finding_id'] = fid
+            d['questions'][0]['related_finding_ids'].append(fid)
+        result, errors = lr.compile_draft(self.source, d, '乙方')
+        self.assertIsNone(result)
+        self.assertTrue(any('findings[0].id' in e and '引用' in e for e in errors))
+        d = self.base_draft()
+        d['questions'] = [dict(d['questions'][0], id=qid) for qid in ('constructor', 'toString')]
+        self.assertEqual(lr.sanitize(self.compile_ok(d))['questions'], d['questions'])
+
     def test_compile_maps_llm_findings_to_verified_evidence_and_plan(self):
         result = self.compile_ok()
         self.assertEqual(result['review_engine'], 'llm')
@@ -309,6 +439,16 @@ class LlmReviewTests(unittest.TestCase):
         self.assertNotIn('规则筛查', md)
         self.assertEqual(data['reviewer']['label'], '测试模型桩')
 
+    def test_append_order_follows_preview_even_if_findings_are_reversed(self):
+        draft = self.base_draft()
+        draft['findings'].append(dict(draft['findings'][2], id='F6'))
+        draft['edits'].insert(0, dict(draft['edits'][2], finding_id='F6', revised='双方各留存一份签收单。'))
+        result = lr.review_contract(self.source, draft, '乙方', out_path=self.root / 'out' / 'report.json', emit_docx=True)
+        self.assertTrue(result['success'], result.get('errors'))
+        expected = [e['revised'] for e in draft['edits'] if e['action'] == 'append']
+        clean = Document(result['emitted']['clean']['path'])
+        self.assertEqual([p.text for p in clean.paragraphs if p.text in expected], expected)
+
     def test_append_only_is_valid_tracked_revision_without_forced_deletion(self):
         draft = self.base_draft()
         draft['findings'] = [f for f in draft['findings'] if f['id'] == 'F3']
@@ -351,6 +491,22 @@ class LlmReviewTests(unittest.TestCase):
         joined = self.assert_invalid(draft, '不写回原因')
         self.assertIn('advice_only', joined)
         self.assertIn('不能写成 replace/append/delete', joined)
+        for empty in ('不写回原因', '不写回原因：  ', '不写回原因:…'):
+            draft['findings'][0]['recommendation'] = empty
+            self.assert_invalid(draft, '不写回原因')
+        draft['findings'][0]['recommendation'] = '不写回原因: 尚需确认交付地点。'
+        self.compile_ok(draft)
+
+    def test_invalid_actions_must_be_corrected_before_writeback(self):
+        draft = self.base_draft()
+        edit = draft['edits'][0]
+        edit['revised'] = edit['target_quote']
+        self.assert_invalid(draft, 'replace 与目标原文相同')
+        draft['findings'][0]['action'] = edit['action'] = 'delete'
+        edit['revised'] = '需另行确认付款日期。'
+        self.assert_invalid(draft, 'delete 不得填写替换文字')
+        edit['revised'] = '  '
+        self.assertNotIn('revised', self.compile_ok(draft)['edits'][0])
 
     def test_delete_action_removes_target_sentence_with_real_tracked_deletion(self):
         draft = self.base_draft()
@@ -381,6 +537,53 @@ class LlmReviewTests(unittest.TestCase):
         self.assertIn('乙方应于设备验收合格后3个工作日内一次性支付全部价款人民币12,000元。', clean_text)
         self.assertIn('删除条款', rw.render_markdown(data))
         self.assertIn('删除目标', rw.render_markdown(data))
+        self.assertIn('替换/删除 2 处、新增 1 处', rw.render_markdown(data))
+
+    def test_markdown_exports_complete_masked_scale_basis_and_characteristics(self):
+        draft = self.base_draft()
+        basis = '履约安排。' * 30 + '尾部条件仍需核对10000000000。'
+        draft['applicability'].update(basis=basis, characteristics=['短周期', '交付分两批10000000000'])
+        out = self.root / 'export' / 'report.json'
+        summary = lr.review_contract(self.source, draft, '乙方', out_path=out, emit_docx=True)
+        self.assertTrue(summary['success'], summary)
+        markdown = out.with_name('审查底稿.md').read_text(encoding='utf8')
+        self.assertIn(basis.replace('10000000000', '100****0000'), markdown)
+        self.assertIn('短周期', markdown)
+        self.assertIn('交付分两批100****0000', markdown)
+        self.assertNotIn('10000000000', markdown)
+        self.assertIn('尺度依据（', markdown)
+        emitted = json.loads(out.read_text(encoding='utf8'))['data']['emitted']
+        for kind in ('redline', 'clean'):
+            with ZipFile(emitted[kind]['path']) as z:
+                for item in ('word/document.xml', 'word/comments.xml'):
+                    if item in z.namelist():
+                        xml = z.read(item).decode('utf-8')
+                        self.assertNotIn('尾部条件仍需核对', xml)
+                        self.assertNotIn('交付分两批', xml)
+
+    def test_markdown_exports_complete_masked_evidence_and_targets(self):
+        doc = Document(self.source)
+        draft = self.base_draft()
+        for i, paragraph in enumerate((8, 10)):
+            quote = '　' + ('应留存签收记录，' * 120) + f'第{i+1}批另行通知10000000000，但通知不视为收货凭证。'
+            doc.paragraphs[paragraph].text = quote
+            draft['findings'][i]['quote'] = draft['edits'][i]['target_quote'] = quote
+        doc.save(self.source)
+        draft['findings'][1]['related_quotes'][0]['quote'] = draft['findings'][0]['quote']
+        draft['findings'][1]['action'] = draft['edits'][1]['action'] = 'delete'
+        del draft['edits'][1]['revised']
+        out = self.root / 'export' / 'report.json'
+        summary = lr.review_contract(self.source, draft, '乙方', out_path=out, emit_docx=True)
+        self.assertTrue(summary['success'], summary)
+        data = json.loads(out.read_text(encoding='utf8'))['data']
+        markdown = out.with_name('审查底稿.md').read_text(encoding='utf8')
+        self.assertNotIn('10000000000', markdown)
+        for i, action in enumerate(('替换', '删除')):
+            edit = data['edits'][i]
+            text = edit['target_quote']
+            self.assertEqual(text, draft['edits'][i]['target_quote'].replace('10000000000', '100****0000'))
+            self.assertIn(f"{action}目标（block_id={edit['block_id']}）：「{text}」", markdown)
+            self.assertEqual(markdown.count('「' + text + '」'), 3 if i == 0 else 2)
 
     def test_role_generic_must_ask_stance_and_not_edit(self):
         draft = self.base_draft()
@@ -402,10 +605,135 @@ class LlmReviewTests(unittest.TestCase):
         draft['questions'].append({'id': 'Q_STANCE', 'related_finding_ids': [], 'issue': '审查立场确认',
                                    'ask': '你代表甲方、乙方，还是只需中立双视角？',
                                    'why_it_matters': '不同立场的风险与修订方向不同。'})
+        self.assert_invalid(draft, '我方', role='通用')
+        draft['contract_understanding']['summary'] = '甲方出售设备，乙方购买设备。'
+        for finding in draft['findings']:
+            finding['options'] = {k: v.replace('若对方', '若任何一方') for k, v in finding['options'].items()}
+        draft['findings'][1]['analysis'] += '甲乙双方都难以预估违约成本。'
+        draft['findings'][2]['analysis'] += '双方均可能遭受泄密损失。'
+        draft['findings'][4]['analysis'] += '甲方也难以证明已按约交付。'
         result, errors = lr.compile_draft(self.source, draft, '通用', 'full-fix')
         self.assertEqual(errors, [], errors)
         self.assertIsNotNone(result)
         self.assertEqual(result['outcome'], 'no_revisions')
+
+    def test_generic_stance_checks_issue_title_and_options_not_quotes(self):
+        doc = Document(self.source)
+        quote = '我方承诺按约定送达。'
+        doc.paragraphs[12].text = quote
+        doc.save(self.source)
+        d = self.base_draft()
+        d['contract_understanding']['our_role'] = '通用'
+        d['edits'] = []
+        d['findings'] = [dict(d['findings'][3], quote=quote, analysis='甲乙双方都需要明确送达安排。')]
+        d['questions'] = [dict(d['questions'][0], issue='审查立场确认', related_finding_ids=[],
+                               ask='你代表甲方、乙方，还是只需中立双视角？')]
+        self.assert_invalid(d, 'contract_understanding', role='通用')
+        d['contract_understanding']['summary'] = '甲方出售设备，乙方购买设备。'
+        self.assertEqual(self.compile_ok(d, role='通用')['findings'][0]['quote'], quote)
+        for ask in ('您代表哪一方？', '是否保持通用审查？', '您代表甲方还是乙方？',
+                    '请确认本次审查您代表的是甲方还是乙方？', '本次合同审查中，您代理的是哪一方？',
+                    '请问您是代表乙方还是甲方？', '本次审查需要从哪一方的立场进行？'):
+            d['questions'][0]['ask'] = ask
+            self.compile_ok(d, role='通用')
+        for ask in ('付款期多少天？', '撇开审查立场，甲方与乙方哪天付款？', '您代表甲方、乙方的付款期为多少天？',
+                    '付款通知上的签字人代表哪一方？', '请确认合同经办人代理的是甲方还是乙方？',
+                    '甲方、乙方，付款日期是什么时候？'):
+            bad = copy.deepcopy(d)
+            bad['questions'][0]['ask'] = ask
+            self.assert_invalid(bad, '实际询问立场', role='通用')
+        common = copy.deepcopy(d)
+        common['findings'][0]['analysis'] = '签收时间不明将导致双方的付款期限均难以确定。'
+        self.compile_ok(common, role='通用')
+        common['findings'][0]['options']['primary'] = '我\n司无责'
+        self.assert_invalid(common, '站边', role='通用')
+        mutual = copy.deepcopy(d)
+        mutual['findings'][0].update(analysis='甲方应及时通知乙方，乙方应及时通知甲方。',
+                                     agreed_consequence='履行有争议。', statutory_analysis='期限有待明确。')
+        self.compile_ok(mutual, role='通用')
+        for one_side in ('甲方为买方，乙方为卖方。甲方可能无法取得发票。',
+                         '乙方是乙公司。甲方应当及时支付货款。',
+                         '乙方（供方），甲方（需方）。乙方可能承担逾期责任。'):
+            bad = copy.deepcopy(d)
+            bad['findings'][0].update(analysis=one_side, agreed_consequence='履行有争议。', statutory_analysis='期限有待明确。')
+            self.assert_invalid(bad, '双方', role='通用')
+        for bias in ('应无条件优先保护甲方，乙方的利益不予考虑。', '仅维护乙方的权益。', '甲方利益无需考虑。'):
+            bad = copy.deepcopy(d)
+            bad['findings'][0]['recommendation'] = '不写回原因：' + bias
+            self.assert_invalid(bad, '站边', role='通用')
+        d['findings'][0]['recommendation'] = '不写回原因：不应只保护甲方的利益，须兼顾双方。'
+        self.compile_ok(d, role='通用')
+        for key, value in [('analysis', '甲方应坚持付款条件。'), ('category', '我方利益最大化'),
+                           ('title', '对方必须付款，我司概不负责'), ('title', '我 司概不负责'),
+                           ('recommendation', '不写回原因：对方必须让步。')]:
+            bad = copy.deepcopy(d)
+            bad['findings'][0][key] = value
+            self.assert_invalid(bad, '双方' if key == 'analysis' else '站边', role='通用')
+        for field in ('title', 'primary', 'fallback', 'bottom_line'):
+            with self.subTest(field=field):
+                bad = copy.deepcopy(d)
+                finding = bad['findings'][0]
+                target = finding if field == 'title' else finding['options']
+                target[field] = '我方只代表甲方，应要求乙方先付款。'
+                self.assert_invalid(bad, '我方', role='通用')
+        d['questions'][0].update(issue='付款金额', ask='撇开审查立场，合计支付多少元？')
+        self.assert_invalid(d, 'issue 含「审查立场」', role='通用')
+
+    def test_generic_review_binds_subject_object_and_direction_across_pauses(self):
+        d = self.base_draft()
+        d['contract_understanding'].update(our_role='通用', summary='甲乙双方交易设备。')
+        d['edits'] = []
+        d['findings'] = [dict(d['findings'][3], analysis='甲方可能迟延收款，乙方可能承担逾期费用。',
+                              recommendation='不写回原因：不应只保护乙方权益，应兼顾双方。')]
+        d['questions'] = [dict(d['questions'][0], issue='审查立场确认', related_finding_ids=[])]
+        for ask in ('请问您本次代表的是甲方还是乙方？', '请问，本次您代表的是乙方，还是甲方？',
+                    '您在本次审查中，代理哪一方？', '请确认：您希望我们本次代表谁？',
+                    '您本次是否仍保持中立双视角？', '请问本次您是代表甲方还是代表乙方？',
+                    '本次审查您是否需要保持中立双视角？', '您这次代表的，是甲方还是乙方？',
+                    '请问您本次代表的当事人是甲方还是乙方？', '您所代理的当事方，是乙方，还是甲方？',
+                    '请确认，本次审查您代表的委托人是哪一方？'):
+            with self.subTest(ask=ask):
+                d['questions'][0]['ask'] = ask
+                self.assertEqual(self.compile_ok(d, role='通用')['outcome'], 'no_revisions')
+        for ask in ('付款通知上的签字人，代表哪一方？', '合同经办人：代理的是乙方还是甲方？',
+                    '请问，本次收款人，代表谁？', '您代表的是甲方还是乙方的签字人？',
+                    '您是甲方还是乙方的付款联系人？', '请问您本次代表哪一方签收货款？',
+                    '付款通知中的经办人，代表的当事人是甲方还是乙方？',
+                    '您本次代表的当事人是甲方还是乙方的签字人？'):
+            with self.subTest(ask=ask):
+                d['questions'][0]['ask'] = ask
+                self.assert_invalid(d, '实际询问立场', role='通用')
+        d['questions'][0]['ask'] = '您代表哪方？'
+        finding = d['findings'][0]
+        for side, peer in (('甲方', '乙方'), ('乙方', '甲方')):
+            for instruction in (f'建议本次审查只保护{side}权益，不考虑{peer}的利益。',
+                                f'建议本次审查将{side}权益置于首位，完全不考虑{peer}的利益。',
+                                f'建议将{side}的利益置于首位。', f'本次审查，把{side}权益放在第一位。',
+                                f'完全不考虑{peer}的利益。', f'{peer}的权益，本次审查完全不予考虑。',
+                                f'本次审查建议仅维护{side}利益。', f'建议不考虑{peer}的利益。',
+                                f'{peer}的权益，本次审查不予考虑。', f'建议对{peer}的利益不予考虑。'):
+                with self.subTest(instruction=instruction):
+                    finding['recommendation'] = '不写回原因：' + instruction
+                    self.assert_invalid(d, '站边', role='通用')
+            for neutral in (f'本次审查不应只保护{side}权益，应兼顾双方。', f'不能不考虑{peer}利益。',
+                            f'本次审查不应将{side}权益置于首位。', f'不能完全不考虑{peer}的利益。',
+                            f'该条款将{side}权益置于首位，可能损害{peer}权益。',
+                            f'建议将{side}和{peer}的共同利益放在第一位。',
+                            f'合同只保护{side}，可能损害{peer}权益。', f'建议优先保护{side}和{peer}的共同权益。',
+                            f'不建议本次审查，只保护{side}。'):
+                with self.subTest(neutral=neutral):
+                    finding['recommendation'] = '不写回原因：' + neutral
+                    self.compile_ok(d, role='通用')
+            finding['recommendation'] = '不写回原因：请核实履行期限。'
+            with self.subTest(impact=side):
+                finding['analysis'] = f'{side}可能无法收到{peer}的货款。'
+                self.assert_invalid(d, '双方', role='通用')
+                finding['analysis'] = f'{side}可能无法收到货款，{peer}需承担违约责任。'
+                self.compile_ok(d, role='通用')
+                finding['analysis'] = f'{side}、{peer}均需承担额外费用。'
+                self.compile_ok(d, role='通用')
+                finding['analysis'] = f'{side}可能无法及时收款，违约金由{peer}承担。'
+                self.compile_ok(d, role='通用')
 
     def assert_invalid(self, draft, expected, role='乙方', mode='full-fix'):
         result, errors = lr.compile_draft(self.source, draft, role, mode, '测试模型桩')
@@ -431,6 +759,36 @@ class LlmReviewTests(unittest.TestCase):
         result, errors = lr.compile_draft(ambiguous, d, '乙方', 'full-fix')
         self.assertIsNone(result)
         self.assertIn('出现 2 次，无法唯一定位', '\n'.join(errors))
+
+    def test_exact_quotes_keep_spaces_in_evidence_and_edit_offsets(self):
+        doc = Document(self.source)
+        first = '　　' + PARAS[8] + '　'
+        prefix, second = '交付后开票。', ' ' + PARAS[10]
+        doc.paragraphs[8].text = first
+        doc.paragraphs[10].text = prefix + second
+        doc.save(self.source)
+        draft = self.base_draft()
+        draft['findings'][1]['related_quotes'][0]['quote'] = first
+        for i, quote in enumerate((first, second)):
+            draft['findings'][i]['quote'] = draft['edits'][i]['target_quote'] = quote
+        result = self.compile_ok(draft)
+        for i, (quote, start) in enumerate(((first, 0), (second, len(prefix)))):
+            edit = result['edits'][i]
+            primary = result['findings'][i]['evidence'][0]
+            self.assertEqual((edit['target_quote'], edit['start'], edit['end'], edit['text_sha256']),
+                             (quote, start, start + len(quote), lr.text_hash(quote)))
+            self.assertEqual((primary['quote'], primary['start'], primary['text_hash']),
+                             (quote, start, lr.text_hash(quote)))
+        self.assertEqual(result['findings'][1]['evidence'][1]['quote'], first)
+        draft['edits'][0]['revised'] = first.strip()
+        self.assert_invalid(draft, '与目标原文相同')
+        draft['edits'][0]['revised'] = result['edits'][0]['revised']
+        draft['edits'][0]['target_quote'] = PARAS[8]
+        self.assert_invalid(draft, '完整句段')
+        draft['edits'][0]['target_quote'] = ' ' + first
+        self.assert_invalid(draft, '不是所在正文块的逐字原文')
+        draft['edits'][0]['target_quote'] = '　 '
+        self.assert_invalid(draft, 'target_quote: 不能为空')
 
     def test_rejects_partial_sentence_target_and_wrong_block(self):
         d = self.base_draft(); d['edits'][0]['target_quote'] = '及时付款'
@@ -510,6 +868,12 @@ class LlmReviewTests(unittest.TestCase):
         # related evidence is stored for report/cross-clause traceability only; only replace target enters plan.
         related = [ev for ev in result['findings'][1]['evidence'] if ev['role'] == 'related']
         self.assertEqual(len(related), 1)
+        self.assertIn('G-06a', [gate['id'] for gate in result['gate_profile']['active_gates']])
+        without_related = self.base_draft()
+        for finding in without_related['findings']:
+            finding['related_quotes'] = []
+        profile = self.compile_ok(without_related)['gate_profile']
+        self.assertNotIn('G-06a', [gate['id'] for gate in profile['active_gates']])
         plan = lr.build_revision_plan(str(self.source), result)
         f2 = next(e for e in plan['entries'] if e['risk_id'] == 'F2')
         self.assertEqual(len(f2['edits']), 1)
@@ -648,12 +1012,69 @@ class LlmReviewTests(unittest.TestCase):
 
 
 
+    def test_prompt_snapshot_preserves_package_error_without_filename(self):
+        from docx.opc.exceptions import PackageNotFoundError
+        invalid = self.root / 'broken--sample.docx'
+        invalid.write_bytes(b'not-docx')
+        with self.assertRaisesRegex(PackageNotFoundError, 'Package not found') as failure:
+            lr.build_prompt(invalid, '乙方', 'full-fix')
+        self.assertNotIn(invalid.name, str(failure.exception))
+
+    def test_prompt_digest_is_from_the_bytes_actually_parsed(self):
+        before = self.prompt['context']
+        original_load = lr.load_docx
+
+        def swap_after_parse(*args):
+            parsed = original_load(*args)
+            other = Document()
+            other.add_paragraph('另一版本：交货期为35日。')
+            other.save(self.source)
+            return parsed
+
+        with patch.object(lr, 'load_docx', side_effect=swap_after_parse):
+            prompt = lr.build_prompt(self.source, '乙方', 'full-fix', '设备买卖')
+        self.assertNotEqual(lr.file_hash(self.source), before['source_file_sha256'])
+        self.assertEqual(prompt['context'], before)
+        self.assertEqual(prompt['messages'], self.prompt['messages'])
+
     def _manifest_fixture(self, max_chars=120, max_blocks=4):
         blocks, text = lr._read_blocks(self.source)
         manifest = lc.build_document_manifest(blocks, lr.file_hash(str(self.source)), lr.text_hash(text), max_chars=max_chars, max_blocks=max_blocks)
         path = self.root / 'document_manifest.json'
         path.write_text(json.dumps(manifest, ensure_ascii=False), encoding='utf-8')
         return blocks, text, manifest, path
+
+    def test_validation_checks_the_version_of_the_snapshot_before_feedback(self):
+        _, _, manifest, path = self._manifest_fixture()
+        draft = self.root / 'draft.json'
+        draft.write_text('{}', encoding='utf-8')
+        out = self.root / 'out' / 'report.json'
+        original = self.source.read_bytes()
+        other = self.root / 'other.docx'
+        doc = Document()
+        doc.add_paragraph('另一版本的交付期为35日。')
+        doc.save(other)
+        read = Path.read_bytes
+
+        def swapped(file):
+            return read(other) if file == self.source else read(file)
+
+        def check(version):
+            full = lr.review_contract(self.source, self.base_draft(), '乙方', out_path=out,
+                                      emit_docx=True, expected_version=version)
+            segment = lr.validate_segment_draft(self.source, path, 1, draft, expected_version=version)
+            for verdict in (full, segment):
+                self.assertFalse(verdict['success'])
+                self.assertEqual(verdict.get('code'), 'CONTRACT_SOURCE_CHANGED', verdict)
+                self.assertEqual(verdict['stage'], 'error')
+            self.assertFalse(out.exists())
+
+        with patch.object(Path, 'read_bytes', swapped):
+            check(manifest)
+        self.assertEqual(self.source.read_bytes(), original)
+        check(dict(manifest, source_text_sha256='0' * 64))
+        self.assertEqual(lr.validate_segment_draft(self.source, path, 1, draft, expected_version=manifest)['stage'],
+                         'validation')
 
     def test_document_manifest_partitions_blocks_without_loss(self):
         blocks, text, manifest, path = self._manifest_fixture()
@@ -718,6 +1139,32 @@ class LlmReviewTests(unittest.TestCase):
         bad_quote = copy.deepcopy(ok); bad_quote['findings'][0]['quote'] = '完全编造的引文。'
         self.assertIn('不是本段', '\n'.join(lc.validate_segment_result(seg, bad_quote, blocks)))
 
+    def test_segment_targets_and_related_quotes_must_be_local_and_unique(self):
+        blocks = [{'block_id': f'body/{i}', 'text': text} for i, text in enumerate(
+            ['按期付款。', '留存凭证。签收。签收。', '交付设备。'])]
+        seg = {'segment_id': 'seg-01', 'index': 1, 'block_ids': ['body/0', 'body/1']}
+        finding = {'id': 'S01-F1', 'block_ids': ['body/0'], 'quote': '按期付款。'}
+        draft = {'segment_id': 'seg-01', 'segment_summary': '本段摘要', 'findings': [finding],
+                 'cross_segment_notes': ['请全局合议核对其他段的交付期限。']}
+        edit = {'finding_id': 'S01-F1', 'action': 'append', 'revised': '另行协商。'}
+        draft['edits'] = [edit]
+        self.assertEqual(lc.validate_segment_result(seg, draft, blocks), [])
+        for field in ('related_quotes', 'replace', 'delete'):
+            for bid, quote, error in [('body/1', '留存凭证。', ''), ('body/2', '交付设备。', '只能引用本段'),
+                                      ('body/1', '无此内容。', '逐字摘录'), ('body/1', '签收。', '唯一定位'),
+                                      ('body/1', '', '非空原文'), ('body/1', 3, '非空原文')]:
+                with self.subTest(field=field, quote=quote):
+                    candidate = copy.deepcopy(draft)
+                    if field == 'related_quotes':
+                        candidate['findings'][0][field] = [{'block_id': bid, 'quote': quote}]
+                    else:
+                        candidate['edits'][0].update(action=field, block_id=bid, target_quote=quote)
+                    errors = lc.validate_segment_result(seg, candidate, blocks)
+                    if error:
+                        self.assertIn(error, str(errors))
+                    else:
+                        self.assertEqual(errors, [])
+
     def test_report_parts_roundtrip_and_tamper_detection(self):
         result = self.compile_ok()
         manifest, parts = rp.build_report_parts(result)
@@ -763,6 +1210,7 @@ class LlmReviewTests(unittest.TestCase):
         bad_summary = lr.review_contract(str(self.source), draft, '乙方', 'full-fix', '测试模型桩', str(out2), True, 'auto', None, str(bad_path))
         self.assertFalse(bad_summary['success'])
         self.assertIn('document_manifest', '\n'.join(bad_summary.get('errors', [])))
+        self.assertEqual(bad_summary.get('code'), 'CONTRACT_SOURCE_CHANGED')
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

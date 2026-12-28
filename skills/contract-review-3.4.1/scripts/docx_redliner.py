@@ -12,12 +12,11 @@ from datetime import datetime, timezone
 
 from docx import Document
 from docx.oxml.ns import qn
-from document_model import text_hash
+from document_model import RunVisibility, check_paragraph_break, deleted_table_item, run_hidden, text_hash, word_local as _w_local
 
 _AUTHOR = "合同审查AI"
 _RT_COMMENTS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments"
 _CT_COMMENTS = "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"
-_W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
 _IDS = {"next": 9000}  # w:id 计数器（每次写回从文档已有最大 ID 继续）
 
@@ -271,17 +270,6 @@ def _ensure_track_changes(doc, with_comments=True):
     configure_review(doc,with_comments)
 
 
-def _w_local(el):
-    """WordprocessingML local name, or '' for elements in another namespace."""
-    tag = el.tag
-    if not isinstance(tag, str) or not tag.startswith('{'):
-        return ''
-    namespace, _, local = tag[1:].partition('}')
-    if not (namespace == _W_NS or namespace.endswith('/wordprocessingml/main')):
-        return ''
-    return local
-
-
 def _word_xml_roots(doc):
     """Yield (root, generic_part) for every WordprocessingML XML part in the package.
 
@@ -359,31 +347,20 @@ def _accept_revisions_in_root(root):
     children into the surrounding paragraph. Property-change history is dropped while
     the current (outer) properties remain. Tracked-deleted table rows/cells are removed.
     """
-    # Tracked row deletion: <w:trPr><w:del .../></w:trPr>. Must run before generic w:del removal.
+    # Apply the same final view as the prompt before generic marker removal.
     for el in list(root.iter()):
-        if _w_local(el) != 'del':
-            continue
-        parent = el.getparent()
-        if parent is not None and _w_local(parent) == 'trPr':
-            row = parent.getparent()
-            if row is not None and _w_local(row) == 'tr' and row.getparent() is not None:
-                row.getparent().remove(row)
-    # Tracked cell deletion: <w:tcPr><w:cellDel .../></w:tcPr>.
-    for el in list(root.iter()):
-        if _w_local(el) != 'cellDel':
-            continue
-        parent = el.getparent()
-        if parent is not None and _w_local(parent) == 'tcPr':
-            cell = parent.getparent()
-            if cell is not None and _w_local(cell) == 'tc' and cell.getparent() is not None:
-                cell.getparent().remove(cell)
+        if deleted_table_item(el) and el.getparent() is not None:
+            el.getparent().remove(el)
 
     # Document-order pass: unwrap kept content, remove deleted content / change history / markers.
     for el in list(root.iter()):
         if el.getparent() is None:
             continue
         name = _w_local(el)
-        if name in _REVISION_UNWRAP_TAGS:
+        if name == 'p' and root in el.iterancestors():
+            # Includes story parts outside the main body. Skip already discarded ancestors.
+            check_paragraph_break(el)
+        elif name in _REVISION_UNWRAP_TAGS:
             parent = el.getparent()
             index = parent.index(el)
             for child in list(el):
@@ -404,19 +381,18 @@ def _accept_all_revisions(doc):
             _commit_generic_xml(part, root)
 
 
+def _plain_text_run(run):
+    # Both range edits and splits use physical run offsets. Hidden runs would shift them.
+    # Copying rPrChange would assign the previous author's revision to new text.
+    return (run.tag == qn('w:r') and not run_hidden(run)
+            and run.find(qn('w:rPr') + '/' + qn('w:rPrChange')) is None
+            and all(child.tag in (qn('w:rPr'), qn('w:t')) for child in run))
+
+
 def _editable(block):
     """Only direct, plain text runs. Complex content is never split or duplicated."""
-    allowed={'p','pPr','r','rPr','t'}
-    p=block['element']
-    for child in p:
-        local=child.tag.rsplit('}',1)[-1]
-        if local=='pPr':
-            continue
-        if local!='r':
-            return False
-        if any(c.tag.rsplit('}',1)[-1] not in ('rPr','t') for c in child):
-            return False
-    return not block['in_table']
+    return not block['in_table'] and not block.get('has_hidden_runs') and all(
+        child.tag == qn('w:pPr') or _plain_text_run(child) for child in block['element'])
 
 
 def _split_paragraph_at(paragraph, offset):
@@ -428,15 +404,14 @@ def _split_paragraph_at(paragraph, offset):
     guessed at, so a signature can never be silently displaced.
     """
     p = paragraph._p
+    if isinstance(offset, int) and offset == 0:
+        return p  # The validated anchor is before the entire paragraph. No split is needed.
     children = [c for c in p if c.tag != qn('w:pPr')]
-    if any(c.tag != qn('w:r') or any(g.tag.rsplit('}', 1)[-1] not in ('rPr', 't') for g in c)
-           for c in children):
+    if RunVisibility(paragraph.part.document).hidden_runs(p) or not all(_plain_text_run(c) for c in children):
         raise ValueError('追加锚点所在的签名段落含复杂格式，不能安全拆分，未发布文件')
     full = ''.join(_run_text(c) for c in children)
     if not isinstance(offset, int) or not 0 <= offset <= len(full):
         raise ValueError('追加锚点偏移无效，未发布文件')
-    if offset == 0:
-        return p
     if offset == len(full):
         return None  # insert after the paragraph
     pos, cut_index, cut_inside = 0, None, None
@@ -467,7 +442,15 @@ def _split_paragraph_at(paragraph, offset):
     new_p = p.makeelement(qn('w:p'), {})
     ppr = p.find(qn('w:pPr'))
     if ppr is not None:
-        new_p.append(deepcopy(ppr))
+        # The original paragraph mark (including its formatting history and
+        # any section break) still terminates the suffix. The new mark after
+        # the prefix inherits current formatting, never prior revisions.
+        current = deepcopy(ppr)
+        for section in current.findall(qn('w:sectPr')):
+            current.remove(section)
+        _accept_revisions_in_root(current)
+        p.replace(ppr, current)
+        new_p.append(ppr)
     if tail is not None:
         new_p.append(tail)
     for child in moved:
@@ -496,16 +479,16 @@ def _anchor_state(anchor, by_id):
 def redline(source_docx, result, out_path, with_comments=True, plan=None):
     from pathlib import Path
     from docx.text.paragraph import Paragraph
-    from document_model import docx_blocks, file_hash, visible_text, text_hash
+    from document_model import SourceVersionMismatch, docx_blocks, docx_snapshot, file_hash, visible_text, text_hash
     from revision_plan import validate_plan
     from safe_io import atomic_output, check_output
     from privacy import sanitize
     check_output(out_path,[source_docx])
     plan=validate_plan(source_docx,result,plan)
-    doc=Document(source_docx)
+    stream, source_digest = docx_snapshot(source_docx, plan)
+    doc=Document(stream)
     blocks=docx_blocks(doc)
     by_id={b['block_id']:b for b in blocks}
-    source_digest=file_hash(source_docx)
     # Allocate document-wide IDs from observed values, not a guessed starting number.
     numeric=[int(n.get(qn('w:id'))) for n in doc.element.iter() if (n.get(qn('w:id')) or '').isdigit()]
     _IDS['next']=max(numeric+[9000])
@@ -564,7 +547,14 @@ def redline(source_docx, result, out_path, with_comments=True, plan=None):
             continue
         block=by_id[anchor['block_id']]
         offset=anchor['offset']
-        successor=_split_paragraph_at(Paragraph(block['element'],doc._body),offset)
+        if block['in_table']:
+            successor = next(block['element'].iterancestors(qn('w:tbl')), None)
+            if offset or successor is None or successor.getparent() is not doc.element.body:
+                raise ValueError('签署表格不在正文一级，不能安全追加条款，未发布文件')
+        elif block['element'].getparent() is not doc.element.body:
+            raise ValueError('签署段落不在正文一级，不能安全追加条款，未发布文件')
+        else:
+            successor=_split_paragraph_at(Paragraph(block['element'],doc._body),offset)
         if successor is None:
             successor=block['element'].getnext()
         successors[key]=successor
@@ -572,8 +562,8 @@ def redline(source_docx, result, out_path, with_comments=True, plan=None):
         block=by_id[edit['block_id']]
         para=Paragraph(block['element'],doc._body)
         covered=_align_run_boundary(para,edit['start'],edit['end'])
-        if not covered:
-            raise ValueError('编辑边界对齐失败，未发布文件')
+        if not covered or text_hash(''.join(_run_text(run) for run in covered)) != edit['text_sha256']:
+            raise ValueError('编辑边界对齐失败或待删除原文指纹不匹配，未发布文件')
         if edit['action']=='delete':
             deleted=_wrap_del_only(para,covered)
             if with_comments:
@@ -586,12 +576,15 @@ def redline(source_docx, result, out_path, with_comments=True, plan=None):
                 _mark_comment(inserted,cid)
                 comments.append((cid,_comment_body(risks[entry['risk_id']],'已按完整句段修改')))
                 cid+=1
+    visibility = RunVisibility(doc) if groups else None
     for key,indices in groups.items():
         anchor=append_records[indices[0]]['anchor']
         successor=successors.get(key)
         for index in indices:
             entry=append_records[index]['entry']
             p=doc.add_paragraph(); run=p.add_run(entry['revised'])
+            if visibility.hidden_runs(p._p):
+                run.font.hidden = False  # A hidden default must not conceal a new clause.
             ins=p._p.makeelement(qn('w:ins'),{})
             for name,val in [('id',_next_id()),('author',_AUTHOR),('date',_iso_now())]:
                 ins.set(qn('w:'+name),val)
@@ -623,7 +616,7 @@ def redline(source_docx, result, out_path, with_comments=True, plan=None):
         from wps_compat import validate_review_package
         compatibility=validate_review_package(temporary,[cid for cid,_ in comments],with_comments)
         if file_hash(source_docx)!=source_digest:
-            raise ValueError('源文件在写回期间被更改，未发布文件')
+            raise SourceVersionMismatch('源文件在写回期间被更改，未发布文件')
     return sanitize({'path':str(Path(out_path).resolve()),'applied':len(replacements)+len(deletions),'appended':len(additions),
                      'skipped':skipped,'source_sha256':source_digest,'output_sha256':file_hash(out_path),
                      'readback_verified':True,'compatibility':compatibility,'plan':plan})
@@ -633,7 +626,10 @@ def version_paths(source_docx,out_dir=None):
     from pathlib import Path
     source=Path(source_docx).resolve()
     directory=Path(out_dir).resolve() if out_dir else source.parent
-    return [str(directory/(source.stem+'_审查修订版.docx')),str(directory/(source.stem+'_审查清洁版.docx'))]
+    # Keep the suffix and drop only a partial final UTF-8 character at the byte limit.
+    stem = source.stem.encode('utf-8')
+    return [str(directory / (stem[:255 - len(suffix.encode('utf-8'))].decode('utf-8', 'ignore') + suffix))
+            for suffix in ('_审查修订版.docx', '_审查清洁版.docx')]
 
 
 def emit_versions(source_docx,result,out_dir=None,plan=None):
@@ -644,15 +640,17 @@ def emit_versions(source_docx,result,out_dir=None,plan=None):
     import tempfile
     from pathlib import Path
     with tempfile.TemporaryDirectory(prefix='contract-review-') as td:
-        red=redline(source_docx,result,str(Path(td)/'red.docx'),True,plan)
-        clean=redline(source_docx,result,str(Path(td)/'clean.docx'),False,plan)
+        staged = [Path(td) / 'red.docx', Path(td) / 'clean.docx']
+        red=redline(source_docx,result,str(staged[0]),True,plan)
+        clean=redline(source_docx,result,str(staged[1]),False,plan)
         from safe_io import atomic_output
         import shutil
         published=[]
         try:
-            for info,target in zip((red,clean),paths):
+            for info,target,source in zip((red,clean),paths,staged):
                 with atomic_output(target,[source_docx]) as temp:
-                    shutil.copyfile(info['path'],temp)
+                    # info.path is for display and an ancestor may have been masked.
+                    shutil.copyfile(source,temp)
                 published.append((target,info['output_sha256']))
                 info['path']=str(Path(target).resolve())
         except Exception:
