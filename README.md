@@ -274,3 +274,7 @@ python scripts/render_case_audit_report.py ".scan-output/<案件批次>/summary.
 - 本地 API 鉴权、CORS 收敛与渲染安全加固按业主要求留到后续专项处理。
 - 事实证据矩阵、争议焦点工作表和受控多 Agent 编排尚未完成，不属于当前已交付能力。
 - **第三方素材许可/内部使用边界（DEC-05 A，2026-12-20；2026-12-24 路径更新）**：旧 `legal-fact-chronology` v1.1.0 已移至 `apps/server/vendor/legal-fact-chronology-v1/`，其来源/许可/仅内部使用声明见 [VENDORED.md](apps/server/vendor/legal-fact-chronology-v1/VENDORED.md)，不得对外分发；当前 `skills/legal-fact-chronology/` 已按用户决定替换为 `case-fact-reader`（另行确认其分发边界，不沿用旧目录结论）；`apps/server/vendor/element-complaint-pipeline` 仍按 DEC-05 A 仅内部使用/参考，保留上游署名与声明，不对外分发。含上述受限目录的便携包、对外镜像或客户交付物不得外发，未来对外发布前须先取得作者/权利人授权或从构建物中剔除。详见 [decisions-2026-12-20.md](docs/acceptance/2026-12-20/decisions-2026-12-20.md)。
+
+## 本地集成记录（未发布）
+
+- **v0.190 本地集成：对接远端 v0.189（2026-12-28，未发布/未打标签）**：本地集成树分支 `fix/b-systematic-1227-v190` 将 B 侧第三轮 31 项修复与 22 项保护（`fb5c96e3`／代码 `1775b72`）与远端 `origin/main` v0.189（`88aa4419`）通过保留双亲的合并提交 `a3527875` 对接，并经 `6e280fb9`、`4097c0be`、`be291b5d` 完成语义适配与集成回归（19 个冲突解决、20 个自动合并重叠文件复核；覆盖自动梳理目录登记、正式归档/重开与便携/条件写、profile-sync 目录守卫、合同转正 R13/N13 白名单与 B 原子撤回、V2 会话/CSRF 与脚本兼容、B 0005 + collab 0015–0017 迁移组合）。本机隔离 `pnpm build`、`pnpm test:all`（server 1335/1335、web 494/494、collab 69/69、mcp 5/5、vendor Python 143/143 + Node 1/1、module7 PASS）、Python 合同/工作台/reader/净额、随机端口真实构建服务 smoke 与独立探针 A–F 全部通过；未触真实数据/3090/外联/模型，未推送/未合主线/未打标签/未发布。详见 [HANDOVER_v0.190.md](docs/handover/HANDOVER_v0.190.md)。
