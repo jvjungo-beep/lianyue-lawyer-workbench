@@ -75,7 +75,8 @@
 - `pnpm test:all`：通过，合计 **1,561 项**：服务端 **982**、前端 **363**、协作 **69**、MCP **5**、vendor **141**、执行计算 **1**；`test:module7` PASS；0 失败。协调者在合并前独立复跑 `pnpm build && pnpm test:all && node scripts/smoke-folder-collab.mjs` 亦 exit 0。
 - 隔离冒烟：`node scripts/smoke-folder-collab.mjs` **22 / 22**（含无会话 403、面板新建/办结/重开、日志追加、协议文件落盘、无绝对路径、共享树无 SQLite/映射、私有映射独立、换根草稿隔离、UUID 短码显示、HOME/坚果云根隔离）；ZCode 另复跑 `smoke-team-member-folders-v0189.mjs` **46/46**、`smoke-task-assignment-v0186.mjs` **22/22**。
 - 本轮未触碰真实 3090 数据、真实坚果云目录或真实案卷；所有测试使用隔离临时目录与合成数据。
-- 合并到 `main` 后按纪律执行构建、重启本地 3090 并核对 `/api/health` 与首页资源（见下）。
+- 合并到 `main` 后已独立完成 `pnpm build`（首页资源 `assets/index-BeNHdB10.js`）与 `pnpm test:all`（服务端 982、前端 363、协作 69、MCP 5、执行计算 1，0 失败，module7 PASS）。
+- **本地 3090 重启受阻（未宣称已更新）**：当前外置数据卷 `/Volumes/external 4t` 未挂载（`/Volumes` 仅见 `KINGSTON-32` 等，无该卷），原 3090 进程已停止；不带 `CASE_STORAGE_ROOT` 启动会按旧设置回退到 `/Users/jujun/LitigationHarnessLocal`（旧本地库，非真实业务根）。为避免在错误数据根上继续运行，已立即停止该回退进程；真实业务根 `/Volumes/external 4t/自研harness` 未被本功能写入。待外置盘重新接入后，请运行 `启动工作台.command` 或按原方式启动，并核对 `/api/health` 显示 `storageRoot=/Volumes/external 4t/自研harness` 与首页资源。
 
 ## 未测项与遗留风险
 
