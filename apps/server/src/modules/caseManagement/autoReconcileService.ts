@@ -17,6 +17,7 @@ import {
   hasExplicitActiveCaseMarker,
   hasExplicitClosedCaseMarker,
   hasExplicitUnacceptedCaseMarker,
+  isFormallyArchivedProfile,
   STAGE_BY_CATEGORY
 } from '../../caseFolderMarkers.js';
 import { caseEvents, persistCaseProfile, resetCaseWatcher } from '../../caseManager.js';
@@ -166,7 +167,7 @@ export function parseAutoCategoryTag(folderName: string): {
 }
 
 export function deriveFolderNamingClassification(
-  profile: Pick<CaseProfile, 'caseName' | 'businessCategory' | 'stage' | 'workStatus' | 'workStatusManuallySet'>,
+  profile: Pick<CaseProfile, 'caseName' | 'businessCategory' | 'stage' | 'workStatus' | 'workStatusManuallySet' | 'archiveNo' | 'archivedAt'>,
   rootPath: string
 ): {
   category?: CaseBusinessCategory;
@@ -185,22 +186,23 @@ export function deriveFolderNamingClassification(
   const closed = hasExplicitClosedCaseMarker(rootPath);
   const hasUnaccepted = hasExplicitUnacceptedCaseMarker(rootPath);
   const hasActive = hasExplicitActiveCaseMarker(rootPath);
+  const formallyArchived = isFormallyArchivedProfile(profile);
   let stage: string | undefined;
   let workStatus: CaseWorkStatus | undefined;
   if (closed) {
     // 母文件夹标记优先于人工状态：已结案容器下的所有子文件夹都是结案待归档。
     stage = '已结案';
-    workStatus = 'pending_archive';
+    workStatus = formallyArchived ? undefined : 'pending_archive';
   } else if (hasUnaccepted) {
     // 未收案母文件夹下的所有子文件夹都应准备立案，不能被人工状态或旧元数据留作在办。
     if (profile.stage === '已结案') {
       stage = STAGE_BY_CATEGORY[category || profile.businessCategory || 'civil'] || '诉讼/仲裁';
     }
-    workStatus = 'preparing';
+    workStatus = formallyArchived ? undefined : 'preparing';
   } else if (profile.stage === '已结案') {
     stage = STAGE_BY_CATEGORY[category || profile.businessCategory || 'civil'] || '诉讼/仲裁';
-    workStatus = profile.workStatusManuallySet ? undefined : 'active';
-  } else if (!profile.workStatusManuallySet) {
+    workStatus = profile.workStatusManuallySet || formallyArchived ? undefined : 'active';
+  } else if (!profile.workStatusManuallySet && !formallyArchived) {
     if (hasActive) workStatus = 'active';
     else if (profile.workStatus === 'pending_archive' || profile.workStatus === 'preparing') workStatus = 'active';
   }
@@ -214,6 +216,7 @@ export function deriveFolderNamingClassification(
 
 function applyClassification(profile: CaseProfile, rootPath: string): { changed: boolean; warnings: string[] } {
   const next = deriveFolderNamingClassification(profile, rootPath);
+  const formallyArchived = isFormallyArchivedProfile(profile);
   let changed = false;
   if (next.category && profile.businessCategory !== next.category) {
     profile.businessCategory = next.category;
@@ -223,13 +226,13 @@ function applyClassification(profile: CaseProfile, rootPath: string): { changed:
     profile.stage = next.stage;
     changed = true;
   }
-  if (next.workStatus && profile.workStatus !== next.workStatus) {
+  if (next.workStatus && !formallyArchived && profile.workStatus !== next.workStatus) {
     profile.workStatus = next.workStatus;
     changed = true;
   }
   // 已结案/未收案母文件夹决定的状态不是人工状态；清掉旧人工标记，
-  // 以便案卷移出母文件夹后能按新目录自动恢复在办。
-  if ((hasExplicitClosedCaseMarker(rootPath) || hasExplicitUnacceptedCaseMarker(rootPath)) && profile.workStatusManuallySet) {
+  // 以便案卷移出母文件夹后能按新目录自动恢复在办。正式归档不受目录标记降级。
+  if ((hasExplicitClosedCaseMarker(rootPath) || hasExplicitUnacceptedCaseMarker(rootPath)) && profile.workStatusManuallySet && !formallyArchived) {
     profile.workStatusManuallySet = false;
     changed = true;
   }
