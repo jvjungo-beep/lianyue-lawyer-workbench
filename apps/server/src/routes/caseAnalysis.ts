@@ -2,16 +2,17 @@ import type { FastifyInstance } from 'fastify';
 import { type CaseDocument } from '@litigation/shared';
 import { getCaseRow, listDocuments } from '../db.js';
 import { caseEvents } from '../caseManager.js';
+import { EvidenceRegistrationError } from '../modules/caseAnalysis/evidenceRegistration.js';
 import { getCaseOcrStatus, runCaseIncrementalOcr } from '../caseOcrService.js';
-import { generateEvidenceListDocx, type EvidenceListEntry } from '../docxExporter.js';
-import { OUR_EVIDENCE_FOLDER, buildEvidenceListEntries, normalizeEvidenceListEntries } from '../evidenceListRules.js';
+import { exportEvidenceList } from '../docxExporter.js';
+import { OUR_EVIDENCE_FOLDER, buildEvidenceListEntries, isEvidenceFolderOrChild, type EvidenceListEntryInput } from '../evidenceListRules.js';
 import { extractCaseProfileFromMaterials } from '../caseProfileExtractor.js';
 import { syncLedgerFiles } from '../ledgerService.js';
 import type { ProfileCandidate, ProfileConflict } from '@litigation/shared';
 import {
   acceptProfileCandidate,
   getProfileCandidate,
-  listProfileCandidates,
+  listProfileCandidateViews,
   normalizeCandidateValue,
   rejectProfileCandidate,
   reopenProfileCandidate,
@@ -56,13 +57,15 @@ export function registerCaseAnalysisRoutes(app: FastifyInstance): void {
       }
       if (pendingInsert.length) {
         const inputs: ProfileCandidateInput[] = pendingInsert.map((candidate) => {
-          const raw = candidate as ProfileCandidate & { docId?: unknown; sourceKind?: unknown; locatorType?: unknown };
+          const raw = candidate as ProfileCandidate & Partial<ProfileCandidateInput>;
           return {
             field: candidate.field,
             value: candidate.value,
             docId: typeof raw.docId === 'string' ? raw.docId : '',
             page: candidate.page,
             locatorType: typeof raw.locatorType === 'string' ? raw.locatorType : 'physical_page',
+            startLine: raw.startLine,
+            endLine: raw.endLine,
             quote: candidate.quote,
             sourceKind: typeof raw.sourceKind === 'string' ? raw.sourceKind : '',
             confidence: candidate.confidence,
@@ -101,7 +104,7 @@ export function registerCaseAnalysisRoutes(app: FastifyInstance): void {
 
   app.get<{ Params: { caseId: string }; Querystring: { status?: string } }>('/api/cases/:caseId/profile-candidates', async (req, reply) => {
     if (!getCaseRow(req.params.caseId)) return reply.code(404).send({ error: '案件不存在' });
-    const candidates = listProfileCandidates(req.params.caseId, req.query.status ?? null).map(toProfileCandidateView);
+    const candidates = listProfileCandidateViews(req.params.caseId, req.query.status ?? null);
     return { caseId: req.params.caseId, candidates };
   });
 
@@ -116,6 +119,12 @@ export function registerCaseAnalysisRoutes(app: FastifyInstance): void {
           decidedBy: typeof body.decidedBy === 'string' ? body.decidedBy : undefined
         });
         if (!result.ok) {
+          if (result.reason === 'source_changed') {
+            return reply.code(409).send({ code: 'PROFILE_CANDIDATE_SOURCE_CHANGED', error: result.message });
+          }
+          if (result.reason === 'decision_conflict') {
+            return reply.code(409).send({ code: 'PROFILE_CANDIDATE_DECIDED', error: result.message });
+          }
           if (result.reason === 'manual_conflict') {
             return reply.code(409).send({
               code: 'PROFILE_FIELD_MANUALLY_EDITED',
@@ -148,6 +157,7 @@ export function registerCaseAnalysisRoutes(app: FastifyInstance): void {
         decidedBy: typeof body.decidedBy === 'string' ? body.decidedBy : undefined
       });
       if (!updated) return reply.code(404).send({ error: '候选不存在或不属于该案件' });
+      if (updated.status !== 'rejected') return reply.code(409).send({ code: 'PROFILE_CANDIDATE_DECIDED', error: '候选已被采纳，不能再忽略' });
       return { ok: true, candidate: toProfileCandidateView(updated) };
     }
   );
@@ -158,6 +168,7 @@ export function registerCaseAnalysisRoutes(app: FastifyInstance): void {
       if (!getCaseRow(req.params.caseId)) return reply.code(404).send({ error: '案件不存在' });
       const updated = reopenProfileCandidate(req.params.caseId, req.params.id);
       if (!updated) return reply.code(404).send({ error: '候选不存在或不属于该案件' });
+      if (updated.status !== 'pending') return reply.code(409).send({ code: 'PROFILE_CANDIDATE_DECIDED', error: '候选已被采纳，不能再恢复' });
       return { ok: true, candidate: toProfileCandidateView(updated) };
     }
   );
@@ -332,32 +343,41 @@ export function registerCaseAnalysisRoutes(app: FastifyInstance): void {
     if (!caseRow) return reply.code(404).send({ error: '案件不存在' });
     const body = (req.body || {}) as {
       title?: string;
-      entries?: Array<Partial<EvidenceListEntry>>;
+      entries?: EvidenceListEntryInput[];
       documentIds?: string[];
     };
+    if ((body.entries !== undefined && !Array.isArray(body.entries)) ||
+        (body.documentIds !== undefined && !Array.isArray(body.documentIds))) {
+      return reply.code(400).send({ error: '证据条目和登记件选择必须为数组' });
+    }
+    if (Object.hasOwn(body, 'docId') || Object.hasOwn(body, 'documentId') || Object.hasOwn(body, 'pageCountOverrideFor')) {
+      return reply.code(400).send({ error: '请在证据行内指定登记标识或页数覆盖版本，批量选择请用 documentIds' });
+    }
     const caseDocs = listDocuments(req.params.caseId);
-    const selected = body.documentIds ? [...new Set(body.documentIds)].map((id) => caseDocs.find((d) => d.id === id)) : null;
+    const byId = new Map(caseDocs.map(doc => [doc.id, doc]));
+    const selected = body.documentIds ? [...new Set(body.documentIds)].map(id => byId.get(id)) : null;
     if (selected?.some((d) => !d)) return reply.code(400).send({ error: '所选材料与当前案件不匹配' });
     // 编号/来源/页数/证明目的/原始路径统一由 evidenceListRules 产出（与 evidence-list 技能同一套规则）；
-    // 手工条目（前端或对话工具传入）也先归一，服务端不再保留第二套机械拼接逻辑。
+    // 保留原始手填输入，待按登记版本解析缺省页数与明确覆盖后再归一。
     const sourceDocs = selected
       ? selected.filter((d): d is CaseDocument => !!d)
-      : caseDocs.filter((d) => d.folderPath.startsWith(OUR_EVIDENCE_FOLDER));
+      : caseDocs.filter((d) => isEvidenceFolderOrChild(d.folderPath, OUR_EVIDENCE_FOLDER));
     const entries =
-      body.entries && body.entries.length > 0 ? normalizeEvidenceListEntries(body.entries) : buildEvidenceListEntries(sourceDocs);
+      body.entries && body.entries.length > 0 ? body.entries : buildEvidenceListEntries(sourceDocs);
     if (entries.length === 0) {
-      return reply.code(400).send({ error: '本案尚无我方证据材料，请先加入并核对证据后再生成清单' });
+      return reply.code(400).send({ error: '本案尚无我方证据材料可列入清单。默认只收录我方证据目录中已登记的文件，请先登记或重新选择材料' });
     }
-
-    const created = await generateEvidenceListDocx({
-      caseId: req.params.caseId,
-      rootPath: caseRow.rootPath,
-      profile: caseRow.profile,
-      title: body.title,
-      entries
-    });
-    caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'doc_created', docId: created.id });
-    return { document: created, entries };
+    try {
+      const result = await exportEvidenceList({
+        caseId: req.params.caseId, rootPath: caseRow.rootPath, profile: caseRow.profile, title: body.title, entries,
+        documentIds: body.entries?.length ? body.documentIds : undefined
+      });
+      caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'doc_created', docId: result.document.id });
+      return result;
+    } catch (error) {
+      if (!(error instanceof EvidenceRegistrationError)) throw error;
+      return reply.code(error.status).send({ error: error.message, currentRegistration: error.currentRegistration });
+    }
   });
 
 

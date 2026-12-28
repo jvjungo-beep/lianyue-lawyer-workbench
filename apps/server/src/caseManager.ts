@@ -4,6 +4,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
+import { isDeepStrictEqual } from 'node:util';
 import chokidar, { type FSWatcher } from 'chokidar';
 import {
   DEFAULT_COURT_FOLDER,
@@ -14,12 +15,16 @@ import {
   type CaseBusinessCategory,
   type CaseDocument,
   type CaseProfile,
+  type CaseProfileWriteCondition,
   type LitigationTemplateKey,
   type PartyInfo,
   type PartyPosition
 } from '@litigation/shared';
 import { ensureStorageRoot, runtimeConfig } from './config.js';
 import { readConfirmedAttorney } from './caseAttorney.js';
+import { persistCheckedProfile } from './caseProfileWrite.js';
+import { recordManualProfileEditsIfChanged } from './profileManualEdits.js';
+import { directoryIdentity, verifyCaseDirectory } from './caseDirectoryGuard.js';
 import { isClosedCaseName, syncCaseProfileToSummary } from './caseSummary.js';
 import { applyBusinessCategoryRules } from './businessCategoryRules.js';
 import { applyInheritedFolderStatus } from './caseFolderMarkers.js';
@@ -188,6 +193,12 @@ function createOperationConflict(message: string): never {
   throw Object.assign(new Error(message), { statusCode: 409 });
 }
 
+// 只在首次登记或明确指认时保存本机目录身份。重扫、预检和出件都不能刷新旧依据。
+function recordDirectoryRegistration(caseId: string, directoryId: string): void {
+  getDb().prepare(`INSERT INTO case_directory_registration(case_id, directory_id) VALUES (?, ?)
+    ON CONFLICT(case_id) DO UPDATE SET directory_id=excluded.directory_id`).run(caseId, directoryId);
+}
+
 export function createNewCase(input: {
   caseName: string;
   caseNumber?: string;
@@ -296,6 +307,7 @@ export function createNewCase(input: {
     syncCaseProfileToSummary(rootPath, profile);
     saveCaseRow(profile, rootPath, true);
     ensureCaseIdentityBinding(caseId, caseId);
+    recordDirectoryRegistration(caseId, directoryIdentity(rootPath));
     if (operationId) {
       db.prepare(`INSERT INTO case_create_operations(operation_id,request_hash,case_id,root_path,created_at)
         VALUES (?,?,?,?,?)`).run(operationId, requestHash, caseId, rootPath, new Date().toISOString());
@@ -311,25 +323,176 @@ export function createNewCase(input: {
   return { rootPath, profile };
 }
 
-export function updateCaseProfile(caseId: string, patch: Partial<CaseProfile>): CaseProfile | null {
-  const existing = getCaseRow(caseId);
-  if (!existing) return null;
-  const disk = readPortableCaseMetadata(existing.rootPath);
-  const portableId = ensureCaseIdentityBinding(caseId, portableIdFromProfile(disk?.profile));
-  // Read-merge-write: keep fields written by the other machine instead of
-  // replacing the whole file with this machine's older SQLite snapshot.
-  const merged = mergePortableProfile(existing.profile, disk?.profile);
+const profileLabels = {
+  caseId: '案件身份', caseName: '案件名称', caseNumber: '案号', court: '办案机关', causeOfAction: '案由或罪名',
+  stage: '阶段', ourPosition: '我方身份', businessCategory: '业务类别', attorney: '承办律师', closedDate: '结案日期',
+  ourParties: '委托方', opponentParties: '对方当事人', thirdParties: '第三人', templateKey: '模板',
+  autoArchiveThreshold: '归档阈值', notes: '备注',
+  workStatus: '工作状态', workStatusManuallySet: '工作状态人工标记', archiveNo: '归档编号', archivedAt: '归档时间'
+} satisfies Partial<Record<keyof CaseProfile, string>>;
+
+function invalidCondition(): never {
+  throw Object.assign(new Error('请重新核对案件资料和保存位置，写入条件不完整'), {
+    statusCode: 400, code: 'INVALID_PROFILE_CONDITION'
+  });
+}
+
+/** 逐字段比较，保留当事人顺序、别名和身份。另一个窗口已经完整写成同一值时允许重试。 */
+export function assertCaseProfileExpected(
+  current: CaseProfile, expected: Partial<CaseProfile>, patch: Partial<CaseProfile> = {}
+): void {
+  checkProfileValues(current, expected, patch);
+}
+
+function checkProfileValues(
+  current: CaseProfile, expected: Partial<CaseProfile>, patch: Partial<CaseProfile>, secondary?: CaseProfile
+) {
+  if (!expected || typeof expected !== 'object' || Array.isArray(expected) ||
+      Object.keys(patch).some(key => !Object.hasOwn(expected, key))) invalidCondition();
+  const keys = Object.keys(expected) as (keyof typeof profileLabels)[];
+  if (!keys.length || keys.some(key => !Object.hasOwn(profileLabels, key))) invalidCondition();
+  const differs = (profile: CaseProfile, key: keyof typeof profileLabels) => {
+    const actual = key === 'attorney' ? profile.attorney ?? '' : profile[key];
+    return !isDeepStrictEqual(actual, expected[key]) &&
+      !(Object.hasOwn(patch, key) && isDeepStrictEqual(actual, patch[key]));
+  };
+  const fields = keys.filter(key => differs(current, key) || (secondary && differs(secondary, key)));
+  if (fields.length) {
+    const help = secondary ? '请核对根目录元数据与旧档案，保留需要的修改并重新加载后再保存' : '请重新核对后再保存';
+    throw Object.assign(new Error(`案件资料已变更（${fields.map(key => profileLabels[key]).join('、')}），${help}`), {
+      statusCode: 409, code: 'CASE_PROFILE_CONFLICT', fields
+    });
+  }
+}
+
+// 只有双档均经身份核对时才有副本。旧档的独立变化也可能与本次依赖冲突，不能被根档遮住。
+function legacyChanges(legacy: Partial<CaseProfile> | undefined, base: Partial<CaseProfile> | undefined) {
+  if (!legacy) return;
+  const changes = Object.entries(legacy).filter(([key, value]) =>
+    (Object.hasOwn(profileLabels, key) || ['excluded', 'excludedAt'].includes(key))
+    && key !== 'caseId' && !isDeepStrictEqual(value, base?.[key as keyof CaseProfile])
+  );
+  if (changes.length) return Object.fromEntries(changes) as Partial<CaseProfile>;
+}
+
+// getCaseRow 已混入根档，不能用它判断是哪份文件单独变了。这里只用本机镜像比对，绝不据此选主。
+function localProfileSnapshot(caseId: string) {
+  const row = getDb().prepare('SELECT profile_json FROM cases WHERE id=?').get(caseId);
+  try {
+    return JSON.parse(String(row?.profile_json)) as Partial<CaseProfile>;
+  } catch {
+    return undefined; // 无法证明旧档未变，保留其各字段。
+  }
+}
+
+function checkPendingProfile(
+  checked: ReturnType<typeof verifyCaseDirectory>, expected: Partial<CaseProfile>, patch: Partial<CaseProfile>
+) {
+  const { profile, secondary } = checked;
+  const pending = secondary && legacyChanges(secondary, localProfileSnapshot(profile.caseId));
+  checkProfileValues(profile, expected, patch, pending && mergePortableProfile(profile, pending));
+  return pending;
+}
+
+/** 每次出件前传入刚核验的目录快照。只读比较主档与旧档独改，不假定会再写入草稿。 */
+export function assertCheckedProfileExpected(
+  checked: ReturnType<typeof verifyCaseDirectory>, expected: Partial<CaseProfile>
+): void {
+  checkPendingProfile(checked, expected, {});
+}
+
+/** 受控写入：先核目录身份，再以目录令牌与原字段值走 B 侧条件保存，避免绕过并发与换主保护。 */
+export function updateCaseProfileGuarded(
+  caseId: string, patch: Partial<CaseProfile>, expectedSnapshot?: Partial<CaseProfile>
+): CaseProfile | null {
+  const checked = verifyCaseDirectory(caseId);
+  const expectedProfile = Object.fromEntries(
+    Object.keys(patch).map((key) => [
+      key,
+      expectedSnapshot && Object.hasOwn(expectedSnapshot, key)
+        ? expectedSnapshot[key as keyof CaseProfile]
+        : checked.profile[key as keyof CaseProfile]
+    ])
+  ) as Partial<CaseProfile>;
+  // 业务规则或母文件夹标记可能把请求值规范成有效值（例如已结案容器下重开回到待归档）；
+  // 条件保存以实际将写入的有效值为准，仍严格绑定写入前的旧值与目录令牌。
+  const planned = patchedProfile(checked.profile, patch, checked.rootPath);
+  const effectivePatch = Object.fromEntries(
+    Object.keys(patch).map((key) => [key, planned[key as keyof CaseProfile]])
+  ) as Partial<CaseProfile>;
+  return updateCaseProfile(caseId, effectivePatch, {
+    expectedDirectory: checked.directoryToken,
+    expectedProfile
+  });
+}
+
+export function updateCaseProfile(
+  caseId: string, patch: Partial<CaseProfile>, condition?: CaseProfileWriteCondition
+): CaseProfile | null {
+  if (condition === undefined) return writeCaseProfilePatch(caseId, patch);
+  if (!condition || !condition.expectedDirectory ||
+      ((condition.targetDir !== undefined || condition.expectedTarget !== undefined) &&
+        (!condition.targetDir || !condition.expectedTarget))) invalidCondition();
+  const db = getDb();
+  const own = !db.isTransaction;
+  db.exec(own ? 'BEGIN IMMEDIATE' : 'SAVEPOINT conditional_profile');
+  let committed = false;
+  const commit = () => {
+    db.exec(own ? 'COMMIT' : 'RELEASE conditional_profile');
+    committed = true;
+  };
+  try {
+    const checked = verifyCaseDirectory(caseId, condition);
+    const merged = checked.profile;
+    const pending = checkPendingProfile(checked, condition.expectedProfile, patch);
+    const verify = () => {
+      const next = verifyCaseDirectory(caseId, condition);
+      const changed = legacyChanges(next.secondary, checked.secondary);
+      checkProfileValues(next.profile, condition.expectedProfile, patch,
+        changed && mergePortableProfile(next.profile, changed));
+      return next;
+    };
+    if (Object.keys(patch).every(key => isDeepStrictEqual(merged[key as keyof CaseProfile], patch[key as keyof CaseProfile]))) {
+      commit();
+      return merged;
+    }
+    const portableId = ensureCaseIdentityBinding(caseId);
+    const updated = patchedProfile(merged, patch, checked.rootPath);
+    // 仅将旧档独有且不在本次写入范围的值留在旧档。主档、摘要、手填记录和 SQLite 仍以合并值为准。
+    const legacyOnly = Object.fromEntries(Object.entries(pending ?? {}).filter(([key]) => !Object.hasOwn(patch, key)));
+    persistCheckedProfile(checked, { ...updated, caseId: portableId }, legacyOnly, verify, () => {
+      saveCaseRow(updated, checked.rootPath, false);
+      recordManualProfileEditsIfChanged(caseId, merged, updated);
+    }, commit);
+    return updated;
+  } catch (error) {
+    if (!committed && db.isTransaction) db.exec(own ? 'ROLLBACK' : 'ROLLBACK TO conditional_profile; RELEASE conditional_profile');
+    throw error;
+  }
+}
+
+function patchedProfile(merged: CaseProfile, patch: Partial<CaseProfile>, rootPath: string) {
   const updated: CaseProfile = {
     ...merged,
     ...patch,
-    caseId,
+    caseId: merged.caseId,
     updatedAt: new Date().toISOString()
   };
   updated.businessCategory = applyBusinessCategoryRules(
     updated.businessCategory || 'civil',
-    [updated.caseName, path.basename(existing.rootPath)]
+    [updated.caseName, path.basename(rootPath)]
   );
-  applyInheritedFolderStatus(updated, existing.rootPath);
+  applyInheritedFolderStatus(updated, rootPath);
+  return updated;
+}
+
+function writeCaseProfilePatch(caseId: string, patch: Partial<CaseProfile>) {
+  const existing = getCaseRow(caseId);
+  if (!existing) return null;
+  const disk = readPortableCaseMetadata(existing.rootPath);
+  const merged = mergePortableProfile(existing.profile, disk?.profile);
+  const portableId = ensureCaseIdentityBinding(caseId, portableIdFromProfile(disk?.profile));
+  const updated = patchedProfile(merged, patch, existing.rootPath);
   persistCaseProfile(existing.rootPath, { ...updated, caseId: portableId });
   syncCaseProfileToSummary(existing.rootPath, updated);
   saveCaseRow(updated, existing.rootPath, false);
@@ -358,6 +521,7 @@ export function registerExistingCaseFolder(input: {
   const normalizedRoot = path.resolve(input.rootPath);
   const rootStat = fs.statSync(normalizedRoot);
   if (!rootStat.isDirectory()) throw new Error(`目录不存在或不可访问：${input.rootPath}`);
+  const directoryId = directoryIdentity(normalizedRoot);
 
   let overrodeExclusion = false;
   const pendingDismissal = input.manualOverride
@@ -410,6 +574,7 @@ export function registerExistingCaseFolder(input: {
       }
       if (pendingDismissal) deleteCaseDismissal(pendingDismissal.id);
       if (disk?.profile || overrodeExclusion || inheritedStatus.changed) saveCaseRow(profile, rootPath, false);
+      if (input.manualOverride) recordDirectoryRegistration(bound.caseId, directoryId);
       return { existed: true, rootPath, profile, overrodeExclusion };
     }
   }
@@ -437,6 +602,7 @@ export function registerExistingCaseFolder(input: {
         }
         if (pendingDismissal) deleteCaseDismissal(pendingDismissal.id);
         if (disk?.profile || overrodeExclusion || inheritedStatus.changed) saveCaseRow(profile, existingRow.rootPath, false);
+        if (input.manualOverride) recordDirectoryRegistration(existingSummary.id, directoryId);
         db.exec('RELEASE SAVEPOINT reg_case_existing');
       } catch (err) {
         db.exec('ROLLBACK TO SAVEPOINT reg_case_existing');
@@ -501,6 +667,7 @@ export function registerExistingCaseFolder(input: {
     if (pendingDismissal) deleteCaseDismissal(pendingDismissal.id);
     saveCaseRow(profile, normalizedRoot, true);
     ensureCaseIdentityBinding(caseId, effectivePortableId || caseId);
+    recordDirectoryRegistration(caseId, directoryId);
     db.exec('RELEASE SAVEPOINT reg_case_new');
   } catch (err) {
     db.exec('ROLLBACK TO SAVEPOINT reg_case_new');
@@ -1347,6 +1514,7 @@ export async function relocateCaseFolder(
   }
   if (!stat.isDirectory()) throw Object.assign(new Error('新路径不是目录'), { statusCode: 400 });
   const real = fs.realpathSync.native(target).normalize('NFC');
+  const directoryId = directoryIdentity(real);
   const currentReal = (() => {
     try { return fs.realpathSync.native(row.rootPath).normalize('NFC'); } catch { return path.resolve(row.rootPath).normalize('NFC'); }
   })();
@@ -1501,6 +1669,7 @@ export async function relocateCaseFolder(
       throw Object.assign(new Error('案件路径已被其他窗口修改，请重新核对'), { statusCode: 409, code: 'MAPPING_VERSION_CHANGED' });
     }
     if (!portableId && effectiveId) ensureCaseIdentityBinding(caseId, effectiveId);
+    recordDirectoryRegistration(caseId, directoryId);
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');

@@ -9,7 +9,7 @@ import type {
   CaseProfile
 } from '@litigation/shared';
 import { getCaseRow, getDb } from './db.js';
-import { updateCaseProfile } from './caseManager.js';
+import { updateCaseProfile, updateCaseProfileGuarded } from './caseManager.js';
 
 export class CaseArchiveError extends Error {
   constructor(message: string, public readonly statusCode = 400, public readonly code = 'CASE_ARCHIVE_ERROR') {
@@ -75,6 +75,21 @@ function hasPendingDraft(caseId: string): number {
     return Number(row?.n || 0);
   } catch {
     return 0;
+  }
+}
+
+function updateArchiveProfileGuarded(
+  caseId: string, patch: Partial<CaseProfile>, expectedSnapshot?: Partial<CaseProfile>
+): CaseProfile {
+  try {
+    const updated = updateCaseProfileGuarded(caseId, patch, expectedSnapshot);
+    if (!updated) throw new CaseArchiveError('案件不存在', 404, 'CASE_NOT_FOUND');
+    return updated;
+  } catch (error) {
+    if (error instanceof CaseArchiveError) throw error;
+    const statusCode = (error as { statusCode?: number }).statusCode || 409;
+    const code = (error as { code?: string }).code || 'CASE_DIRECTORY_CONFLICT';
+    throw new CaseArchiveError(error instanceof Error ? error.message : String(error), statusCode, code);
   }
 }
 
@@ -265,13 +280,12 @@ export function confirmCaseArchive(caseId: string, input: {
   try {
     const consumed = db.prepare('UPDATE case_archive_previews SET consumed_at=? WHERE preview_id=? AND consumed_at IS NULL').run(archivedAt, previewId);
     if (Number(consumed.changes) !== 1) throw new CaseArchiveError('归档预览已被其他操作使用，请重新核对。', 409, 'ARCHIVE_PREVIEW_USED');
-    updated = updateCaseProfile(caseId, {
+    updated = updateArchiveProfileGuarded(caseId, {
       workStatus: 'archived',
       workStatusManuallySet: true,
       archiveNo,
       archivedAt
-    });
-    if (!updated) throw new CaseArchiveError('案件不存在', 404, 'CASE_NOT_FOUND');
+    }, profile);
     db.prepare(`INSERT INTO case_archives(archive_no,case_id,checklist_digest,location,snapshot_json,created_at,status)
       VALUES (?,?,?,?,?,?, 'archived')`).run(archiveNo, caseId, checklistDigest, location, JSON.stringify(snapshot), archivedAt);
     const result: CaseArchiveConfirmResult = {
@@ -337,13 +351,12 @@ export function reopenCaseArchive(caseId: string, input: {
     const changed = db.prepare("UPDATE case_archives SET status='reopened', reopened_at=?, reopen_reason=? WHERE archive_no=? AND status='archived'")
       .run(now, reason, archiveNo);
     if (Number(changed.changes) !== 1) throw new CaseArchiveError('归档记录状态已变化，拒绝重复重开。', 409, 'ARCHIVE_STATE_CHANGED');
-    updated = updateCaseProfile(caseId, {
+    updated = updateArchiveProfileGuarded(caseId, {
       workStatus: 'active',
       workStatusManuallySet: true,
       archiveNo: undefined,
       archivedAt: undefined
-    });
-    if (!updated) throw new CaseArchiveError('案件不存在', 404, 'CASE_NOT_FOUND');
+    }, row.profile);
     const snapshot = JSON.parse(record.snapshot_json) as CaseArchiveChecklist['snapshot'];
     const result: CaseArchiveConfirmResult = {
       caseId,

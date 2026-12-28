@@ -16,28 +16,33 @@ import {
 } from 'docx';
 import type { CaseDocument, CaseProfile } from '@litigation/shared';
 import { computeSha256, getUniqueFilePath, resolveSafeCasePath } from './caseManager.js';
+import { prepareEvidenceList } from './modules/caseAnalysis/evidenceRegistration.js';
 import { saveDocumentPages, upsertDocument } from './db.js';
 import {
   PURPOSE_PLACEHOLDER,
   formatEvidenceSource,
-  normalizeEvidenceListEntries,
-  type EvidenceListEntry,
   type EvidenceListEntryInput
 } from './evidenceListRules.js';
 
 // 证据目录条目结构由规则模块统一定义（导出路由 / 对话工具 / 本生成器共用同一套字段）。
 export type { EvidenceListEntry } from './evidenceListRules.js';
 
-export async function generateEvidenceListDocx(params: {
+interface EvidenceListParams {
   caseId: string;
   rootPath: string;
   profile: CaseProfile;
   entries: EvidenceListEntryInput[];
+  documentIds?: string[];
   title?: string;
-}): Promise<CaseDocument> {
+}
+
+export async function generateEvidenceListDocx(params: EvidenceListParams): Promise<CaseDocument> {
+  return (await exportEvidenceList(params)).document;
+}
+
+export async function exportEvidenceList(params: EvidenceListParams) {
   const { caseId, rootPath, profile } = params;
-  // DOCX 生成前统一过一遍规则模块：补编号、判来源、核页数、归一证明目的，避免调用方各自拼装。
-  const entries = normalizeEvidenceListEntries(params.entries);
+  const { entries, verifyBeforeWrite } = await prepareEvidenceList(caseId, rootPath, params.entries, params.documentIds);
   const docTitle = params.title || '证 据 清 单';
   const ourPartyNames = profile.ourParties.map((p) => p.name).join('、') || '我方当事人';
   const nowDate = new Date();
@@ -160,6 +165,7 @@ export async function generateEvidenceListDocx(params: {
   });
 
   const buffer = await Packer.toBuffer(doc);
+  verifyBeforeWrite();
   const folderPath = '05_办案工作底稿/01_证据目录与清单';
   const targetDirAbs = resolveSafeCasePath(rootPath, folderPath);
   fs.mkdirSync(targetDirAbs, { recursive: true });
@@ -204,5 +210,5 @@ export async function generateEvidenceListDocx(params: {
   ].join('\n');
   saveDocumentPages(caseId, docId, [{ pageNumber: 1, text: plainText }]);
 
-  return record;
+  return { document: record, entries };
 }

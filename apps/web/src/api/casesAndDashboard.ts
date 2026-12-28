@@ -10,6 +10,7 @@ import type {
   RelocateCaseResult,
   CaseDocument,
   CaseProfile,
+  CaseProfileWriteCondition,
   CaseWorkStatus,
   CaseCommandRoute,
   ContractReviewCandidate,
@@ -115,6 +116,8 @@ export const casesAndDashboardApi = {
   createDemoCase: () => req<{ profile: CaseProfile; rootPath: string }>('/api/cases/demo', { method: 'POST' }),
   getCase: (caseId: string) =>
     req<{ profile: CaseProfile; rootPath: string; documents: CaseDocument[] }>(`/api/cases/${encodeURIComponent(caseId)}`),
+  getCaseDirectory: (caseId: string) =>
+    req<{ profile: CaseProfile; rootPath: string; directoryToken: string }>(`/api/cases/${encodeURIComponent(caseId)}/directory`),
   getCaseArchive: (caseId: string) =>
     req<{ checklist: import('@litigation/shared').CaseArchiveChecklist; latestArchive: import('@litigation/shared').CaseArchiveRecord | null }>(
       `/api/cases/${encodeURIComponent(caseId)}/formal-archive`
@@ -134,14 +137,15 @@ export const casesAndDashboardApi = {
       `/api/cases/${encodeURIComponent(caseId)}/formal-archive/reopen`,
       { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }
     ),
-  updateCaseProfile: (caseId: string, patch: Partial<CaseProfile>, options?: { confirmRemovedParties?: string[] }) =>
+  updateCaseProfile: (
+    caseId: string,
+    patch: Partial<CaseProfile>,
+    conditionOrOptions?: Partial<CaseProfileWriteCondition> & { confirmRemovedParties?: string[] }
+  ) =>
     req<{ profile: CaseProfile }>(`/api/cases/${encodeURIComponent(caseId)}/profile`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ...patch,
-        ...(options?.confirmRemovedParties ? { confirmRemovedParties: options.confirmRemovedParties } : {})
-      })
+      body: JSON.stringify({ ...patch, ...conditionOrOptions })
     }),
   updateCaseWorkStatus: (caseId: string, workStatus: CaseWorkStatus) =>
     req<{ profile: CaseProfile; rootPath: string }>(`/api/cases/${encodeURIComponent(caseId)}/status`, {

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   STYLE_AUTHORS_STORAGE_KEY,
+  ensureStyleAuthor,
   loadStyleAuthors,
   parseStyleAuthors,
   saveStyleAuthors,
@@ -119,4 +120,47 @@ test('显式保存成功分别写入作者和 active，读取可恢复', () => {
   assert.deepEqual(saveStyleAuthors(storage, state), { ok: true, sessionOnly: false });
   assert.equal(storage.writes, 2);
   assert.deepEqual(loadStyleAuthors(storage, { createId: () => fallback }), { ...state, readError: false });
+});
+
+test('首次明确保存才补记默认作者，重复保存不改动已有作者和选择', () => {
+  const storage = new MemoryStorage();
+  const state = loadStyleAuthors(storage, { createId: () => a });
+  assert.equal(storage.writes, 0);
+  ensureStyleAuthor(storage, state);
+  assert.equal(storage.data.get(STYLE_AUTHORS_STORAGE_KEY + '.active'), a);
+  assert.equal(loadStyleAuthors(storage, { createId: () => b }).activeId, a);
+  ensureStyleAuthor(storage, state);
+  assert.equal(storage.writes, 2);
+});
+
+test('存储损坏、其他窗口先保存、读写失败时不静默覆盖或继续保存孤立版本', () => {
+  const state = { authors: [{ id: a, name: '我的风格' }], activeId: a };
+  for (const raw of ['{', '{}', '[null]', JSON.stringify([{ id: b, name: '乙' }])]) {
+    const storage = new MemoryStorage();
+    storage.data.set(STYLE_AUTHORS_STORAGE_KEY, raw);
+    assert.throws(() => ensureStyleAuthor(storage, state), /未覆盖/);
+    assert.equal(storage.data.get(STYLE_AUTHORS_STORAGE_KEY), raw);
+    assert.equal(storage.writes, 0);
+  }
+  for (const key of ['failRead', 'failWrite', 'failActiveWrite'] as const) {
+    const storage = new MemoryStorage();
+    storage[key] = true;
+    assert.throws(() => ensureStyleAuthor(storage, state), /无法读取|尚未保存/);
+    storage[key] = false;
+    ensureStyleAuthor(storage, state);
+    assert.equal(storage.data.get(STYLE_AUTHORS_STORAGE_KEY + '.active'), a);
+  }
+  const orphan = new MemoryStorage();
+  orphan.data.set(STYLE_AUTHORS_STORAGE_KEY + '.active', b);
+  assert.throws(() => ensureStyleAuthor(orphan, state), /未覆盖/);
+  assert.equal(orphan.writes, 0);
+});
+
+test('作者名称上限与读回一致', () => {
+  const storage = new MemoryStorage();
+  const state = (n: number) => ({ authors: [{ id: a, name: '甲'.repeat(n) }], activeId: a });
+  assert.equal(saveStyleAuthors(storage, state(81)).ok, false);
+  assert.equal(storage.writes, 0);
+  assert.equal(saveStyleAuthors(storage, state(80)).ok, true);
+  assert.deepEqual(loadStyleAuthors(storage).authors, state(80).authors);
 });

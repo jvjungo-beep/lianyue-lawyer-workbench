@@ -1,3 +1,10 @@
+import { prepareLendingTrial, trialSchema } from '../modules/drafting/lendingTrialPlan.js';
+import { generateLendingTrial } from '../modules/drafting/lendingTrial.js';
+import { lendingRuleSchema, previewLendingRules } from '../modules/drafting/lendingRulePlan.js';
+import { generateLendingRuleWord } from '../modules/drafting/lendingRuleWord.js';
+import { readRehearsalWord, rehearsalInputSchema, runRehearsal } from '../modules/drafting/lendingRehearsal.js';
+import { reviewRehearsal } from '../modules/drafting/lendingRehearsalReview.js';
+import { rehearsalStore } from '../modules/drafting/lendingRehearsalStore.js';
 import { registerStyles } from '../modules/drafting/styleLibrary.js';
 import { registerTemplateCenter } from '../modules/drafting/templateRoutes.js';
 import type { FastifyInstance } from 'fastify';
@@ -10,16 +17,17 @@ import { getCaseRow, getDocument, getDocumentPages, listDocuments } from '../db.
 import { parseDocumentForUse } from '../documentAccess.js';
 import { QWEN_REASONING_EFFORTS } from '@litigation/shared';
 import { resolveChatModel, createModelClient, getModelRequestDefaults, MODEL_TASK_TIMEOUT_MS } from '../modelProvider.js';
-import { draftStore, internalWord, privateDir, fail } from '../modules/drafting/index.js';
+import { draftStore, internalWord, materialExcerpt, privateDir, fail } from '../modules/drafting/index.js';
 import { buildDraftingSourceExcerpt, type DraftingSourceRange } from '../modules/drafting/sourceExcerpt.js';
 
 const scope = z.string().max(180);
 const key = z.object({ scope, id: z.string().uuid(), version: z.number().int().nonnegative() });
-const body = z.string().trim().min(1).max(50000);
+const letterBodyLimit = 50000;
+const body = z.string().trim().min(1).max(letterBodyLimit);
 const text = z.string().max(30000);
 const draft = z
   .object({
-    body: z.string().max(50000),
+    body: z.string().max(letterBodyLimit),
     sender: text,
     recipient: text,
     total: text,
@@ -27,16 +35,25 @@ const draft = z
     term: text,
     facts: text,
     lawyer: text,
+    lawyerId: z.string().max(180),
     firm: text,
     date: text,
     tone: text,
     sources: z.array(z.object({ name: text, text })).max(12),
-    protectedLines: z.array(text).max(1000),
+    // 每条非空保护行至少一个字符，行间至少一个换行符。
+    protectedLines: z.array(z.string().max(letterBodyLimit)).max(Math.ceil(letterBodyLimit / 2)),
     confirmed: z.boolean(),
   })
   .partial()
   .required({ body: true })
-  .strict();
+  .strict()
+  .refine(({ body, protectedLines }) => {
+    // 保持旧请求兼容。只为实际正文中不重复的完整手改行扩展容量。
+    if (!protectedLines || (protectedLines.length <= 1000 && protectedLines.every(line => line.length <= 30000)))
+      return true;
+    const lines = new Set(body.split('\n'));
+    return protectedLines.every(line => line.length > 0 && lines.delete(line));
+  });
 function checked<T extends z.ZodTypeAny>(schema: T, data: unknown): z.output<T> {
   const result = schema.safeParse(data);
   if (!result.success) fail('请检查输入、材料大小或请求类型');
@@ -52,13 +69,87 @@ function template() {
   if (!fs.lstatSync(file).isFile()) fail('模板路径异常');
   return fs.readFileSync(file);
 }
+function excerpt(pages: { pageNumber: number; text: string }[]) {
+  const full = pages
+    .filter((p) => p.text.trim())
+    .map((p) => '〔第 ' + p.pageNumber + ' 页〕 ' + p.text)
+    .join('\n');
+  if (!full) fail('无可用文字层，请先在案卷中完成识别或手动填写。');
+  return materialExcerpt(full);
+}
+function registerLendingRehearsal(app: FastifyInstance) {
+  const base = '/api/drafting/lending-rehearsal/';
+  const id = z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+  const key = z.object({ id }).strict();
+  const save = z.object({ operationId: id, input: rehearsalInputSchema }).strict();
+  const replay = z.object({ operationId: id, id }).strict();
+  // 沿用本次服务已观察到的目录身份。两次请求之间原目录失联或被替换时拒绝新写。
+  let current: { root: string; store: ReturnType<typeof rehearsalStore> } | undefined;
+  function store() {
+    const root = runtimeConfig.caseStorageRoot;
+    if (current?.root !== root) current = { root, store: rehearsalStore(root) };
+    return current.store;
+  }
+  for (const action of ['preview', 'save', 'replay', 'list', 'read', 'word'] as const) {
+    app.post(base + action, { bodyLimit: 2048 }, async (req, reply) => {
+      reply.header('Cache-Control', 'no-store');
+      try {
+        switch (action) {
+          case 'preview': return reviewRehearsal(checked(rehearsalInputSchema, req.body));
+          case 'list':
+            checked(z.object({}).strict(), req.body);
+            return store().list();
+          case 'read': return store().read(checked(key, req.body).id).record;
+          case 'save': return runRehearsal(store(), checked(save, req.body));
+          case 'replay': return runRehearsal(store(), checked(replay, req.body));
+          case 'word': {
+            const { id } = checked(key, req.body);
+            const bytes = readRehearsalWord(store(), id);
+            return reply.header('Content-Disposition', 'attachment; filename="virtual-rehearsal-' + id + '.docx"')
+              .type('application/vnd.openxmlformats-officedocument.wordprocessingml.document').send(bytes);
+          }
+        }
+      } catch (error) {
+        const status = (error as { statusCode?: number }).statusCode;
+        if (status === 400 || status === 404 || status === 409 || status === 422) throw error;
+        if (action === 'preview') fail('虚拟来源核对失败，请重新核对。', 500);
+        fail('本机版本目录不可用或记录校验失败，请检查原存储位置。', 503);
+      }
+    });
+  }
+}
 function parseSourceRange(raw: unknown): DraftingSourceRange | undefined {
   return raw === 'tail' ? 'tail' : raw === 'head' ? 'head' : undefined;
 }
 export function registerDraftingRoutes(app: FastifyInstance) {
   registerTemplateCenter(app);
   registerStyles(app);
+  registerLendingRehearsal(app);
   const base = '/api/drafting/';
+  app.post(base + 'lending-rules/preview', { bodyLimit: 1024 }, async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    return previewLendingRules(checked(lendingRuleSchema, req.body));
+  });
+  app.post(base + 'lending-rules', { bodyLimit: 1024 }, async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const input = checked(lendingRuleSchema, req.body);
+    const preview = previewLendingRules(input);
+    if (preview.issues.length) fail(preview.issues.map(issue => issue.message).join(''), 422);
+    const word = generateLendingRuleWord(input, preview);
+    return reply.header('Content-Disposition', 'attachment; filename="virtual-lending-rules.docx"')
+      .type('application/vnd.openxmlformats-officedocument.wordprocessingml.document').send(word);
+  });
+  app.post(base + 'lending-trial/preview', { bodyLimit: 1024 }, async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    return prepareLendingTrial(checked(trialSchema, req.body)).preview;
+  });
+  app.post(base + 'lending-trial', { bodyLimit: 1024 }, async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const word = generateLendingTrial(checked(trialSchema, req.body));
+    return reply.header('Content-Disposition', 'attachment; filename="virtual-lending-trial.docx"')
+      .type('application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+      .send(word);
+  });
   app.post(base + 'list', async (req) => {
     const id = checked(z.object({ scope }), req.body).scope;
     const db = store(id);

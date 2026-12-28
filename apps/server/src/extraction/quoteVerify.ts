@@ -21,6 +21,8 @@ export interface QuoteInput {
 
 export interface VerifiedQuote {
   field: string;
+  /** 提取方指定了对应值时保留绑定，供多值字段逐项核对。 */
+  value?: string;
   source: string;
   quote: string;
   /** 命中窗口所在物理页码。 */
@@ -127,6 +129,7 @@ export function verifyQuotes(
         const endRaw = map[endIndex];
         hit = {
           field,
+          value,
           source,
           quote: String(rawQuote).trim().slice(0, 300),
           pageNumber: window.pageNumber,

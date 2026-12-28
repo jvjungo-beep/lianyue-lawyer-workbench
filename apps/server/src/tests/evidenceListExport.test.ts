@@ -22,7 +22,7 @@ process.env.CASE_STORAGE_ROOT = storageRoot;
 
 const { createApp } = await import('../index.js');
 const { closeAllCaseWatchers, createNewCase } = await import('../caseManager.js');
-const { upsertDocument } = await import('../db.js');
+const { getDocumentPages, listDocuments, upsertDocument } = await import('../db.js');
 const {
   EVIDENCE_LIST_FIELDS,
   EVIDENCE_LIST_SKILL_PATH,
@@ -72,7 +72,7 @@ function seedCaseWithDocuments(caseName: string, docs: SeedDoc[]) {
       ext: path.extname(doc.fileName).toLowerCase(),
       mimeType: 'application/octet-stream',
       sizeBytes: fs.statSync(absPath).size,
-      sha256: crypto.createHash('sha256').update(relPath).digest('hex'),
+      sha256: crypto.createHash('sha256').update(fs.readFileSync(absPath)).digest('hex'),
       pageCount: doc.pageCount ?? 1,
       parseStatus: 'ready',
       docType: doc.docType,
@@ -352,9 +352,178 @@ test('显式选材按目录判定我方/对方/法院来源，手工条目也走
   assert.ok(manualText.includes('证明被告已付款1380万元'));
 });
 
+test('默认选材区分子目录和同前缀旁支，显式选材保留角色，非法小数页数用占位值', async () => {
+  const seeded = seedCaseWithDocuments('目录边界', [
+    { folderPath: OUR_EVIDENCE_FOLDER + '/附件', fileName: '应收录.pdf' },
+    { folderPath: OUR_EVIDENCE_FOLDER + '-不提交', fileName: '旁支.pdf' },
+    { folderPath: '02_我方提交材料-备查', fileName: '对方留存.pdf', partyRole: 'opponent' },
+    { folderPath: '03_对方提交材料-备查', fileName: '我方留存.pdf', partyRole: 'ours' }
+  ]);
+  const defaults = await exportEvidenceList(seeded.caseId, {});
+  assert.equal(defaults.statusCode, 200);
+  assert.deepEqual(defaults.json().entries.map((entry: { name: string }) => entry.name), ['应收录']);
+  const text = await readDocxText(path.join(seeded.rootPath, defaults.json().document.relPath));
+  assert.match(text, /应收录/);
+  assert.doesNotMatch(text, /旁支|不提交/);
+  const explicit = await exportEvidenceList(seeded.caseId, { documentIds: seeded.ids.slice(2) });
+  assert.equal(explicit.statusCode, 200);
+  assert.deepEqual(explicit.json().entries.map((entry: { source: string }) => entry.source), ['对方', '我方']);
+  const manual = await exportEvidenceList(seeded.caseId, {
+    entries: [{ name: '小数', pageCount: 3.8 }, { name: '正整数', pageCount: '4' }]
+  });
+  assert.deepEqual(manual.json().entries.map((entry: { pageCount: number }) => entry.pageCount), [1, 4]);
+});
+
 test('本案没有我方证据材料时返回 400，不生成空清单', async () => {
   const created = createNewCase({ caseName: '无证据材料案' });
   const response = await exportEvidenceList(created.profile.caseId, {});
   assert.equal(response.statusCode, 400);
   assert.match(response.json().error as string, /尚无我方证据材料/);
+  assert.match(response.json().error, /已登记/);
+});
+
+test('清单只核验本次登记件的实际大小和摘要，原路径等长替换同样须重新登记', async () => {
+  const { caseId, rootPath, ids } = seedCaseWithDocuments('合成清单换件', [
+    { folderPath: OUR_EVIDENCE_FOLDER, fileName: '甲收据.txt', pageCount: 1 },
+    { folderPath: OUR_EVIDENCE_FOLDER + '-备查', fileName: '乙回单.txt', pageCount: 2 }
+  ]);
+  const original = listDocuments(caseId).find(doc => doc.id === ids[0])!;
+  const absPath = path.join(rootPath, original.relPath);
+  const before = fs.readFileSync(absPath, 'utf8');
+  const sameLength = before.replace('甲', '丙');
+  assert.equal(Buffer.byteLength(sameLength), original.sizeBytes);
+  for (const bytes of [sameLength, before + '补充页']) {
+    fs.writeFileSync(absPath, bytes);
+    for (const payload of [{}, { documentIds: [ids[0]] }, { entries: [{ docId: ids[0], name: '甲收据' }] }]) {
+      const denied = await exportEvidenceList(caseId, payload);
+      assert.equal(denied.statusCode, 409, denied.body);
+      assert.match(denied.json().error, /甲收据.*重新登记.*重新选择/);
+    }
+    assert.equal(listDocuments(caseId).length, 2);
+  }
+  const selected = await exportEvidenceList(caseId, { documentIds: [ids[1]] });
+  assert.equal(selected.statusCode, 200, selected.body);
+  assert.equal(selected.json().entries[0].pageCount, 2);
+  const manual = await exportEvidenceList(caseId, { entries: [{ name: '手填证明' }] });
+  assert.equal(manual.statusCode, 200, manual.body);
+  const bytes = fs.readFileSync(absPath);
+  upsertDocument({ ...original, pageCount: 3, sizeBytes: bytes.length,
+    sha256: crypto.createHash('sha256').update(bytes).digest('hex') });
+  const fresh = await exportEvidenceList(caseId, {});
+  assert.equal(fresh.statusCode, 200, fresh.body);
+  const { document: doc, entries } = fresh.json();
+  assert.equal(entries[0].pageCount, 3);
+  for (const text of [await readDocxText(path.join(rootPath, doc.relPath)), getDocumentPages(doc.id)[0].text]) {
+    assert.match(text, /甲收据[\s\S]*3/);
+  }
+});
+
+test('移动登记件后只拦截涉及旧路径的清单，重选、手填和恢复原件后均可出件', async () => {
+  const ours = OUR_EVIDENCE_FOLDER;
+  const sibling = ours + '-不提交';
+  const { caseId, rootPath, ids } = seedCaseWithDocuments('合成证据移件', [
+    { folderPath: ours + '/附件', fileName: '甲收据.txt' },
+    { folderPath: sibling, fileName: '乙回单.txt' }
+  ]);
+  const oldRel = ours + '/附件/甲收据.txt';
+  const moved = path.join(rootPath, sibling, '甲收据.txt');
+  fs.renameSync(path.join(rootPath, oldRel), moved);
+  fs.writeFileSync(path.join(rootPath, ours, '新增未登记.txt'), '合成记录');
+  for (const payload of [{}, { documentIds: ids }]) {
+    const denied = await exportEvidenceList(caseId, payload);
+    assert.equal(denied.statusCode, 409, denied.body);
+    assert.match(denied.json().error, /甲收据.*登记.*重新选择/);
+  }
+  assert.equal(listDocuments(caseId).length, 2);
+  const selected = await exportEvidenceList(caseId, { documentIds: [ids[1], ids[1]] });
+  assert.equal(selected.statusCode, 200, selected.body);
+  assert.equal(selected.json().entries.length, 1);
+  const doc = selected.json().document;
+  for (const text of [await readDocxText(path.join(rootPath, doc.relPath)), getDocumentPages(doc.id)[0].text]) {
+    assert.match(text, /乙回单/);
+    assert.doesNotMatch(text, /甲收据|新增未登记/);
+  }
+  const manual = await exportEvidenceList(caseId, { entries: [{ name: '手填证明' }] });
+  assert.equal(manual.statusCode, 200, manual.body);
+  fs.renameSync(moved, path.join(rootPath, oldRel));
+  const restored = await exportEvidenceList(caseId, {});
+  assert.equal(restored.statusCode, 200, restored.body);
+  assert.deepEqual(restored.json().entries.map((entry: { relPath: string }) => entry.relPath), [oldRel]);
+});
+
+test('M6-50 别名与顶层选件同路径须核登记，混合手填和未选坏件不误绑', async () => {
+  const { caseId, rootPath, ids } = seedCaseWithDocuments('合成明确身份', [
+    { folderPath: OUR_EVIDENCE_FOLDER, fileName: '甲件.txt', pageCount: 4 },
+    { folderPath: OUR_EVIDENCE_FOLDER, fileName: '乙件.txt', pageCount: 6 }
+  ]);
+  const [a, b] = ids;
+  const relPath = OUR_EVIDENCE_FOLDER + '/甲件.txt';
+  fs.appendFileSync(path.join(rootPath, OUR_EVIDENCE_FOLDER, '乙件.txt'), '换件');
+  const send = (entries: object[], documentIds?: string[]) => exportEvidenceList(caseId, { entries, documentIds });
+  const old = { relPath, pageCount: 2 };
+  const baseline = listDocuments(caseId).length;
+  const alias = await send([{ ...old, documentId: a }]);
+  assert.equal(alias.statusCode, 409);
+  const { version } = alias.json().currentRegistration;
+  assert.equal((await send([old], [a])).statusCode, 409);
+  assert.equal((await send([{ ...old, relPath: relPath.replaceAll('/', '\\') }], [a])).statusCode, 409);
+  for (const row of [{ docId: a, documentId: b }, { documentId: '' }, { documentId: null },
+    { documentId: 5 }, { documentIds: [a] }, { documentId: a, relPath: '其他/甲件.txt' }]) {
+    assert.equal((await send([row])).statusCode, 400);
+  }
+  assert.equal(listDocuments(caseId).length, baseline);
+  const mixed = await send([
+    { name: '手填', pageCount: 7 }, { name: '同名异目录', relPath: '其他/甲件.txt', pageCount: 9 },
+    { name: '甲登记', relPath }, { documentId: a, docId: a }, { ...old, pageCountOverrideFor: version }
+  ], [a, a]);
+  assert.equal(mixed.statusCode, 200, mixed.body);
+  const { entries, document } = mixed.json();
+  assert.deepEqual(entries.map((e: { pageCount: number }) => e.pageCount), [7, 9, 4, 4, 2]);
+  assert.deepEqual(entries.map((e: { docId?: string }) => e.docId), [undefined, undefined, a, a, a]);
+  assert.match(await readDocxText(path.join(rootPath, document.relPath)), /甲登记\s+我方｜复印件（核对原件）\s+4/);
+  assert.equal((await send([old])).statusCode, 200); // 未选任何登记件，仅为手填回查路径。
+  assert.equal((await send([{ pageCount: 7 }], [b])).statusCode, 200);
+  assert.equal((await send([{ documentId: b }])).statusCode, 409);
+});
+
+test('M6-50 混合条目的省略页数取本案当前登记，手工覆盖限于指定版', async () => {
+  const { caseId, rootPath, ids } = seedCaseWithDocuments('合成清单登记页数', [
+    { folderPath: OUR_EVIDENCE_FOLDER, fileName: '乙回单.txt', pageCount: 2 }
+  ]);
+  const original = listDocuments(caseId).find(doc => doc.id === ids[0])!;
+  const current = { ...original, pageCount: 3 };
+  upsertDocument(current);
+  const manual = { name: '手填', purpose: '合成', pageCount: '3.8' };
+  const item = { name: '登记回单', docId: original.id, purpose: '合成' };
+  const send = (fields: object) => exportEvidenceList(caseId, { entries: [manual, { ...item, ...fields }] });
+  const check = async (response: Awaited<ReturnType<typeof send>>, pages: number) => {
+    assert.equal(response.statusCode, 200, response.body);
+    const { document, entries } = response.json();
+    assert.deepEqual(entries.map((e: { pageCount: number }) => e.pageCount), [1, pages]);
+    assert.equal(entries[1].relPath, original.relPath);
+    const word = await readDocxText(path.join(rootPath, document.relPath));
+    assert.match(word, new RegExp('登记回单\\s+我方｜复印件（核对原件）\\s+' + pages + '\\s+合成'));
+    assert.ok(getDocumentPages(document.id)[0].text.includes(`| ${pages}页 | 合成 | ${original.relPath}`));
+  };
+  await check(await send({}), 3);
+  await check(await send({ pageCount: '3', relPath: original.relPath }), 3);
+  const before = listDocuments(caseId).length;
+  const stale = await send({ pageCount: 2 });
+  assert.equal(stale.statusCode, 409);
+  const { pageCount, version } = stale.json().currentRegistration;
+  assert.equal(pageCount, 3);
+  assert.ok(version);
+  const other = seedCaseWithDocuments('他案', [{ folderPath: OUR_EVIDENCE_FOLDER, fileName: '乙回单.txt' }]);
+  for (const fields of [{ docId: other.ids[0] }, { relPath: '他处/乙回单.txt' }, { pageCount: 1.5, pageCountOverrideFor: version }]) {
+    assert.equal((await send(fields)).statusCode, 400);
+  }
+  assert.equal(listDocuments(caseId).length, before);
+  const override = { pageCount: 2, pageCountOverrideFor: version };
+  await check(await send(override), 2);
+  upsertDocument({ ...current, pageCount: 4 });
+  const changed = await send(override);
+  assert.equal(changed.statusCode, 409);
+  assert.equal(changed.json().currentRegistration.pageCount, 4);
+  assert.notEqual(changed.json().currentRegistration.version, version);
+  await check(await send({}), 4);
 });

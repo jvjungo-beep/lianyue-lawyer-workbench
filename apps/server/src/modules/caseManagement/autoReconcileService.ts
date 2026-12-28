@@ -10,13 +10,14 @@ import type {
   CaseWorkStatus
 } from '@litigation/shared';
 import { isUnarchivedFolderPath, isUnmountedMacVolume, runtimeConfig } from '../../config.js';
-import { getCaseRow, getDb, saveCaseRow } from '../../db.js';
+import { getCaseRow, getDb, saveCaseRow, syncCaseDirectoryRegistrationFromPath } from '../../db.js';
 import { applyBusinessCategoryRules } from '../../businessCategoryRules.js';
 import { getPortableId } from '../../caseIdentity.js';
 import {
   hasExplicitActiveCaseMarker,
   hasExplicitClosedCaseMarker,
   hasExplicitUnacceptedCaseMarker,
+  isFormallyArchivedProfile,
   STAGE_BY_CATEGORY
 } from '../../caseFolderMarkers.js';
 import { caseEvents, persistCaseProfile, resetCaseWatcher } from '../../caseManager.js';
@@ -166,7 +167,7 @@ export function parseAutoCategoryTag(folderName: string): {
 }
 
 export function deriveFolderNamingClassification(
-  profile: Pick<CaseProfile, 'caseName' | 'businessCategory' | 'stage' | 'workStatus' | 'workStatusManuallySet'>,
+  profile: Pick<CaseProfile, 'caseName' | 'businessCategory' | 'stage' | 'workStatus' | 'workStatusManuallySet' | 'archiveNo' | 'archivedAt'>,
   rootPath: string
 ): {
   category?: CaseBusinessCategory;
@@ -185,22 +186,23 @@ export function deriveFolderNamingClassification(
   const closed = hasExplicitClosedCaseMarker(rootPath);
   const hasUnaccepted = hasExplicitUnacceptedCaseMarker(rootPath);
   const hasActive = hasExplicitActiveCaseMarker(rootPath);
+  const formallyArchived = isFormallyArchivedProfile(profile);
   let stage: string | undefined;
   let workStatus: CaseWorkStatus | undefined;
   if (closed) {
     // 母文件夹标记优先于人工状态：已结案容器下的所有子文件夹都是结案待归档。
     stage = '已结案';
-    workStatus = 'pending_archive';
+    workStatus = formallyArchived ? undefined : 'pending_archive';
   } else if (hasUnaccepted) {
     // 未收案母文件夹下的所有子文件夹都应准备立案，不能被人工状态或旧元数据留作在办。
     if (profile.stage === '已结案') {
       stage = STAGE_BY_CATEGORY[category || profile.businessCategory || 'civil'] || '诉讼/仲裁';
     }
-    workStatus = 'preparing';
+    workStatus = formallyArchived ? undefined : 'preparing';
   } else if (profile.stage === '已结案') {
     stage = STAGE_BY_CATEGORY[category || profile.businessCategory || 'civil'] || '诉讼/仲裁';
-    workStatus = profile.workStatusManuallySet ? undefined : 'active';
-  } else if (!profile.workStatusManuallySet) {
+    workStatus = profile.workStatusManuallySet || formallyArchived ? undefined : 'active';
+  } else if (!profile.workStatusManuallySet && !formallyArchived) {
     if (hasActive) workStatus = 'active';
     else if (profile.workStatus === 'pending_archive' || profile.workStatus === 'preparing') workStatus = 'active';
   }
@@ -214,6 +216,7 @@ export function deriveFolderNamingClassification(
 
 function applyClassification(profile: CaseProfile, rootPath: string): { changed: boolean; warnings: string[] } {
   const next = deriveFolderNamingClassification(profile, rootPath);
+  const formallyArchived = isFormallyArchivedProfile(profile);
   let changed = false;
   if (next.category && profile.businessCategory !== next.category) {
     profile.businessCategory = next.category;
@@ -223,13 +226,13 @@ function applyClassification(profile: CaseProfile, rootPath: string): { changed:
     profile.stage = next.stage;
     changed = true;
   }
-  if (next.workStatus && profile.workStatus !== next.workStatus) {
+  if (next.workStatus && !formallyArchived && profile.workStatus !== next.workStatus) {
     profile.workStatus = next.workStatus;
     changed = true;
   }
   // 已结案/未收案母文件夹决定的状态不是人工状态；清掉旧人工标记，
-  // 以便案卷移出母文件夹后能按新目录自动恢复在办。
-  if ((hasExplicitClosedCaseMarker(rootPath) || hasExplicitUnacceptedCaseMarker(rootPath)) && profile.workStatusManuallySet) {
+  // 以便案卷移出母文件夹后能按新目录自动恢复在办。正式归档不受目录标记降级。
+  if ((hasExplicitClosedCaseMarker(rootPath) || hasExplicitUnacceptedCaseMarker(rootPath)) && profile.workStatusManuallySet && !formallyArchived) {
     profile.workStatusManuallySet = false;
     changed = true;
   }
@@ -516,11 +519,21 @@ function checkExistingRootIdentity(row: CaseRow): { ok: boolean; reason?: string
   const expected = Array.from(new Set([row.id, getPortableId(row.id)].filter((value): value is string => Boolean(value))));
   const marker = readCaseIdentityMarker(row.root_path);
   if (marker.state === 'ok') {
-    if (expected.includes(marker.marker.portableCaseId)) return { ok: true };
-    return {
-      ok: false,
-      reason: `当前目录案件标识属于另一案件（${marker.marker.portableCaseId}），与登记不一致，保留登记并等待人工核对`
-    };
+    if (!expected.includes(marker.marker.portableCaseId)) {
+      return {
+        ok: false,
+        reason: `当前目录案件标识属于另一案件（${marker.marker.portableCaseId}），与登记不一致，保留登记并等待人工核对`
+      };
+    }
+    // 标识已核回本机绑定，但元数据写着另一个有效可移植身份：属于异案旧档污染，不自动覆盖，待人工核对。
+    const diskId = portableIdFromProfile(readPortableCaseMetadata(row.root_path)?.profile);
+    if (diskId && !expected.includes(diskId)) {
+      return {
+        ok: false,
+        reason: `当前目录案件元数据身份属于另一案件（${diskId}），与登记不一致，保留登记并等待人工核对`
+      };
+    }
+    return { ok: true };
   }
   if (marker.state === 'invalid') {
     return { ok: false, reason: `当前目录案件标识损坏（${marker.error}），保留登记并等待人工核对` };
@@ -566,6 +579,8 @@ function updateProfileFromFolderNaming(
     if (Number(updated.changes) !== 1) {
       return { change: null, pendingReason: '案件位置或映射版本已被其他窗口修改，未自动重定位' };
     }
+    // 同卷改名实体不变；跨卷/复制搬迁到新实体后同步本机目录登记，B 目录守卫继续按新实体核对。
+    syncCaseDirectoryRegistrationFromPath(caseId, targetPath);
   }
   const current = getCaseRow(caseId);
   if (!current) return { change: null, pendingReason: '案件登记已不存在，未自动重定位' };

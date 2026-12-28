@@ -1,5 +1,4 @@
 import type { FastifyInstance } from 'fastify';
-import fs from 'node:fs';
 import { CONTRACT_REVIEW_MODULE } from '../modules/contractReview/index.js';
 import {
   ContractReviewError,
@@ -109,7 +108,7 @@ export function registerContractReviewRoutes(app: FastifyInstance): void {
         .header('X-Content-Type-Options', 'nosniff')
         .header('Cache-Control', 'no-store')
         .header('X-Contract-Artifact-Sha256', download.sha256)
-        .send(fs.readFileSync(download.absPath));
+        .send(download.bytes);
     } catch (error) {
       if (error instanceof ContractReviewError) return reply.code(error.statusCode).send({ error: error.message, code: error.code });
       return reply.code(500).send({ error: `下载合同审查成果失败：${error instanceof Error ? error.message : String(error)}` });
@@ -187,6 +186,7 @@ export function registerContractReviewRoutes(app: FastifyInstance): void {
         const result = await convertTempProject(req.params.id, {
           mode: body.mode as ContractReviewConversionRequest['mode'],
           caseId: typeof body.caseId === 'string' ? body.caseId : undefined,
+          expectedDirectory: body.expectedDirectory,
           caseName: typeof body.caseName === 'string' ? body.caseName : undefined,
           confirm: body.confirm as true,
           operationId: typeof body.operationId === 'string' ? body.operationId : undefined,

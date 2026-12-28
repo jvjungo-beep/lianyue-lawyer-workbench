@@ -35,6 +35,14 @@ export interface ReadPortableMetadataResult {
 
 export type PortableMetadataFileState = 'missing' | 'ok' | 'invalid';
 
+// 目录改名或增加文件不改变身份。绝对路径不作为归属依据，也不写入同步文件。
+export function directoryIdentity(dir: string): string {
+  const stat = fs.statSync(dir, { bigint: true });
+  if (!stat.isDirectory()) throw new Error('保存位置不是目录');
+  const key = [String(stat.dev), String(stat.ino), String(stat.birthtimeNs)];
+  return crypto.createHash('sha256').update(JSON.stringify(key)).digest('hex');
+}
+
 export function portableMetadataPath(rootPath: string): string {
   return path.join(rootPath, PORTABLE_METADATA_FILE);
 }
@@ -52,7 +60,7 @@ export function isPortableCaseId(value: unknown): value is string {
   return typeof value === 'string' && /^case_[a-f0-9]{8,32}$/.test(value);
 }
 
-function readJsonObject(filePath: string): Record<string, unknown> | null {
+export function readCaseMetadataFile(filePath: string): Record<string, unknown> | null {
   try {
     const stat = fs.lstatSync(filePath);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.size <= 0 || stat.size > MAX_METADATA_BYTES) return null;
@@ -66,7 +74,7 @@ function readJsonObject(filePath: string): Record<string, unknown> | null {
 export function portableMetadataFileState(rootPath: string): PortableMetadataFileState {
   const filePath = portableMetadataPath(rootPath);
   if (!fs.existsSync(filePath)) return 'missing';
-  return readJsonObject(filePath) ? 'ok' : 'invalid';
+  return readCaseMetadataFile(filePath) ? 'ok' : 'invalid';
 }
 
 /**
@@ -78,7 +86,7 @@ export function readPortableCaseMetadata(rootPath: string): ReadPortableMetadata
     ['portable', portableMetadataPath(rootPath)],
     ['legacy', legacyProfilePath(rootPath)]
   ] as const) {
-    const raw = readJsonObject(filePath);
+    const raw = readCaseMetadataFile(filePath);
     if (!raw) continue;
     const profile = raw as Partial<CaseProfile> & { metadataVersion?: unknown };
     const updatedAt = typeof profile.updatedAt === 'string' ? profile.updatedAt : '';
@@ -114,7 +122,7 @@ function atomicWriteText(filePath: string, content: string, mode = 0o600): void 
   }
 }
 
-function portableProfileForWrite(profile: CaseProfile): PortableCaseMetadata {
+export function portableProfileForWrite(profile: CaseProfile): PortableCaseMetadata {
   const clean: CaseProfile = {
     ...profile,
     // 绝对路径字段绝不能进入同步文件。
@@ -249,7 +257,7 @@ export function clearPortableExclusion(rootPath: string): boolean {
   removeNotACaseMarker(rootPath);
   let cleared = hadMarker;
   for (const filePath of [portableMetadataPath(rootPath), legacyProfilePath(rootPath)]) {
-    const raw = readJsonObject(filePath);
+    const raw = readCaseMetadataFile(filePath);
     if (!raw) continue;
     const hadExcluded = raw.excluded === true || raw.excludedAt !== undefined;
     if (!hadExcluded) continue;

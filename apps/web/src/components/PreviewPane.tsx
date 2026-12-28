@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -15,7 +15,8 @@ import {
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { CaseDocument, DocumentPage } from '@litigation/shared';
-import { api } from '../api';
+import { api, ApiError } from '../api';
+import { useRetainerEditRecovery } from './useRetainerEditRecovery';
 import { isInvalidDocxBlobError, normalizeDocxNestedPageBreakRuns, readBlobPrefix, bytesToHex, validateDocxPreviewBlob } from '../docxPreview';
 import { PdfContinuousViewer } from './PdfContinuousViewer';
 
@@ -36,6 +37,7 @@ interface PreviewPaneProps {
   externalModifiedNotice: boolean;
   onPageChange: (page: number) => void;
   onReparseDone: (doc: CaseDocument) => void;
+  onBackgroundSave?: (refresh: (current: CaseDocument) => CaseDocument) => void;
   onNotify: (msg: string) => void;
   onDirtyChange?: (dirty: boolean) => void;
   widthPx?: number;
@@ -49,6 +51,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   externalModifiedNotice,
   onPageChange,
   onReparseDone,
+  onBackgroundSave,
   onNotify,
   onDirtyChange,
   widthPx,
@@ -56,13 +59,16 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
 }) => {
   const [viewMode, setViewMode] = useState<'native' | 'word' | 'office'>('native');
   const [openAction, setOpenAction] = useState<'preview' | 'editor' | 'office' | 'local' | 'folder'>('preview');
+  const recovery = useRetainerEditRecovery(viewMode === 'word' ? doc : null, onBackgroundSave);
   const [wordDraft, setWordDraft] = useState('');
   const [loadedWordDraft, setLoadedWordDraft] = useState('');
   const [officeDirty, setOfficeDirty] = useState(false);
   const [sourceSha, setSourceSha] = useState('');
   const [wordNotice, setWordNotice] = useState('');
   const [loadingWord, setLoadingWord] = useState(false);
-  const [savingWord, setSavingWord] = useState(false);
+  const [savingDocIds, setSavingDocIds] = useState<string[]>([]);
+  const savingWord = !!doc && savingDocIds.includes(doc.id);
+  const currentWordSave = useRef<symbol | null>(null);
   const [pages, setPages] = useState<DocumentPage[]>([]);
   const [loadingPages, setLoadingPages] = useState(false);
   const [reparsing, setReparsing] = useState(false);
@@ -83,6 +89,13 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   activeDocIdRef.current = doc?.id ?? null;
 
   const isEditorDirty = (viewMode === 'word' && wordDraft !== loadedWordDraft) || (viewMode === 'office' && officeDirty);
+
+  // 同件退回预览仍可刷新。切件、换版、卸载或重开编辑后，旧回执不能再操作当前编辑器。
+  useLayoutEffect(() => () => { currentWordSave.current = null; },
+    [doc?.caseId, doc?.id, doc?.relPath, doc?.sha256, doc?.updatedAt]);
+  useLayoutEffect(() => {
+    if (viewMode === 'word') currentWordSave.current = null;
+  }, [viewMode]);
 
   useEffect(() => {
     onDirtyChange?.(isEditorDirty);
@@ -147,6 +160,9 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     if (!doc || (!isDocx && !isText) || viewMode !== 'word') return;
     let cancelled = false;
     setLoadingWord(true);
+    setWordDraft('');
+    setLoadedWordDraft('');
+    setWordNotice('');
     setSourceSha('');
     setRenderError(null);
     const request = isText ? api.getTextContent(doc.id) : api.getWordContent(doc.id);
@@ -179,15 +195,25 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     const fetchController = new AbortController();
     setRenderError(null);
     setDocxRendering(true);
-    container.replaceChildren();
     let sourceBlob: Blob | null = null;
 
     void (async () => {
       try {
-        const [response, { renderAsync }] = await Promise.all([
-          fetch(api.documentDocxPreviewUrl(doc.id), { signal: fetchController.signal }),
+        const url = api.documentDocxPreviewUrl(doc.id);
+        const loadCurrent = () => fetch(url + '?currentSha=' + encodeURIComponent(doc.sha256), { signal: fetchController.signal });
+        const marked = /^doc_retainer_[a-f0-9]{8}$/.test(doc.id);
+        const [initial, { renderAsync }] = await Promise.all([
+          marked ? loadCurrent() : fetch(url, { signal: fetchController.signal }),
           import('docx-preview')
         ]);
+        // 旧手续与普通件共用编号，只在服务端明确识别为手续版本冲突后才请求当前登记稿。
+        const legacy = !marked && initial.status === 409 &&
+          (await initial.json().catch(() => null))?.code === 'RETAINER_FILE_CONFLICT';
+        const response = legacy ? await loadCurrent() : initial;
+        if (response.status === 409 && (await response.json().catch(() => null))?.code === 'RETAINER_FILE_CONFLICT') {
+          if (!cancelled) setRenderError('当前文档暂不支持快速预览。手续文件与登记版本不一致，请先核对本案磁盘文件和备份，勿重复保存。');
+          return;
+        }
         if (!response.ok) throw new Error('无法加载 Word 预览内容');
         sourceBlob = await response.blob();
         await validateDocxPreviewBlob(sourceBlob);
@@ -205,6 +231,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       } catch (error) {
         if (!cancelled) {
           const prefix = sourceBlob ? await readBlobPrefix(sourceBlob, 8).catch(() => new Uint8Array()) : new Uint8Array();
+          if (cancelled) return;
           console.warn('[docx-preview] render failed', {
             size: sourceBlob?.size || 0,
             prefixHex: bytesToHex(prefix),
@@ -222,9 +249,8 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     return () => {
       cancelled = true;
       fetchController.abort();
-      container.replaceChildren();
     };
-  }, [doc?.id, doc?.updatedAt, isDocx, viewMode]);
+  }, [doc?.id, doc?.updatedAt, doc?.sha256, isDocx, viewMode]);
 
   // Scroll DOCX preview to the requested page section when clicking citation or paging
   useEffect(() => {
@@ -297,7 +323,10 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
 
   const handleViewModeChange = (mode: 'native' | 'word' | 'office') => {
     if (mode === viewMode) return;
-    if (isEditorDirty && !window.confirm('当前文档还有未保存的编辑内容，确定切换视图吗？')) return;
+    if (isEditorDirty && !window.confirm('当前文档还有未保存的编辑内容，确定切换视图吗？')) {
+      setOpenAction(viewMode === 'office' ? 'office' : 'editor');
+      return;
+    }
     if (viewMode === 'office') setOfficeDirty(false);
     setViewMode(mode);
     setOpenAction(mode === 'office' ? 'office' : mode === 'word' ? 'editor' : 'preview');
@@ -324,15 +353,26 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   };
 
   const handleSaveWord = async () => {
-    if (!doc || !sourceSha) return;
+    if (!doc || !sourceSha || savingWord || recovery.blocked || currentWordSave.current) return;
     const targetDocId = doc.id;
     const savedDraft = wordDraft;
-    setSavingWord(true);
+    const request = Symbol();
+    currentWordSave.current = request;
+    setSavingDocIds(ids => [...ids, targetDocId]);
     try {
       const result = isText
         ? await api.saveTextContent(targetDocId, savedDraft, sourceSha)
         : await api.saveWordContent(targetDocId, savedDraft, sourceSha);
-      if (activeDocIdRef.current !== targetDocId) return;
+      if (currentWordSave.current !== request) {
+        // 迟到成功只刷新仍在原版本的那条登记，重选时用新摘要。保留当前件的提示和草稿。
+        const saved = result.document;
+        if (saved.caseId === doc.caseId && saved.id === doc.id && saved.relPath === doc.relPath) {
+          onBackgroundSave?.(current =>
+            current.caseId === doc.caseId && current.id === doc.id && current.relPath === doc.relPath &&
+            current.sha256 === doc.sha256 && current.updatedAt === doc.updatedAt ? saved : current);
+        }
+        return;
+      }
       setPages(result.pages);
       setSourceSha(result.document.sha256);
       setLoadedWordDraft(savedDraft);
@@ -340,14 +380,29 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       onReparseDone(result.document);
       onNotify(isText ? '文本已保存，原件已自动备份，右侧预览与行号索引已刷新' : 'Word 正文已保存，原件已自动备份，右侧预览与检索索引已刷新');
     } catch (err) {
-      if (activeDocIdRef.current !== targetDocId) return;
+      if (currentWordSave.current !== request) return;
       const message = err instanceof Error ? err.message : String(err);
-      setWordNotice(`保存未写入：${message}。当前草稿仍保留，请重新读取后再决定是否保存。`);
+      if (!isText && recovery.offer(err, result => {
+        setPages(result.pages);
+        setSourceSha(result.document.sha256);
+        setLoadedWordDraft(savedDraft);
+        setWordNotice('磁盘编辑稿已重新登记，后续编辑仍需另行保存。');
+        onReparseDone(result.document);
+      })) {
+        setWordNotice(message);
+        onNotify(message);
+        return;
+      }
+      // 备份、写入和刷新索引都可能失败，单凭错误响应无法确定磁盘仍是原稿。
+      const conflict = err instanceof ApiError && err.status === 409;
+      const ending = /[。.!！?？]$/.test(message) ? '' : '。';
+      setWordNotice(conflict
+        ? `保存冲突：${message}${ending}当前草稿仍保留，请核对磁盘文件后再决定是否保存。`
+        : `保存结果未确定：${message}${ending}当前草稿仍保留，磁盘可能已写入但未完成登记，请先核对磁盘文件、备份和登记状态，勿重复保存。`);
       onNotify(`${isText ? '文本' : 'Word'}保存失败：${message}`);
     } finally {
-      if (activeDocIdRef.current === targetDocId) {
-        setSavingWord(false);
-      }
+      if (currentWordSave.current === request) currentWordSave.current = null;
+      setSavingDocIds(ids => ids.filter(id => id !== targetDocId));
     }
   };
 
@@ -504,7 +559,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       <div ref={previewBodyRef} className={`flex-1 min-h-0 ${viewMode === 'office' ? 'overflow-hidden bg-white' : 'overflow-auto thin-scroll bg-[#edf0f4] p-4'} ${isDocx && viewMode === 'native' ? 'word-preview-body' : ''}`}>
         {viewMode === 'office' ? (
           <React.Suspense fallback={<div className="flex h-full items-center justify-center gap-2 text-xs text-slate-500"><Loader2 className="h-4 w-4 animate-spin" />正在加载轻量编辑器…</div>}>
-            <SuperDocEditor key={doc.id} doc={doc} onSaved={onReparseDone} onNotify={onNotify} onDirtyChange={setOfficeDirty} />
+            <SuperDocEditor key={doc.id} doc={doc} onSaved={onReparseDone} onBackgroundSave={onBackgroundSave} onNotify={onNotify} onDirtyChange={setOfficeDirty} />
           </React.Suspense>
         ) : viewMode === 'word' ? (
           <div className="max-w-3xl mx-auto rounded-lg bg-white border border-slate-200 p-4 space-y-3 shadow-xs">
@@ -525,9 +580,10 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
               />
             )}
             <p className="text-[11px] leading-5 text-slate-500">{wordNotice}</p>
+            {recovery.control}
             <div className="flex justify-end">
               <button
-                disabled={savingWord || loadingWord || !sourceSha}
+                disabled={savingWord || loadingWord || recovery.blocked || !sourceSha}
                 onClick={handleSaveWord}
                 aria-label={isText ? '保存纯文本' : '保存 Word 正文'}
                 className="brand-primary flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50 cursor-pointer"
@@ -552,6 +608,8 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
 
             {isDocx && (
               <div
+                // React 按文档和版本独占预览节点。旧 renderAsync 即使迟到也只会写入已卸载的节点。
+                key={JSON.stringify([doc.id, doc.sha256, doc.updatedAt])}
                 ref={docxContainerRef}
                 className={`word-preview-host min-h-[300px] ${flashActive ? 'cite-highlight-flash rounded-lg' : ''}`}
               />

@@ -2,7 +2,7 @@ import { FileTarget } from './FileTarget';
 import React, { useReducer, useState } from 'react';
 import { BookOpen } from 'lucide-react';
 import { draftingApi } from '../../api';
-import { detectStyle, referenceStyleReducer } from '../../referenceStyle';
+import { detectStyle, referenceStyleReducer, styleExcerptNotice } from '../../referenceStyle';
 import { isDraftingDirty } from '../../drafting';
 import './reference.css';
 
@@ -50,6 +50,7 @@ export function ReferenceStyle({
     dispatch({ type: 'upload/started' });
     const found = new Set<string>();
     let count = 0;
+    let excerptNotice = '';
     const errors: string[] = [];
     for (const [i, file] of files.entries()) {
       try {
@@ -58,6 +59,7 @@ export function ReferenceStyle({
         // Use an anonymous filename even on the local parser.
         const local = new File([file], 'reference.' + file.name.split('.').pop(), { type: file.type });
         const { text } = await draftingApi.upload(local);
+        excerptNotice += styleExcerptNotice(text, i + 1);
         const tags = detectStyle(text);
         if (!tags.length) throw Error('未匹配常用结构，请使用有正文的范本');
         tags.forEach((tag) => found.add(tag));
@@ -69,7 +71,7 @@ export function ReferenceStyle({
     if (!active.current) return;
     dispatch({ type: 'upload/settled', succeeded: count, options: [...found] });
     if (count > 0) onChange([]);
-    setMessage('已识别 ' + count + ' 份。' + errors.join('；'));
+    setMessage('已识别 ' + count + ' 份。' + excerptNotice + errors.join('；'));
     running.current = false;
     setBusy(false);
   }

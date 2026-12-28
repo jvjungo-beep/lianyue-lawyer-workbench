@@ -26,8 +26,10 @@ import type {
 import { api } from '../api';
 import { ApiError } from '../api/client';
 import { contractReviewFileError } from '../contractReviewEntry';
+import { createReviewRequests, currentTransferCaseId, expectedTransfer, hasRevisionHistory, missingReviewFiles, prependReview, projectNameError, reviewAfterConversion, transferSummary } from '../contractReviewState';
 import type { ContractReviewReportPartMeta, ContractReviewReportPartView } from '../api/contractReview';
 import { InternalReportView } from './InternalReportView';
+import { reviewActionLabel } from './ContractReviewEdit';
 import { SupplementReviewModal } from './SupplementReviewModal';
 
 const RISK_BADGE: Record<string, string> = {
@@ -63,6 +65,7 @@ function fmtTime(value?: string): string {
 
 interface TransferModalProps {
   review: ContractReviewRecord;
+  reviews: ContractReviewRecord[];
   cases: CaseSummary[];
   onClose: () => void;
   onConverted: (result: ContractReviewConversionResponse) => Promise<void> | void;
@@ -78,7 +81,7 @@ const CONVERSION_FILE_STATUS_LABEL: Record<string, string> = {
   unverified: '待核实'
 };
 
-const TempProjectConvertModal: React.FC<TransferModalProps> = ({ review, cases, onClose, onConverted, notify }) => {
+const TempProjectConvertModal: React.FC<TransferModalProps> = ({ review, reviews, cases, onClose, onConverted, notify }) => {
   const linkableCases = useMemo(() => cases.filter((item) => !item.excluded), [cases]);
   // R13：初始不预选任何目标/方式，必须由律师明确选择已有案或新建常年顾问。
   const [mode, setMode] = useState<TempProjectConversionMode | ''>('');
@@ -91,6 +94,13 @@ const TempProjectConvertModal: React.FC<TransferModalProps> = ({ review, cases, 
   const [loadingDetail, setLoadingDetail] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // B 侧目录身份核对：选案后读取本机登记目录标识，提交时随转正请求透传。
+  const [directorySelection, setDirectorySelection] = useState<{ id: string; root: string; token: string }>();
+  const [verifyError, setVerifyError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const selectedId = currentTransferCaseId(caseId, linkableCases);
+  const expectedDirectory = directorySelection?.id === selectedId ? directorySelection.token : '';
+  const caseNameError = mode === 'new_retainer' ? projectNameError(caseName, 'retainer') : '';
 
   const loadDetail = useCallback(async () => {
     setLoadingDetail(true);
@@ -133,6 +143,21 @@ const TempProjectConvertModal: React.FC<TransferModalProps> = ({ review, cases, 
     }
   }, [mode, caseId, linkableCases]);
 
+  useEffect(() => {
+    setDirectorySelection(undefined);
+    setVerifyError('');
+    if (mode !== 'link_case' || !selectedId) return;
+    let current = true;
+    void api.getCaseDirectory(selectedId).then(({ rootPath, directoryToken }) => {
+      if (!current) return;
+      if (!directoryToken) throw new Error('缺少选案目录标识，请刷新后重试');
+      setDirectorySelection({ id: selectedId, root: rootPath, token: directoryToken });
+    }).catch(err => {
+      if (current) setVerifyError(err instanceof Error ? err.message : String(err));
+    });
+    return () => { current = false; };
+  }, [mode, selectedId, attempt]);
+
   const selectedCase = linkableCases.find((item) => item.id === caseId) || null;
   const selectedArtifacts = useMemo<ContractReviewConversionArtifactSelection[]>(() => {
     const list: ContractReviewConversionArtifactSelection[] = [];
@@ -145,16 +170,17 @@ const TempProjectConvertModal: React.FC<TransferModalProps> = ({ review, cases, 
   }, [rounds, selection]);
 
   const submit = async () => {
+    if (busy) return;
     if (!mode) {
       setError('请明确选择要关联已有案件，或新建常年顾问容器');
       return;
     }
-    if (mode === 'link_case' && !caseId) {
-      setError('请选择要关联的已有案件');
+    if (mode === 'link_case' && (!currentTransferCaseId(caseId, cases) || !selectedId || !expectedDirectory)) {
+      setError('请重新选择要关联的已有案件');
       return;
     }
-    if (mode === 'new_retainer' && !caseName.trim()) {
-      setError('请填写要新建/归入的常年顾问容器名称');
+    if (mode === 'new_retainer' && (!caseName.trim() || caseNameError)) {
+      if (!caseName.trim()) setError('请填写要新建/归入的常年顾问容器名称');
       return;
     }
     if (selectedArtifacts.length === 0) {
@@ -168,15 +194,16 @@ const TempProjectConvertModal: React.FC<TransferModalProps> = ({ review, cases, 
     try {
       const result = await api.convertTempProject(review.tempProjectId, {
         mode,
-        ...(mode === 'link_case' ? { caseId } : { caseName: caseName.trim() }),
+        ...(mode === 'link_case' ? { caseId: selectedId, expectedDirectory } : { caseName: caseName.trim() }),
         confirm: true,
         operationId: stableOperationId,
         artifacts: selectedArtifacts
       });
       await onConverted(result);
+      const delivered = transferSummary(result.artifacts.map(item => item.kind));
       notify(result.alreadyConverted
-        ? '该临时项目此前已转正，未重复建案或重复复制文件'
-        : `已转正并归入「${result.caseName}」：仅带入所选 ${result.artifacts.length} 份文件`);
+        ? `该临时项目此前已转正，未重复建案或重复复制文件${delivered ? `；原交付清单：${delivered}` : ''}`
+        : `已转正并归入「${result.caseName}」：仅带入所选 ${result.artifacts.length} 份文件（${delivered}）`);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -212,6 +239,7 @@ const TempProjectConvertModal: React.FC<TransferModalProps> = ({ review, cases, 
           <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
             <div className="font-medium text-slate-800">{review.tempProjectName}</div>
             <div className="mt-1 text-[11px] text-slate-500">合同：{review.originalFileName} · 成功审查轮次 {rounds.length} 个</div>
+            <div className="mt-1 text-[11px] text-slate-700">按当前记录预计带入{expectedTransfer(review.tempProjectId, reviews)}。实际文件以转正清单为准。</div>
           </div>
 
           {loadingDetail && <div className="text-[11px] text-slate-500">正在读取轮次、逐件选项与原转正计划…</div>}
@@ -266,6 +294,16 @@ const TempProjectConvertModal: React.FC<TransferModalProps> = ({ review, cases, 
                 {mode === 'link_case' && selectedCase && (
                   <span className="mt-1.5 block break-all text-[11px] text-slate-600">目标目录：{selectedCase.rootPath} · 原分类保持不变</span>
                 )}
+                {mode === 'link_case' && selectedId && (
+                  <span className="mt-1.5 block break-all text-[11px] text-slate-600">
+                    {verifyError || (expectedDirectory ? `随案位置：${directorySelection?.root}` : '正在核对案件目录…')}
+                    <button type="button" disabled={busy} className="ml-2 text-indigo-700 underline" onClick={() => {
+                      setDirectorySelection(undefined);
+                      setError('');
+                      setAttempt(n => n + 1);
+                    }}>重新核对目录</button>
+                  </span>
+                )}
               </span>
             </label>
           </div>
@@ -275,11 +313,12 @@ const TempProjectConvertModal: React.FC<TransferModalProps> = ({ review, cases, 
               <input type="radio" name="transfer-mode" disabled={locked || busy} checked={mode === 'new_retainer'} onChange={() => setMode('new_retainer')} className="mt-0.5" />
               <span className="min-w-0 flex-1">
                 <span className="block font-medium text-slate-900">新建 / 归入常年顾问容器</span>
-                <span className="mt-0.5 block text-[11px] text-slate-500">仅在你明确选择时新建一个常年法律顾问（retainer）容器；不会计入非诉专项，也不会更改其他案件分类。</span>
+                <span className="mt-0.5 block text-[11px] text-slate-500">仅在你明确选择时新建一个常年法律顾问（retainer）容器；不会计入非诉专项，也不会更改其他案件分类。“客户/对方名称”保留在临时项目中，不会自动填为我方当事人。</span>
                 {mode === 'new_retainer' && (
                   <input
                     aria-label="常年顾问容器名称"
                     value={caseName}
+                    aria-invalid={Boolean(caseNameError)}
                     disabled={locked || busy}
                     onChange={(event) => setCaseName(event.target.value)}
                     onClick={(event) => event.stopPropagation()}
@@ -287,6 +326,7 @@ const TempProjectConvertModal: React.FC<TransferModalProps> = ({ review, cases, 
                     className="mt-2 w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-slate-400 focus:outline-none disabled:bg-slate-50"
                   />
                 )}
+                {mode === 'new_retainer' && caseNameError && <span role="alert" className="mt-1 block text-rose-800">{caseNameError}</span>}
                 {mode === 'new_retainer' && (
                   <span className="mt-1.5 block text-[11px] text-slate-500">目标目录：新建常年顾问容器根目录（确认后由系统生成并显示实际路径）</span>
                 )}
@@ -357,7 +397,7 @@ const TempProjectConvertModal: React.FC<TransferModalProps> = ({ review, cases, 
           <button
             type="button"
             onClick={() => void submit()}
-            disabled={busy || loadingDetail || !mode || (mode === 'link_case' ? !caseId : !caseName.trim()) || selectedArtifacts.length === 0}
+            disabled={busy || loadingDetail || !mode || (mode === 'link_case' ? !expectedDirectory : !caseName.trim() || Boolean(caseNameError)) || selectedArtifacts.length === 0}
             className="flex items-center gap-1.5 rounded-md bg-[#a61e3c] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#8e1833] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
           >
             {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
@@ -386,6 +426,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
   const [reviewScale, setReviewScale] = useState<ContractReviewScale>('auto');
   const [deepThinking, setDeepThinking] = useState(false);
   const [tempProjectName, setTempProjectName] = useState('');
+  const tempNameError = projectNameError(tempProjectName, 'temporary');
   const [clientName, setClientName] = useState('');
   const [reviews, setReviews] = useState<ContractReviewRecord[]>([]);
   const [selected, setSelected] = useState<ContractReviewRecord | null>(null);
@@ -393,45 +434,53 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
   const [reportPartView, setReportPartView] = useState<ContractReviewReportPartView | null>(null);
   const [reportPartBusy, setReportPartBusy] = useState(false);
   const [reportPartError, setReportPartError] = useState('');
-  const [fullReportData, setFullReportData] = useState<Record<string, unknown> | null>(null);
+  const [fullReportData, setFullReportData] = useState<{ reviewId: string; data: Record<string, unknown>; sha256: string } | null>(null);
   const [fullReportLoading, setFullReportLoading] = useState(false);
   const [fullReportError, setFullReportError] = useState('');
   const [supplementTarget, setSupplementTarget] = useState<ContractReviewRecord | null>(null);
   const [loadingList, setLoadingList] = useState(false);
+  const [listError, setListError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [submitMessage, setSubmitMessage] = useState('');
   const [convertTarget, setConvertTarget] = useState<ContractReviewRecord | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [requests] = useState(createReviewRequests);
+  const missingFiles = selected ? missingReviewFiles(selected) : [];
 
-  const loadReviews = useCallback(async (focusId?: string) => {
+  const selectReview = useCallback((review: ContractReviewRecord | null) => {
+    if (requests.select(review?.id)) {
+      setReportPartManifest([]);
+      setReportPartView(null);
+      setReportPartError('');
+      setReportPartBusy(false);
+      setFullReportData(null);
+      setFullReportError('');
+      setFullReportLoading(false);
+      setSubmitMessage('');
+    }
+    setSelected(review);
+  }, [requests]);
+
+  const loadReviews = useCallback(async () => {
+    const current = requests.begin('history');
     setLoadingList(true);
+    setListError('');
     try {
       const result = await api.listContractReviews();
+      if (!current()) return;
       setReviews(result.reviews);
-      setSelected((current) => {
-        const wantedId = focusId || current?.id;
-        if (!wantedId) return result.reviews[0] || null;
-        return result.reviews.find((item) => item.id === wantedId) || result.reviews[0] || null;
-      });
+      selectReview(result.reviews.find(item => item.id === requests.selectedId) || result.reviews[0] || null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (current()) setListError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoadingList(false);
+      if (current()) setLoadingList(false);
     }
-  }, []);
+  }, [requests, selectReview]);
 
   useEffect(() => {
     void loadReviews();
   }, [loadReviews]);
-
-  useEffect(() => {
-    setReportPartManifest([]);
-    setReportPartView(null);
-    setReportPartError('');
-    setFullReportData(null);
-    setFullReportError('');
-  }, [selected?.id]);
 
   useEffect(() => {
     if (!initialFile) return;
@@ -446,38 +495,44 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
     const found = reviews.find((item) => item.id === id);
     if (!found) return;
     setError('');
-    setSelected(found);
+    selectReview(found);
   };
 
   const loadReportPartIndex = useCallback(async () => {
     if (!selected) return;
+    const current = requests.begin('parts', selected.id);
     setReportPartBusy(true);
     setReportPartError('');
+    setReportPartView(null);
     try {
       const result = await api.getReportManifest(selected.id);
-      setReportPartManifest(result.manifest.parts || []);
+      if (current()) setReportPartManifest(result.manifest.parts || []);
     } catch (err) {
-      setReportPartError(err instanceof Error ? err.message : String(err));
+      if (current()) setReportPartError(err instanceof Error ? err.message : String(err));
     } finally {
-      setReportPartBusy(false);
+      if (current()) setReportPartBusy(false);
     }
-  }, [selected]);
+  }, [requests, selected]);
 
   const openReportPart = useCallback(async (index: number) => {
     if (!selected) return;
+    const current = requests.begin('parts', selected.id);
     setReportPartBusy(true);
     setReportPartError('');
+    setReportPartView(null);
     try {
-      setReportPartView(await api.getReportPart(selected.id, index));
+      const part = await api.getReportPart(selected.id, index);
+      if (current()) setReportPartView(part);
     } catch (err) {
-      setReportPartError(err instanceof Error ? err.message : String(err));
+      if (current()) setReportPartError(err instanceof Error ? err.message : String(err));
     } finally {
-      setReportPartBusy(false);
+      if (current()) setReportPartBusy(false);
     }
-  }, [selected]);
+  }, [requests, selected]);
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (tempNameError) return;
     if (!file) {
       setError('请先选择一份 .docx 合同');
       return;
@@ -504,10 +559,16 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
         tempProjectName: tempProjectName.trim() || undefined,
         clientName: clientName.trim() || undefined
       });
-      setSelected(result.review);
-      setReviews((current) => [result.review, ...current.filter((item) => item.id !== result.review.id)]);
+      selectReview(result.review);
+      setReviews(current => prependReview(current, result.review));
       if (result.review.reviewEngine === 'llm') {
-        if (result.review.redlineAvailable) {
+        const missing = missingReviewFiles(result.review);
+        if (missing.length) {
+          const outcome = hasRevisionHistory(result.review) ? '已登记修订' : '仅生成意见底稿';
+          const message = `模型主审完成，${outcome}。${missing.join('、')}当前不可用，请核对本机文件。`;
+          setSubmitMessage(message);
+          notify(message);
+        } else if (hasRevisionHistory(result.review)) {
           setSubmitMessage('模型主审完成：已按通过工具校验的修订建议生成带真实修订痕迹的 Word 与清洁版。请逐项核对；模型意见、法定后果分析与候选法条均为待律师核验的草稿。');
           notify('模型主审完成：真实修订与批注已写回并回读通过');
         } else {
@@ -519,13 +580,17 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
         notify('旧规则筛查完成：修订底稿已生成');
       }
       setFile(null);
+      setRole('');
+      setContractType('');
+      setTempProjectName('');
+      setClientName('');
       if (fileInputRef.current) fileInputRef.current.value = '';
-      void loadReviews(result.review.id);
+      void loadReviews();
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       setError(message);
       if (err instanceof ApiError && err.details.review && typeof err.details.review === 'object') {
-        setSelected(err.details.review as ContractReviewRecord);
+        selectReview(err.details.review as ContractReviewRecord);
       }
       await loadReviews();
     } finally {
@@ -534,17 +599,18 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
   };
 
   const openFullReport = useCallback(async (id: string) => {
+    const current = requests.begin('full', id);
     setFullReportLoading(true);
     setFullReportError('');
     try {
       const result = await api.getReportData(id);
-      setFullReportData(result.data);
+      if (current()) setFullReportData({ reviewId: id, data: result.data, sha256: result.sha256 });
     } catch (err) {
-      setFullReportError(err instanceof Error ? err.message : String(err));
+      if (current()) setFullReportError(err instanceof Error ? err.message : String(err));
     } finally {
-      setFullReportLoading(false);
+      if (current()) setFullReportLoading(false);
     }
-  }, []);
+  }, [requests]);
 
   const renderDownloads = (review: ContractReviewRecord) => (
     <div className="flex flex-wrap gap-2">
@@ -599,6 +665,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
         <button
           type="button"
           onClick={() => setSupplementTarget(review)}
+          disabled={!!supplementTarget}
           className="inline-flex items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-100 cursor-pointer"
         >
           补参数重审…
@@ -644,7 +711,11 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                   ref={fileInputRef}
                   type="file"
                   accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                  onChange={(event) => setFile(event.target.files?.[0] || null)}
+                  onChange={(event) => {
+                    setFile(event.target.files?.[0] || null);
+                    setError('');
+                    setSubmitMessage('');
+                  }}
                   disabled={submitting}
                   className="block w-full cursor-pointer rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-700 file:mr-2 file:cursor-pointer file:rounded file:border-0 file:bg-white file:px-2 file:py-1 file:text-xs file:text-slate-700"
                 />
@@ -665,7 +736,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                 <div>
                   <label className="mb-1 block font-medium text-slate-700">写回模式</label>
                   <div className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs leading-5 text-slate-600">
-                    full-fix（唯一可提交模式）：模型对确有必要且可验证的修改提出替换/新增；仅提示、追问或无需修改也是合法审查结论，不强迫制造修订。partial 仅保留历史记录回读。
+                    full-fix（唯一可提交模式）支持替换、删除和新增条款。仅提示、追问或无需修改也是有效审查结论。partial 仅保留历史记录回读。
                   </div>
                 </div>
               </div>
@@ -718,7 +789,8 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="mb-1 block font-medium text-slate-700">临时项目名（可选）</label>
-                  <input value={tempProjectName} onChange={(event) => setTempProjectName(event.target.value)} disabled={submitting} placeholder="例：某某采购合同审查" className="w-full rounded-md border border-slate-200 px-2.5 py-2 text-xs focus:border-slate-400 focus:outline-none" />
+                  <input value={tempProjectName} aria-invalid={Boolean(tempNameError)} onChange={(event) => setTempProjectName(event.target.value)} disabled={submitting} placeholder="例：某某采购合同审查" className="w-full rounded-md border border-slate-200 px-2.5 py-2 text-xs focus:border-slate-400 focus:outline-none" />
+                  {tempNameError && <span role="alert" className="mt-1 block text-rose-800">{tempNameError}</span>}
                 </div>
                 <div>
                   <label className="mb-1 block font-medium text-slate-700">客户/对方名称（可选）</label>
@@ -742,7 +814,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
               )}
               <button
                 type="submit"
-                disabled={submitting || !file}
+                disabled={submitting || !file || Boolean(tempNameError)}
                 className="flex w-full items-center justify-center gap-2 rounded-md bg-[#a61e3c] px-3 py-2.5 text-xs font-medium text-white hover:bg-[#8e1833] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
               >
                 {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileCheck2 className="h-4 w-4" />}
@@ -756,6 +828,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
           </form>
 
           <div className="min-w-0 space-y-4">
+            {listError && <div className="text-xs text-rose-700" role="alert">审查历史加载失败　{listError}</div>}
             <section className="rounded-xl border border-slate-200 bg-white p-4">
               {!selected ? (
                 <div className="px-3 py-10 text-center">
@@ -776,7 +849,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                               ? 'border-rose-200 bg-rose-50 text-rose-800'
                               : 'border-amber-200 bg-amber-50 text-amber-900'
                         }`}>
-                          {selected.status === 'succeeded' ? (selected.reviewEngine === 'llm' ? (selected.redlineAvailable ? '模型主审完成 · 已生成真修订版' : '模型主审完成 · 仅意见底稿') : '旧规则筛查完成 · 已生成修订底稿') : selected.status === 'failed' ? '审查失败' : '审查中'}
+                          {selected.status === 'succeeded' ? (selected.reviewEngine === 'llm' ? (hasRevisionHistory(selected) ? '模型主审完成 · 已生成真修订版' : '模型主审完成 · 仅意见底稿') : '旧规则筛查完成 · 已生成修订底稿') : selected.status === 'failed' ? '审查失败' : '审查中'}
                         </span>
                         <span className={`rounded-full border px-2 py-0.5 text-[10px] ${selected.reviewEngine === 'llm' ? 'border-indigo-200 bg-indigo-50 text-indigo-800' : 'border-slate-200 bg-slate-50 text-slate-600'}`}>
                           {selected.reviewEngine === 'llm' ? `LLM 主审${selected.reviewerLabel ? ' · ' + selected.reviewerLabel : ''}` : '旧规则筛查（辅助/兼容，不是主审）'}
@@ -845,17 +918,23 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                         <MiniStat label={selected.reviewEngine === 'llm' ? '模型审查发现' : '风险提示'} value={selected.risks.length} />
                         <MiniStat label={selected.reviewEngine === 'llm' ? '写回失败/未执行' : '未执行/转人工'} value={selected.skipped.length} warn={selected.skipped.length > 0} />
                       </div>
-                      {selected.redlineAvailable || selected.cleanAvailable ? (
+                      {hasRevisionHistory(selected) && (
                         <div className="mt-2 text-[11px] text-slate-400">
-                          修订版 SHA-256 {selected.redlineSha256?.slice(0, 16) || '—'}… · 清洁版 SHA-256 {selected.cleanSha256?.slice(0, 16) || '—'}… · 原件未被覆盖
+                          登记时修订版 SHA-256 {selected.redlineSha256?.slice(0, 16) || '—'}… · 清洁版 SHA-256 {selected.cleanSha256?.slice(0, 16) || '—'}… · 原件未被覆盖
                         </div>
-                      ) : (
-                        <div className="mt-2 text-[11px] text-slate-500">本次未生成修订版/清洁版（无可执行修订结论）；原件未被覆盖。审查底稿仍可下载。</div>
                       )}
-                      {selected.reviewEngine === 'llm' && selected.status === 'succeeded' && !selected.redlineAvailable && (
+                      {selected.reviewEngine === 'llm' && !hasRevisionHistory(selected) && (
                         <div className="mt-2 rounded border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-[11px] leading-5 text-sky-900">
-                          模型未提出通过工具校验的可执行替换或新增条款（可能仅需提示、需补充事实追问，或认为无需修改）。这是有效审查结论，不是审查失败；请下载审查底稿查看发现、法定后果候选与待确认问题。
+                          模型未提出通过工具校验的可执行修订。本次仅生成意见底稿，未生成修订版和清洁版。
                         </div>
+                      )}
+                      {missingFiles.length > 0 && (
+                        <div className="mt-2 rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] leading-5 text-amber-900">
+                          {missingFiles.join('、')}当前不可用。以上为历史审查结果，请核对本机文件。
+                        </div>
+                      )}
+                      {selected.tempProjectStatus === 'converted' && (
+                        <div className="mt-2 text-[11px] text-slate-500">随案文件以转正时的清单为准。转正后新增的补审文件仅保存在本机。</div>
                       )}
                       {selected.skipped.length > 0 && (
                         <div className="mt-2 rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] leading-5 text-amber-900">
@@ -883,7 +962,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                                   {selected.reviewEngine === 'llm' && risk.issueNature && <span className="text-[10px] text-slate-500">{ISSUE_NATURE_LABEL[risk.issueNature] || risk.issueNature}{risk.opinionType ? ` · ${OPINION_LABEL[risk.opinionType] || risk.opinionType}` : ''}</span>}
                                   {selected.reviewEngine === 'llm' && risk.action && (
                                     <span className="rounded bg-white px-1.5 py-0.5 text-[10px] text-slate-500 ring-1 ring-slate-200">
-                                      {risk.action === 'replace' ? '拟替换条款' : risk.action === 'append' ? '拟新增条款' : risk.action === 'advice_only' ? '仅提示/待确认' : risk.action === 'no_change' ? '无需修改' : risk.action}
+                                      {reviewActionLabel(risk.action)}
                                     </span>
                                   )}
                                   {risk.clause?.length ? <span className="text-[10px] text-slate-400">{risk.clause.join('、')}</span> : null}
@@ -898,18 +977,18 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
 
                       {selected.reviewEngine === 'llm' && selected.status === 'succeeded' && (
                         <details className="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
-                          <summary className="cursor-pointer font-medium">内部报告分节加载（按需；完整底稿仍可整份下载）</summary>
+                          <summary className="cursor-pointer font-medium">内部报告分节加载（按需）</summary>
                           <div className="mt-2 flex flex-wrap items-center gap-2">
                             <button type="button" onClick={() => void loadReportPartIndex()} disabled={reportPartBusy} className="rounded border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-100 cursor-pointer disabled:opacity-50">
                               {reportPartBusy ? '加载中…' : '加载分节目录'}
                             </button>
-                            {reportPartManifest.length > 0 && <span className="text-[11px] text-slate-400">共 {reportPartManifest.length} 节；合并后与完整底稿一致</span>}
+                            {reportPartManifest.length > 0 && <span className="text-[11px] text-slate-500">共 {reportPartManifest.length} 节。摘要取自生成时的清单，本次未重新校验节内容。</span>}
                           </div>
                           {reportPartError && <div className="mt-1 text-[11px] text-rose-700">{reportPartError}</div>}
                           {reportPartManifest.length > 0 && (
                             <div className="mt-2 flex flex-wrap gap-1.5">
                               {reportPartManifest.map((part) => (
-                                <button key={part.part_id} type="button" onClick={() => void openReportPart(part.index)} className="rounded border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-100 cursor-pointer" title={part.content_sha256 ? `SHA-256 ${part.content_sha256.slice(0, 16)}…` : undefined}>
+                                <button key={part.part_id} type="button" onClick={() => void openReportPart(part.index)} className="rounded border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-100 cursor-pointer" title={part.content_sha256 ? `清单 SHA-256（未复核） ${part.content_sha256}` : undefined}>
                                   {part.index}. {part.title || part.scope}
                                 </button>
                               ))}
@@ -917,7 +996,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                           )}
                           {reportPartView && (
                             <div className="mt-2">
-                              <div className="text-[11px] text-slate-500">第 {reportPartView.part.index} 节 · {reportPartView.part.scope} · {reportPartView.part.title || ''} · 内容指纹 {String(reportPartView.part.content_sha256 || '').slice(0, 16)}…</div>
+                              <div className="break-all text-[11px] text-slate-500">第 {reportPartView.part.index} 节 · {reportPartView.part.scope} · {reportPartView.part.title || ''} · 清单 SHA-256（未复核） {reportPartView.part.content_sha256 || '—'}</div>
                               <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-all rounded border border-slate-200 bg-white p-2 text-[10px] leading-4 text-slate-600">{JSON.stringify(reportPartView.payload, null, 2)}</pre>
                             </div>
                           )}
@@ -976,8 +1055,9 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                             <span className={`rounded-full px-2 py-0.5 text-[10px] ${
                               item.status === 'succeeded' ? 'bg-emerald-50 text-emerald-800' : item.status === 'failed' ? 'bg-rose-50 text-rose-800' : 'bg-amber-50 text-amber-900'
                             }`}>
-                              {item.status === 'succeeded' ? (item.reviewEngine === 'llm' ? (item.redlineAvailable ? '模型主审 · 真修订已生成' : '模型主审 · 仅意见底稿') : '旧规则筛查底稿') : item.status === 'failed' ? '失败' : '处理中'}
+                              {item.status === 'succeeded' ? (item.reviewEngine === 'llm' ? (hasRevisionHistory(item) ? '模型主审 · 真修订已生成' : '模型主审 · 仅意见底稿') : '旧规则筛查底稿') : item.status === 'failed' ? '失败' : '处理中'}
                             </span>
+                            {item.status === 'succeeded' && missingReviewFiles(item).length > 0 && <div className="mt-1 text-[10px] text-amber-800">有文件不可用</div>}
                           </td>
                           <td className="py-2.5 pr-3 text-[11px] text-slate-500">
                             {item.tempProjectStatus === 'converted'
@@ -1002,24 +1082,30 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
           onClose={() => setSupplementTarget(null)}
           onConfirmed={async (confirmed) => {
             setSupplementTarget(null);
-            setFullReportData(null);
-            notify('补参数重审已确认并写回：已登记新审查记录');
-            await loadReviews(confirmed.id);
+            selectReview(confirmed);
+            setReviews(current => prependReview(current, confirmed));
+            notify(confirmed.caseId
+              ? '补审记录已关联案件。转正后新增的补审文件仅保存在本机，原交付清单不变。'
+              : '补参数重审已确认，已登记新审查记录');
+            await loadReviews();
           }}
         />
       )}
 
-      {fullReportData && selected && (
-        <InternalReportView review={selected} data={fullReportData} onClose={() => setFullReportData(null)} />
+      {fullReportData && selected && fullReportData.reviewId === selected.id && (
+        <InternalReportView review={selected} data={fullReportData.data} reportSha256={fullReportData.sha256} onClose={() => setFullReportData(null)} />
       )}
 
       {convertTarget && (
         <TempProjectConvertModal
           review={convertTarget}
+          reviews={reviews}
           cases={cases}
           onClose={() => setConvertTarget(null)}
-          onConverted={async () => {
-            await loadReviews(convertTarget.id);
+          onConverted={async (result) => {
+            setReviews(current => current.map(review => reviewAfterConversion(review, result)));
+            setSelected(current => current && reviewAfterConversion(current, result));
+            await loadReviews();
             await Promise.resolve(onCasesChanged?.()).catch(() => {});
           }}
           notify={notify}

@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Document, Packer, Paragraph } from 'docx';
+import { Document, Packer, Paragraph, TextRun } from 'docx';
 import { unzipSync, strFromU8 } from 'fflate';
 import { removeTempDir } from './helpers/winCompat.js';
 
@@ -14,9 +14,9 @@ process.env.KINGLEX_DATA_ROOT = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpd
 
 const { createApp } = await import('../index.js');
 const { closeDb, getDb } = await import('../db.js');
-const { closeAllCaseWatchers } = await import('../caseManager.js');
+const { closeAllCaseWatchers, createNewCase } = await import('../caseManager.js');
 const { ContractReviewError, assertContractOutputInsideProject, submitContractReview } = await import('../modules/contractReview/contractReviewService.js');
-const { __setContractReviewCompletionForTests } = await import('../modules/contractReview/llmReviewer.js');
+const { __setContractReviewCompletionForTests, buildContractReviewPrompt } = await import('../modules/contractReview/llmReviewer.js');
 type ReviewChatMessage = import('../modules/contractReview/llmReviewer.js').ReviewChatMessage;
 
 const app = await createApp();
@@ -340,6 +340,45 @@ test('模型持续输出不可验证内容：有限重试后明确失败，不�
   assert.equal(row.clean_path, '');
 });
 
+test('写回失败优先显示技能原因，历史与接口均不携带进程命令和路径', async () => {
+  let calls = 0;
+  __setContractReviewCompletionForTests(async () => { calls++; return draftText(baseDraft()); });
+  const children = LINES.map(line => new Paragraph(line));
+  children[13] = new Paragraph({ children: [
+    new TextRun('应留存收货凭证。甲方（盖章）：'), new TextRun({ text: '乙方（盖章）：', break: 1 })
+  ] });
+  const file = await Packer.toBuffer(new Document({ sections: [{ children }] }));
+  const body = multipart({ role: '乙方', mode: 'full-fix' }, file);
+  const response = await app.inject({ method: 'POST', url: '/api/contract-reviews', ...body });
+  assert.equal(response.statusCode, 500, response.body);
+  assert.equal(calls, 1);
+  const { code, error, review } = response.json();
+  assert.equal(code, 'CONTRACT_LLM_TOOL_FAILED');
+  assert.match(error, /签名段落含复杂格式，不能安全拆分/);
+  assert.doesNotMatch(error, /Command failed|--draft|--emit-docx|llm_review\.py/);
+  assert.ok(!error.includes(root));
+  const history = await app.inject({ method: 'GET', url: '/api/contract-reviews/' + review.id });
+  assert.equal(history.json().review.status, 'failed');
+  assert.equal(history.json().review.error, error);
+});
+
+test('损坏合同的文件名包含双连字符时仍显示包错误，并隐藏路径', async () => {
+  __setContractReviewCompletionForTests(async () => assert.fail('损坏包不应调用模型'));
+  for (const fileName of ['agreement-v2.docx', 'agreement--v2.docx']) {
+    const failure = await submitContractReview({
+      fileName, buffer: Buffer.from('not-docx'), role: '乙方', mode: 'full-fix'
+    }).then(() => null, (error) => error);
+    assert.ok(failure instanceof ContractReviewError);
+    assert.equal(failure.statusCode, 500);
+    assert.equal(failure.code, 'CONTRACT_LLM_TOOL_FAILED');
+    assert.match(failure.message, /Package not found/);
+    assert.doesNotMatch(failure.message, /agreement|llm_review\.py|--file/);
+    assert.ok(!failure.message.includes(root));
+    const history = await app.inject({ method: 'GET', url: '/api/contract-reviews/' + failure.reviewId });
+    assert.equal(history.json().review.error, failure.message);
+  }
+});
+
 test('仅追加条款是有效真实修订：有 w:ins 与批注即可，不强迫 w:del', async () => {
   const draft = baseDraft();
   draft.findings = (draft.findings as Array<Record<string, unknown>>).filter((f) => f.id === 'F3');
@@ -448,6 +487,10 @@ test('显式 rules 仅作为旧辅助路径仍可运行；报告与记录标注�
   const before = tempCount();
   // 旧规则引擎的真实替换修订需要命中其规则；此处只用它覆盖兼容路径的接线与标注。
   const legacyContract = await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为北京。']);
+  await assert.rejects(submitContractReview({
+    fileName: 'legacy-neutral.docx', buffer: legacyContract, role: '通用', mode: 'full-fix', reviewEngine: 'rules'
+  }), /中立双视角/);
+  assert.equal(tempCount(), before);
   const record = await submitContractReview({ fileName: 'legacy-rules.docx', buffer: legacyContract, role: '甲方', mode: 'full-fix', reviewEngine: 'rules' });
   assert.equal(record.status, 'succeeded');
   assert.equal(record.reviewEngine, 'rules');
@@ -590,6 +633,389 @@ test('长合同情况 C：按块分段 → 逐段 map → 全局合议 → 全�
   assert.equal(missingPart.statusCode, 404);
 });
 
+test('审查目录创建失败时立即登记失败，保留可查询的审查记录', async (t) => {
+  __setContractReviewCompletionForTests(async () => draftText(baseDraft()));
+  const mkdir = fs.mkdirSync;
+  t.mock.method(fs, 'mkdirSync', (dir: fs.PathLike, options?: fs.MakeDirectoryOptions) => {
+    if (path.basename(path.dirname(String(dir))) === 'reviews') throw new Error('模拟成果目录创建失败');
+    return mkdir(dir, options);
+  });
+  await assert.rejects(
+    submitContractReview({ fileName: 'mkdir.docx', buffer: await makeContract(), role: '乙方', mode: 'full-fix' }),
+    (error: unknown) => {
+      assert.ok(error instanceof ContractReviewError && error.reviewId);
+      const row = getDb().prepare('SELECT status, error FROM contract_reviews WHERE id = ?').get(error.reviewId);
+      assert.equal(row?.status, 'failed');
+      assert.match(String(row?.error), /模拟成果目录创建失败/);
+      return true;
+    }
+  );
+});
+
+test('下载名按完整字符截断，八十位边界两侧均可编码', async () => {
+  __setContractReviewCompletionForTests(async () => draftText(baseDraft()));
+  for (const n of [78, 79]) {
+    const prefix = 'a'.repeat(n);
+    const record = await submitContractReview({
+      fileName: prefix + '😀样本.docx', buffer: await makeContract(), role: '乙方', mode: 'full-fix'
+    });
+    const download = await app.inject({ method: 'GET', url: `/api/contract-reviews/${record.id}/download?kind=report` });
+    assert.equal(download.statusCode, 200);
+    const name = String(download.headers['content-disposition']).split("filename*=UTF-8''")[1];
+    assert.equal(decodeURIComponent(name), prefix + (n === 78 ? '😀' : '') + '_审查底稿.json');
+  }
+});
+
+test('初审长名为两版文件留足后缀空间，取件、原件及下载显示名保持一致', async () => {
+  __setContractReviewCompletionForTests(async () => draftText(baseDraft()));
+  const buffer = await makeContract();
+  for (const [stem, kept] of [['a'.repeat(250), 'a'.repeat(234)], ['b'.repeat(232) + '😀', 'b'.repeat(232)]]) {
+    const fileName = stem + '.docx';
+    const review = await submitContractReview({ fileName, buffer, role: '乙方', mode: 'full-fix' });
+    const row = getDb().prepare('SELECT * FROM contract_reviews WHERE id = ?').get(review.id)!;
+    assert.equal(row.original_file_name, fileName);
+    assert.equal(row.original_sha256, crypto.createHash('sha256').update(buffer).digest('hex'));
+    for (const [kind, suffix] of [['redline', '_审查修订版.docx'], ['clean', '_审查清洁版.docx']]) {
+      assert.equal(path.basename(String(row[kind + '_path'])), kept + suffix);
+      const download = await app.inject({ method: 'GET', url: `/api/contract-reviews/${review.id}/download?kind=${kind}` });
+      assert.equal(download.statusCode, 200);
+      assert.equal(crypto.createHash('sha256').update(download.rawPayload).digest('hex'), row[kind + '_sha256']);
+      const display = String(download.headers['content-disposition']).split("filename*=UTF-8''")[1];
+      assert.equal(decodeURIComponent(display), stem.slice(0, 80) + suffix);
+    }
+  }
+});
+
+test('通用立场贯穿分段与补审，未校验的旧预览须重做，正确确认不产生 Word', async () => {
+  const draft = baseDraft();
+  Object.assign(draft.contract_understanding as object, { our_role: '通用', summary: '甲乙双方交易设备。' });
+  draft.findings = [];
+  draft.edits = [];
+  draft.questions = [{ id: 'Q1', issue: '审查立场', ask: '您代表哪一方？', why_it_matters: '确认审查方向', related_finding_ids: [] }];
+  let biased = true;
+  let mapCalls = 0;
+  __setContractReviewCompletionForTests(async messages => {
+    const segment = messages[1].content.match(/- segment_id：(seg-\d+)；/)?.[1];
+    if (segment) {
+      mapCalls++;
+      return JSON.stringify({ segment_id: segment, segment_summary: mapCalls === 1 ? '我司应当收款' : '设备买卖', findings: [], edits: [] });
+    }
+    return draftText({ ...draft, overall_conclusion: biased ? '我司概不负责' : '双方均需明确履行期限。' });
+  });
+  const buffer = await makeContract([...LINES, ...Array(70).fill('双方按约履行。')]);
+  const submit = () => submitContractReview({ fileName: '通用合同.docx', buffer, role: '通用', mode: 'full-fix' });
+  await assert.rejects(submit(), /站边/);
+  assert.equal(mapCalls, 3);
+  biased = false;
+  const record = await submit();
+  const url = `/api/contract-reviews/${record.id}`;
+  const preview = () => app.inject({ method: 'POST', url: url + '/supplement-preview', headers: UI_HEADERS,
+    payload: { answers: [{ question_id: 'Q1', answer: '请继续通用审查' }] } });
+  biased = true;
+  assert.equal((await preview()).statusCode, 422);
+  biased = false;
+  const { previewId } = (await preview()).json();
+  const row = getDb().prepare('SELECT report_path FROM contract_reviews WHERE id = ?').get(record.id);
+  const meta = path.join(path.dirname(String(row?.report_path)), 'supplement_previews', previewId, 'preview_meta.json');
+  const saved = fs.readFileSync(meta, 'utf8');
+  const confirm = () => app.inject({ method: 'POST', url: url + '/supplement-confirm', headers: UI_HEADERS,
+    payload: { preview_id: previewId } });
+  fs.writeFileSync(meta, JSON.stringify({ ...JSON.parse(saved), validated_role: undefined }));
+  assert.equal((await confirm()).statusCode, 409);
+  fs.writeFileSync(meta, JSON.stringify({ ...JSON.parse(saved), stance_check: undefined }));
+  assert.equal((await confirm()).statusCode, 409);
+  fs.writeFileSync(meta, JSON.stringify({ ...JSON.parse(saved), stance_check: 'reviewer-and-impact' }));
+  assert.equal((await confirm()).statusCode, 409);
+  fs.writeFileSync(meta, JSON.stringify({ ...JSON.parse(saved), stance_check: 'reviewer-and-impact-v2' }));
+  assert.equal((await confirm()).statusCode, 409);
+  fs.writeFileSync(meta, saved);
+  const confirmed = (await confirm()).json().review;
+  assert.equal(confirmed.status, 'succeeded');
+  assert.equal(confirmed.redlineAvailable, false);
+  assert.equal(confirmed.cleanAvailable, false);
+  assert.equal(confirmed.reportAvailable, true);
+  fs.writeFileSync(meta, JSON.stringify({ ...JSON.parse(saved), stance_check: 'reviewer-and-impact' }));
+  assert.equal((await confirm()).json().review.id, confirmed.id);
+});
+
+async function supplementFixture(fileName: string, answer = '验收期限为七日。') {
+  __setContractReviewCompletionForTests(async () => draftText(baseDraft()));
+  const review = await submitContractReview({ fileName, buffer: await makeContract(), role: '乙方', mode: 'full-fix' });
+  const url = `/api/contract-reviews/${review.id}`;
+  const response = await app.inject({
+    method: 'POST', url: url + '/supplement-preview', headers: UI_HEADERS,
+    payload: { answers: [{ question_id: 'Q1', answer }] }
+  });
+  assert.equal(response.statusCode, 200, response.body);
+  const preview = response.json();
+  const row = getDb().prepare('SELECT report_path FROM contract_reviews WHERE id = ?').get(review.id);
+  const dir = path.join(path.dirname(String(row?.report_path)), 'supplement_previews', preview.previewId);
+  const confirm = () => app.inject({
+    method: 'POST', url: url + '/supplement-confirm', headers: UI_HEADERS, payload: { preview_id: preview.previewId }
+  });
+  return { review, preview, dir, confirm };
+}
+
+test('脱敏改写问题编号时要求重答，旧报告重复编号阻止补审和未确认的历史预览', async () => {
+  let calls = 0;
+  __setContractReviewCompletionForTests(async messages => {
+    calls++;
+    const draft = baseDraft();
+    if (calls === 1) {
+      const q = (draft.questions as Record<string, unknown>[])[0];
+      draft.questions = [{ ...q, id: 'Q10011110000' }, { ...q, id: 'Q10022220000', issue: '交付' }];
+    } else {
+      assert.match(messages.at(-1)!.content, /questions\[0\]\.id.*脱敏/);
+    }
+    return draftText(draft);
+  });
+  const review = await submitContractReview({ fileName: '改正编号.docx', buffer: await makeContract(), role: '乙方', mode: 'full-fix' });
+  assert.equal(calls, 2);
+  const report = await app.inject({ method: 'GET', url: `/api/contract-reviews/${review.id}/download?kind=report` });
+  assert.equal(report.statusCode, 200);
+  assert.deepEqual(report.json().data.questions.map((q: { id: string }) => q.id), ['Q1']);
+
+  const fixture = await supplementFixture('重复编号.docx');
+  const db = getDb();
+  const meta = JSON.parse(String(db.prepare('SELECT report_json FROM contract_reviews WHERE id = ?').get(fixture.review.id)?.report_json));
+  meta.questions = ['付款', '交付'].map(issue => ({ id: 'Q100****0000', issue, ask: issue + '期限？' }));
+  db.prepare('UPDATE contract_reviews SET report_json = ? WHERE id = ?').run(JSON.stringify(meta), fixture.review.id);
+  __setContractReviewCompletionForTests(null);
+  const preview = await app.inject({
+    method: 'POST', url: `/api/contract-reviews/${fixture.review.id}/supplement-preview`, headers: UI_HEADERS,
+    payload: { answers: [{ question_id: 'Q100****0000', answer: '五日内' }] }
+  });
+  for (const response of [preview, await fixture.confirm()]) {
+    assert.equal(response.statusCode, 409, response.body);
+    assert.match(response.json().error, /问题编号.*重复/);
+  }
+  assert.equal(db.prepare('SELECT COUNT(*) AS cnt FROM contract_reviews WHERE temp_project_id = ?').get(fixture.review.tempProjectId)?.cnt, 1);
+});
+
+test('补审确认仅遮蔽落库底稿的问答副本，保留来源和私有输入', async () => {
+  const raw = '联系10000000000，编号00000000000000000X，账号００００００００００００００００。';
+  const { review, preview, dir, confirm } = await supplementFixture('补审遮蔽.docx', raw);
+  const response = await confirm();
+  assert.equal(response.statusCode, 200, response.body);
+  const row = getDb().prepare('SELECT report_json FROM contract_reviews WHERE id = ?').get(response.json().review.id);
+  const { supplement } = JSON.parse(String(row?.report_json));
+  assert.equal(supplement.source_review_id, review.id);
+  assert.equal(supplement.preview_id, preview.previewId);
+  const [input] = JSON.parse(fs.readFileSync(path.join(dir, 'supplement_answers.json'), 'utf8'));
+  assert.equal(input.answer, raw);
+  assert.deepEqual(supplement.answers, [{
+    ...input, answer: '联系100****0000，编号000***********000X，账号００００********００００。'
+  }]);
+});
+
+test('编号脱敏不改内部取件位置，确认和下载核对登记的每份文件', async () => {
+  const { review, preview, dir, confirm } = await supplementFixture('编号10000000000.docx');
+  assert.equal(review.redlineAvailable, true);
+  assert.match(preview.reportData.emitted.clean.path, /100\*{4}0000/);
+  const files = {
+    report: path.join(dir, '审查底稿.json'),
+    redline: path.join(dir, '编号10000000000_审查修订版.docx'),
+    clean: path.join(dir, '编号10000000000_审查清洁版.docx')
+  };
+  async function withChangedCopy(file: string, check: () => Promise<void>) {
+    const original = fs.readFileSync(file);
+    fs.appendFileSync(file, ' ');
+    try { await check(); } finally { fs.writeFileSync(file, original); }
+  }
+  for (const file of Object.values(files)) {
+    await withChangedCopy(file, async () => {
+      const rejected = await confirm();
+      assert.equal(rejected.statusCode, 409);
+      assert.equal(rejected.json().code, 'CONTRACT_ARTIFACT_CHANGED');
+    });
+  }
+  const accepted = await confirm();
+  assert.equal(accepted.statusCode, 200, accepted.body);
+  const confirmed = accepted.json().review;
+  const url = `/api/contract-reviews/${confirmed.id}`;
+  for (const [kind, file] of Object.entries(files)) {
+    const download = () => app.inject({ method: 'GET', url: url + '/download?kind=' + kind });
+    const normal = await download();
+    assert.equal(normal.statusCode, 200);
+    assert.deepEqual(normal.rawPayload, fs.readFileSync(file));
+    const digest = crypto.createHash('sha256').update(normal.rawPayload).digest('hex');
+    assert.equal(normal.headers['x-contract-artifact-sha256'], digest);
+    assert.equal(digest, kind === 'report' ? preview.reportSha256 : confirmed[kind + 'Sha256']);
+    await withChangedCopy(file, async () => {
+      assert.equal((await download()).statusCode, 409);
+      if (kind === 'report') assert.equal((await app.inject({ method: 'GET', url: url + '/report-data' })).statusCode, 409);
+    });
+  }
+  getDb().prepare("UPDATE contract_reviews SET report_json = '{}', clean_sha256 = '' WHERE id = ?").run(confirmed.id);
+  for (const kind of ['report', 'clean']) {
+    assert.equal((await app.inject({ method: 'GET', url: url + '/download?kind=' + kind })).statusCode, 200, '缺少摘要的旧记录兼容');
+  }
+});
+
+test('M4 随案文件名保留遮蔽且不复制内部底稿，普通编号不改名', async () => {
+  __setContractReviewCompletionForTests(async () => draftText(baseDraft()));
+  const target = createNewCase({ caseName: '合成随案文件名检查', causeOfAction: '买卖合同纠纷' });
+  for (const stem of ['sample10000000000', 'sample20261227']) {
+    const fileName = stem + '.docx';
+    const record = await submitContractReview({ fileName, buffer: await makeContract(), role: '乙方', mode: 'full-fix' });
+    const getReport = () => app.inject({ method: 'GET', url: `/api/contract-reviews/${record.id}/report-data` });
+    const local = await getReport();
+    const masked = stem === 'sample10000000000';
+    assert.equal(path.basename(local.json().data.emitted.redline.path).includes('*'), masked);
+    const result = await app.inject({
+      method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
+      headers: UI_HEADERS, payload: {
+        mode: 'link_case', caseId: target.profile.caseId, confirm: true,
+        artifacts: [
+          { kind: 'original' },
+          { kind: 'redline', reviewId: record.id },
+          { kind: 'clean', reviewId: record.id }
+        ]
+      }
+    });
+    assert.equal(result.statusCode, 200, result.body);
+    const { artifacts } = result.json() as import('@litigation/shared').ContractReviewConversionResponse;
+    assert.equal(artifacts.length, 3);
+    assert.equal(artifacts.find(item => item.kind === 'original')?.fileName, '原件_' + fileName);
+    assert.equal(artifacts.some(item => item.kind === 'report'), false, '内部审查底稿 JSON 不得随案复制');
+    const prefix = masked ? record.id : record.id + '_' + stem;
+    for (const kind of ['redline', 'clean'] as const) {
+      const artifact = artifacts.find(item => item.kind === kind);
+      assert.ok(artifact);
+      const suffix = kind === 'redline' ? '_审查修订版.docx' : '_审查清洁版.docx';
+      assert.equal(artifact.fileName, prefix + suffix);
+      assert.equal(path.basename(artifact.caseRelPath), prefix + suffix);
+      assert.equal(artifact.caseRelPath, `05_办案工作底稿/04_合同审查/${record.tempProjectId}/${prefix}${suffix}`);
+      const bytes = fs.readFileSync(path.join(target.rootPath, ...artifact.caseRelPath.split('/')));
+      assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'), kind === 'redline' ? record.redlineSha256 : record.cleanSha256);
+    }
+    const caseDir = path.join(target.rootPath, '05_办案工作底稿', '04_合同审查', record.tempProjectId);
+    assert.equal(fs.readdirSync(caseDir).some(name => name.endsWith('.json')), false, '随案目录不得出现内部底稿 JSON');
+    const copiedNames = fs.readdirSync(caseDir).filter(name => name.startsWith(record.id));
+    assert.ok(copiedNames.every(name => !name.includes('10000000000')), '遮蔽编号不得出现在审查产物随案文件名');
+    assert.equal((await getReport()).body, local.body, '本地内部底稿原样保留且不被改写');
+  }
+});
+
+test('登记后换件不得将另一版清单或短合同正文送给模型', async () => {
+  const fileName = '输入版本.docx';
+  const original = await makeContract();
+  const changed = await makeContract([...LINES, '另一版本的交付期为35日。']);
+  const sha = (bytes: Buffer | string) => crypto.createHash('sha256').update(bytes).digest('hex');
+  let calls = 0, file = '';
+  __setContractReviewCompletionForTests(async () => {
+    calls++;
+    fs.writeFileSync(file, original);
+    return draftText(baseDraft());
+  });
+  await assert.rejects(submitContractReview({
+    fileName, buffer: original, role: '乙方', mode: 'full-fix',
+    onProgress() {
+      const row = getDb().prepare('SELECT original_file_path FROM temp_projects WHERE original_file_name = ?').get(fileName);
+      if (row && !file) {
+        file = String(row.original_file_path);
+        fs.writeFileSync(file, changed);
+      }
+    }
+  }), { code: 'CONTRACT_SOURCE_CHANGED', statusCode: 409 });
+  assert.equal(calls, 0);
+  const checkPrompt = (fileSha: string, textSha: string) =>
+    buildContractReviewPrompt(file, '乙方', 'full-fix', '', 'auto', { fileSha, textSha });
+  const textSha = sha(LINES.join('\n'));
+  await assert.rejects(checkPrompt(sha(original), textSha), { code: 'CONTRACT_SOURCE_CHANGED' });
+  fs.writeFileSync(file, original);
+  await assert.rejects(checkPrompt(sha(original), sha('不一致的正文')), { code: 'CONTRACT_SOURCE_CHANGED' });
+  const messages = await checkPrompt(sha(original), textSha);
+  assert.ok(messages[1].content.includes(textSha));
+});
+
+test('全文、分段及合议校验换件立即冲突，不把错版反馈给模型', async () => {
+  const changed = await makeContract(['另一版本的交付期为35日。']);
+  for (const step of ['全文', '分段', '合议']) {
+    const fileName = '校验换件-' + step + '.docx';
+    const lines = step === '全文' ? LINES : [...LINES, ...Array.from({ length: 70 }, (_, i) => '补充约定第' + i + '项。')];
+    const original = await makeContract(lines);
+    let file = '';
+    const calls: string[] = [];
+    __setContractReviewCompletionForTests(async (messages) => {
+      const segId = messages[1].content.match(/- segment_id：(seg-\d+)；/)?.[1];
+      calls.push(segId || '全文校验');
+      if (file) {
+        fs.writeFileSync(file, original);
+      } else if (step === '分段' || !segId) {
+        const row = getDb().prepare('SELECT original_file_path FROM temp_projects WHERE original_file_name = ?').get(fileName);
+        file = String(row?.original_file_path);
+        fs.writeFileSync(file, changed);
+      }
+      if (segId) return JSON.stringify({ segment_id: segId, segment_summary: '分段摘要', findings: [], edits: [], questions: [] });
+      return draftText(baseDraft());
+    });
+    try {
+      await assert.rejects(submitContractReview({ fileName, buffer: original, role: '乙方', mode: 'full-fix' }),
+        { code: 'CONTRACT_SOURCE_CHANGED', statusCode: 409 });
+      assert.ok(file);
+      assert.deepEqual(calls, step === '分段' ? ['seg-01'] : step === '合议' ? ['seg-01', 'seg-02', '全文校验'] : ['全文校验']);
+    } finally {
+      if (file) fs.writeFileSync(file, original);
+    }
+  }
+});
+
+test('原件变化时即便没有可执行编辑也不得登记成功', async () => {
+  const draft = baseDraft();
+  draft.findings = (draft.findings as Array<Record<string, unknown>>).filter((f) => f.id === 'F4');
+  draft.edits = [];
+  draft.questions = [];
+  const fileName = '原件变化.docx';
+  const changed = await makeContract([...LINES, '追加一项合成条款。']);
+  __setContractReviewCompletionForTests(async () => {
+    const project = getDb().prepare('SELECT original_file_path FROM temp_projects WHERE original_file_name = ?').get(fileName);
+    fs.writeFileSync(String(project?.original_file_path), changed);
+    return draftText(draft);
+  });
+  await assert.rejects(
+    submitContractReview({ fileName, buffer: await makeContract(), role: '乙方', mode: 'full-fix' }),
+    { code: 'CONTRACT_SOURCE_CHANGED', statusCode: 409 }
+  );
+});
+
+test('M4 转正后确认补审继承案件，重试只认已登记预览，不增写案卷', async (t) => {
+  const { review, dir, confirm } = await supplementFixture('补审转正.docx');
+  const target = createNewCase({ caseName: '补审转正合成目标', causeOfAction: '买卖合同纠纷' });
+  const caseId = target.profile.caseId;
+  const selectedArtifacts = [
+    { kind: 'original' as const },
+    { kind: 'clean' as const, reviewId: String(review.id) }
+  ];
+  const convert = () => app.inject({
+    method: 'POST', url: `/api/temp-projects/${review.tempProjectId}/convert`,
+    headers: UI_HEADERS, payload: { confirm: true, mode: 'link_case', caseId, artifacts: selectedArtifacts }
+  });
+  const before = await convert();
+  assert.equal(before.statusCode, 200, before.body);
+  const { artifacts } = before.json();
+  const caseDir = path.dirname(path.join(target.rootPath, artifacts[0].caseRelPath));
+  const delivered = fs.readdirSync(caseDir).sort();
+  const metaPath = path.join(dir, 'preview_meta.json');
+  const write = fs.writeFileSync;
+  t.mock.method(fs, 'writeFileSync', (...args: Parameters<typeof fs.writeFileSync>) => {
+    if (args[0] === metaPath) throw new Error('模拟无法回写预览登记标记');
+    return write(...args);
+  });
+  const first = await confirm();
+  assert.equal(first.statusCode, 200, first.body);
+  assert.equal(first.json().review.caseId, caseId);
+  assert.equal(first.json().review.tempProjectStatus, 'converted');
+  fs.renameSync(metaPath, metaPath + '.bak');
+  const again = await confirm();
+  assert.equal(again.statusCode, 200, again.body);
+  assert.equal(again.json().review.id, first.json().review.id);
+  const listed = await app.inject({ method: 'GET', url: '/api/contract-reviews?caseId=' + caseId });
+  assert.deepEqual(listed.json().reviews.map((r: { id: string }) => r.id).sort(), [review.id, first.json().review.id].sort());
+  assert.deepEqual((await convert()).json().artifacts, artifacts);
+  assert.deepEqual(fs.readdirSync(caseDir).sort(), delivered);
+});
+
 test('情况 E 补参数：questions 逐项答案 → 重审预览（不登记）→ 确认计划写回新审查记录', async () => {
   const calls: ReviewChatMessage[][] = [];
   __setContractReviewCompletionForTests(async (messages) => {
@@ -601,10 +1027,20 @@ test('情况 E 补参数：questions 逐项答案 → 重审预览（不登记�
   assert.equal(calls.length, 1);
   const countReviews = () => Number((getDb().prepare('SELECT COUNT(*) AS cnt FROM contract_reviews').get() as { cnt: number }).cnt);
   const beforePreview = countReviews();
+  const answer = { question_id: 'Q1', answer: '验收标准为到货后3日内按型号规格查验。' };
+  for (const answers of [[null], [1], [[]], [answer, { question_id: ' Q1 ', answer: '到货后7日内查验。' }]]) {
+    const invalid = await app.inject({
+      method: 'POST', url: `/api/contract-reviews/${record.id}/supplement-preview`,
+      headers: UI_HEADERS, payload: { answers }
+    });
+    assert.equal(invalid.statusCode, 400, invalid.body);
+    assert.equal(invalid.json().code, 'CONTRACT_SUPPLEMENT_INVALID');
+  }
+  assert.equal(calls.length, 1, '错误答案在重审前拒绝');
   const previewResp = await app.inject({
     method: 'POST', url: `/api/contract-reviews/${record.id}/supplement-preview`,
     headers: { ...UI_HEADERS, 'content-type': 'application/json' },
-    payload: JSON.stringify({ answers: [{ question_id: 'Q1', answer: '验收标准为到货后3日内按型号规格查验。' }] })
+    payload: JSON.stringify({ answers: [answer, answer] })
   });
   assert.equal(previewResp.statusCode, 200, previewResp.body);
   const preview = previewResp.json() as { previewId: string; outcome: string; applied: number; appended: number; questionsAnswered: number; reportData: Record<string, unknown> };
@@ -615,7 +1051,7 @@ test('情况 E 补参数：questions 逐项答案 → 重审预览（不登记�
   assert.equal(preview.questionsAnswered, 1);
   assert.equal(calls.length, 2, '预览只多一轮模型调用，不重复原审查');
   assert.match(calls[1][1].content, /律师\/委托人逐项补充确认的事实/);
-  assert.match(calls[1][1].content, /验收标准为到货后3日内按型号规格查验/);
+  assert.match(calls[1][1].content, /请确认设备成色、质量等级、验收检测方式及期望的付款期限。 → 已确认：验收标准为到货后3日内按型号规格查验/);
   assert.equal(countReviews(), beforePreview, '未确认的预览不登记审查记录');
   const confirmResp = await app.inject({
     method: 'POST', url: `/api/contract-reviews/${record.id}/supplement-confirm`,

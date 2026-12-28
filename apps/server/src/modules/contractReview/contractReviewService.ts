@@ -22,8 +22,12 @@ import {
 } from '@litigation/shared';
 import { runtimeConfig, WORKSPACE_ROOT } from '../../config.js';
 import { getCaseRow, getDb } from '../../db.js';
+import { verifyCaseDirectory, type CaseDirectoryCheck } from '../../caseDirectoryGuard.js';
 import { createNewCase } from '../../caseManager.js';
-import { assertSafeLocalSqliteRoot } from '../../nutstoreGuard.js';
+import {
+  assertSafeLocalSqliteRoot, atomicPublishImmutableFile, discardVerifiedSyncFile, isIgnoredSyncNoiseFile, isNutstoreConflictFileName,
+  normalizeSyncNameNFC, normalizeSyncPathNFC, syncFileIdentity, withVerifiedSyncDirectory
+} from '../../nutstoreGuard.js';
 import { MODEL_TASK_TIMEOUT_MS } from '../../modelProvider.js';
 import { execPythonAsync } from '../../pythonRuntime.js';
 import {
@@ -124,6 +128,24 @@ function sha256File(filePath: string): string {
   return sha256(fs.readFileSync(filePath));
 }
 
+/** Check and deliver the same bytes. Older records may lack an artifact digest. */
+function readReviewArtifact(filePath: string, expected?: unknown, source = false) {
+  if (!filePath || !fs.existsSync(filePath)) {
+    throw new ContractReviewError(source ? '合同原件不存在' : '合同审查成果文件不存在', 404, 'CONTRACT_ARTIFACT_MISSING');
+  }
+  const bytes = fs.readFileSync(filePath);
+  const digest = sha256(bytes);
+  if (expected && expected !== digest) {
+    if (source) throw new ContractReviewError('合同原件摘要已变化，请核对后重新审查', 409, 'CONTRACT_SOURCE_CHANGED');
+    throw new ContractReviewError('审查成果与原登记或预览版本不一致，请核对后重试', 409, 'CONTRACT_ARTIFACT_CHANGED');
+  }
+  return { bytes, sha256: digest };
+}
+
+function storedReportSha(row: ReviewRow): string | undefined {
+  return parseJson<{ workbench?: { reportSha256?: string } }>(row.report_json, {}).workbench?.reportSha256;
+}
+
 function tempProjectsRoot(): string {
   const base = path.join(runtimeConfig.caseStorageRoot, '.litigation_index', 'temp-projects');
   assertSafeLocalSqliteRoot(base);
@@ -137,7 +159,23 @@ function safeFileComponent(name: string, fallback = '合同.docx'): string {
 
 function safeStem(name: string): string {
   const base = safeFileComponent(name);
-  return base.replace(/\.[^.]+$/, '').slice(0, 80) || '合同';
+  // Keep the existing 80 UTF-16 unit limit without leaving half a character.
+  return base.replace(/\.[^.]+$/, '').slice(0, 80).replace(/[\uD800-\uDBFF]$/, '') || '合同';
+}
+
+function checkedProjectName(value: string, kind: 'temporary' | 'retainer'): string {
+  const name = value.trim();
+  const label = kind === 'temporary' ? '临时项目名称' : '常年顾问容器名称';
+  const limit = kind === 'temporary' ? 160 : 120;
+  if (!name) throw new ContractReviewError(`请填写${label}`, 400, 'TEMP_PROJECT_NAME_REQUIRED');
+  // Keep the existing UTF-16 limits, but never create or compare a truncated target.
+  if (name.length > limit) {
+    throw new ContractReviewError(`${label}过长，请缩短至 ${limit} 个字符以内（部分特殊字符计为两个）`, 400, 'TEMP_PROJECT_NAME_TOO_LONG');
+  }
+  if (/[\uD800-\uDFFF]/u.test(name)) {
+    throw new ContractReviewError(`${label}包含不完整的字符，请重新填写`, 400, 'TEMP_PROJECT_NAME_INVALID');
+  }
+  return name;
 }
 
 function parseJson<T>(raw: unknown, fallback: T): T {
@@ -315,9 +353,7 @@ export function listContractReviews(filters: { caseId?: string; tempProjectId?: 
 }
 
 function mapTempProjectRow(row: TempProjectRow): TempProjectRecord {
-  const artifacts = parseJson<Array<{ kind: 'original' | 'redline' | 'clean' | 'report'; fileName: string; caseRelPath: string }>>(
-    row.converted_artifacts_json, []
-  );
+  const artifacts = mapConversionArtifacts(parseJson(row.converted_artifacts_json, []));
   return {
     id: row.id,
     name: row.name,
@@ -377,8 +413,8 @@ export function failInterruptedContractReviews(): number {
 }
 
 function assertRealTrackedChanges(
-  redlinePath: string,
-  cleanPath: string,
+  redline: Buffer,
+  clean: Buffer,
   options: { requireDeletion?: boolean } = {}
 ): {
   insertions: number;
@@ -386,16 +422,9 @@ function assertRealTrackedChanges(
   comments: number;
 } {
   const requireDeletion = options.requireDeletion !== false;
-  if (!fs.existsSync(redlinePath) || !fs.existsSync(cleanPath)) {
-    throw new ContractReviewError(
-      '合同审查未同时生成带修订痕迹的 DOCX 与清洁版，不能把意见表当作修订成果',
-      422,
-      'CONTRACT_REDLINE_MISSING'
-    );
-  }
   let entries: Record<string, Uint8Array>;
   try {
-    entries = unzipSync(new Uint8Array(fs.readFileSync(redlinePath)));
+    entries = unzipSync(redline);
   } catch {
     throw new ContractReviewError('输出的修订版 DOCX 不是合法 Word 包', 422, 'CONTRACT_REDLINE_INVALID');
   }
@@ -416,7 +445,7 @@ function assertRealTrackedChanges(
   }
   let cleanEntries: Record<string, Uint8Array>;
   try {
-    cleanEntries = unzipSync(new Uint8Array(fs.readFileSync(cleanPath)));
+    cleanEntries = unzipSync(clean);
   } catch {
     throw new ContractReviewError('输出的清洁版 DOCX 不是合法 Word 包', 422, 'CONTRACT_CLEAN_INVALID');
   }
@@ -453,6 +482,9 @@ export async function submitContractReview(input: SubmitContractReviewInput): Pr
     throw new ContractReviewError("审查方式只能是 llm（模型主审，默认）或 rules（旧规则筛查，仅辅助/兼容）", 400, 'CONTRACT_REVIEW_ENGINE_INVALID');
   }
   const engine: ContractReviewEngine = requestedEngine;
+  if (role === '通用' && engine === 'rules') {
+    throw new ContractReviewError('旧规则筛查会写回修订，无法提供中立双视角报告。请使用通用模型主审或先明确代表甲方、乙方。', 400, 'CONTRACT_ROLE_INVALID');
+  }
   const requestedReviewScale = input.reviewScale === undefined ? 'auto' : input.reviewScale;
   if (!REVIEW_SCALES.includes(requestedReviewScale)) {
     throw new ContractReviewError('审查尺度必须是 auto、concise、standard 或 deep', 400, 'CONTRACT_REVIEW_SCALE_INVALID');
@@ -463,6 +495,7 @@ export async function submitContractReview(input: SubmitContractReviewInput): Pr
   }
   if (!input.buffer?.length) throw new ContractReviewError('合同文件为空', 400, 'CONTRACT_FILE_EMPTY');
   if (input.buffer.length > 30 * 1024 * 1024) throw new ContractReviewError('合同文件超过 30MiB 限制', 400, 'CONTRACT_FILE_TOO_LARGE');
+  const projectName = checkedProjectName(input.tempProjectName?.trim() || `${safeStem(originalName)} 合同审查（临时）`, 'temporary');
   const requiredScript = engine === 'llm' ? 'llm_review.py' : 'risk_engine.py';
   if (!fs.existsSync(path.join(CONTRACT_SKILL_ROOT, 'scripts', requiredScript))) {
     throw new ContractReviewError('未找到合同审查技能脚本，无法执行本次审查', 500, 'CONTRACT_SKILL_MISSING');
@@ -488,7 +521,6 @@ export async function submitContractReview(input: SubmitContractReviewInput): Pr
   const tempProjectId = `tproj_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
   const reviewId = `crev_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
   const now = nowIso();
-  const projectName = (input.tempProjectName || '').trim().slice(0, 160) || `${safeStem(originalName)} 合同审查（临时）`;
   const clientName = (input.clientName || '').trim().slice(0, 160);
   const projectRoot = path.join(tempProjectsRoot(), tempProjectId);
   const originalDir = path.join(projectRoot, 'original');
@@ -519,16 +551,17 @@ export async function submitContractReview(input: SubmitContractReviewInput): Pr
   }
 
   const outputDir = path.join(projectRoot, 'reviews', reviewId);
-  fs.mkdirSync(outputDir, { recursive: true });
   const reportPath = path.join(outputDir, '审查底稿.json');
   let stdoutResult: Record<string, unknown> = {};
 
   try {
+    fs.mkdirSync(outputDir, { recursive: true });
     if (engine === 'llm') {
       input.onProgress?.('正在按技能《LLM 主审协议》准备合同正文块并标注模型...');
       try {
         await runContractReviewModel({
           sourcePath: originalPath,
+          originalSha,
           draftPath: path.join(outputDir, '模型原始输出.draft.json'),
           reportPath,
           role,
@@ -590,91 +623,14 @@ export async function submitContractReview(input: SubmitContractReviewInput): Pr
     if (!fs.existsSync(reportPath)) {
       throw new ContractReviewError('合同审查技能未写出审查底稿 JSON，不能把空结果当作成功', 500, 'CONTRACT_REPORT_MISSING');
     }
-    const envelope = safeParseJson<Record<string, unknown>>(fs.readFileSync(reportPath, 'utf-8'), {});
-    if (envelope.success === false) {
-      throw new ContractReviewError(`合同审查底稿报告失败：${String(envelope.error || '未知错误')}`, 422, 'CONTRACT_SKILL_REJECTED');
-    }
-    const data = (envelope.data && typeof envelope.data === 'object' ? envelope.data : envelope) as Record<string, unknown>;
-    const emitted = (data.emitted && typeof data.emitted === 'object' ? data.emitted : stdoutResult.emitted) as Record<string, unknown> | undefined;
-    const redline = (emitted?.redline || {}) as Record<string, unknown>;
-    const clean = (emitted?.clean || {}) as Record<string, unknown>;
-    const redlinePath = typeof redline.path === 'string' && redline.path ? path.resolve(redline.path) : '';
-    const cleanPath = typeof clean.path === 'string' && clean.path ? path.resolve(clean.path) : '';
-    const outputsRoot = fs.realpathSync(projectRoot);
-    const assertInsideOutputs = (target: string, missingCode: ContractReviewOutputMissingCode) => assertContractOutputInsideProject(outputsRoot, target, missingCode);
-    let tracked = { insertions: 0, deletions: 0, comments: 0 };
-    let redlineSha = '';
-    let cleanSha = '';
-    let applied = 0;
-    let appended = 0;
-    let skipped: ContractReviewSkippedItem[] = [];
-    if (engine === 'llm') {
-      const outcome = String(data.outcome || '');
-      if (outcome !== 'revisions_emitted' && outcome !== 'no_revisions') {
-        throw new ContractReviewError(`LLM 审查底稿缺少有效产出状态（${outcome || '空'}），拒绝登记`, 422, 'CONTRACT_LLM_OUTCOME_INVALID');
-      }
-      const declaredRisks = Array.isArray(data.risks) ? data.risks as Array<Record<string, unknown>> : [];
-      const expectedEdits = declaredRisks.filter((risk) => risk && risk.fix_scope === 'in').length;
-      if (outcome === 'no_revisions') {
-        if (redlinePath || cleanPath) throw new ContractReviewError('LLM 底稿为无修订结论但声明了修订文件，拒绝登记', 422, 'CONTRACT_LLM_OUTCOME_INVALID');
-        if (expectedEdits > 0 || (Array.isArray(data.edits) && data.edits.length > 0)) {
-          throw new ContractReviewError('LLM 底稿为无修订结论但包含可执行编辑，拒绝登记', 422, 'CONTRACT_LLM_OUTCOME_INVALID');
-        }
-      } else {
-        if (!redlinePath || !cleanPath) {
-          throw new ContractReviewError('LLM 审查声称已写回修订但未返回修订版与清洁版 DOCX 路径', 422, 'CONTRACT_REDLINE_MISSING');
-        }
-        assertInsideOutputs(redlinePath, 'CONTRACT_REDLINE_MISSING');
-        assertInsideOutputs(cleanPath, 'CONTRACT_CLEAN_INVALID');
-        const declaredEdits = Array.isArray(data.edits) ? data.edits as Array<Record<string, unknown>> : [];
-        const hasRangeEdit = declaredEdits.some((edit) => edit && (edit.action === 'replace' || edit.action === 'delete'));
-        tracked = assertRealTrackedChanges(redlinePath, cleanPath, { requireDeletion: hasRangeEdit });
-        if (sha256File(originalPath) !== originalSha) {
-          throw new ContractReviewError('合同审查过程中原件摘要发生变化，拒绝登记修订成果', 409, 'CONTRACT_SOURCE_CHANGED');
-        }
-        if (redline.readback_verified !== true || clean.readback_verified !== true) {
-          throw new ContractReviewError('合同审查技能未通过写回后最终可见文本回读核验', 422, 'CONTRACT_READBACK_UNVERIFIED');
-        }
-        skipped = mapSkipped(redline.skipped);
-        applied = Number(redline.applied || 0);
-        appended = Number(redline.appended || 0);
-        if (skipped.length > 0 || applied + appended !== expectedEdits || expectedEdits === 0) {
-          const reasons = skipped.map((item) => `${item.id || ''}:${item.reason}`).join('；');
-          throw new ContractReviewError(`模型修订未完整写回（计划 ${expectedEdits} 项，实际替换 ${applied}、新增 ${appended}、未执行 ${skipped.length} 项${reasons ? '：' + reasons : ''}），拒绝按成功登记`, 422, 'CONTRACT_LLM_WRITEBACK_INCOMPLETE');
-        }
-        redlineSha = sha256File(redlinePath);
-        cleanSha = sha256File(cleanPath);
-      }
-    } else {
-      if (!redlinePath || !cleanPath) {
-        throw new ContractReviewError('合同审查技能未返回修订版与清洁版 DOCX 路径', 422, 'CONTRACT_REDLINE_MISSING');
-      }
-      assertInsideOutputs(redlinePath, 'CONTRACT_REDLINE_MISSING');
-      assertInsideOutputs(cleanPath, 'CONTRACT_CLEAN_INVALID');
-      tracked = assertRealTrackedChanges(redlinePath, cleanPath);
-      if (sha256File(originalPath) !== originalSha) {
-        throw new ContractReviewError('合同审查过程中原件摘要发生变化，拒绝登记修订成果', 409, 'CONTRACT_SOURCE_CHANGED');
-      }
-      if (redline.readback_verified !== true) {
-        throw new ContractReviewError('合同审查技能未通过写回后最终可见文本回读核验', 422, 'CONTRACT_READBACK_UNVERIFIED');
-      }
-      skipped = mapSkipped(redline.skipped);
-      applied = Number(redline.applied || 0);
-      appended = Number(redline.appended || 0);
-      redlineSha = sha256File(redlinePath);
-      cleanSha = sha256File(cleanPath);
-    }
+    const { data, redlinePath, cleanPath, redlineSha, cleanSha, applied, appended, skipped, workbench } =
+      readValidatedOutput({ reportPath, projectRoot, originalPath, originalSha, engine, emittedFallback: stdoutResult.emitted });
     const risks = mapRiskSummaries(data.risks);
     const contractType = String(data.contract_type || input.contractType || '').trim();
     const reportForStorage = {
       ...data,
       ...(engine === 'rules' ? { review_engine: 'rules' } : {}),
-      workbench: {
-        trackedChanges: tracked,
-        sourceFileSha256: originalSha,
-        redlineSha256: redlineSha,
-        cleanSha256: cleanSha
-      }
+      workbench
     };
     db.prepare(
       `UPDATE contract_reviews SET
@@ -694,7 +650,7 @@ export async function submitContractReview(input: SubmitContractReviewInput): Pr
     const record = mapReviewRow(row);
     if (engine === 'llm') {
       input.onProgress?.(redlinePath
-        ? `模型主审完成：已按通过工具校验的修订建议写回 ${applied} 处替换、${appended} 处新增，修订版与清洁版回读通过`
+        ? `模型主审完成，已按通过工具校验的修订建议写回 ${applied} 处替换/删除、${appended} 处新增，修订版与清洁版回读通过`
         : '模型主审完成：模型未提出可执行修订（仅意见/追问/无需修改），已生成审查底稿，不伪造修订文件');
     } else {
       input.onProgress?.(`规则筛查完成：已应用 ${applied} 处、追加 ${appended} 处（旧规则路径仅辅助/兼容）`);
@@ -711,6 +667,7 @@ export async function submitContractReview(input: SubmitContractReviewInput): Pr
 
 export interface ContractReviewDownload {
   absPath: string;
+  bytes: Buffer;
   fileName: string;
   mimeType: string;
   sha256: string;
@@ -725,22 +682,19 @@ export function getContractReviewDownload(reviewId: string, kind: string): Contr
   if (!key) throw new ContractReviewError('下载类型必须是 redline、clean、report 或 report_md', 400, 'CONTRACT_DOWNLOAD_KIND_INVALID');
   if (key === 'report') {
     const absPath = row.report_path;
-    if (!absPath || !fs.existsSync(absPath)) throw new ContractReviewError('审查底稿文件不存在', 404, 'CONTRACT_ARTIFACT_MISSING');
-    return { absPath, fileName: `${safeStem(row.original_file_name)}_审查底稿.json`, mimeType: 'application/json; charset=utf-8', sha256: sha256File(absPath) };
+    return { absPath, fileName: `${safeStem(row.original_file_name)}_审查底稿.json`, mimeType: 'application/json; charset=utf-8', ...readReviewArtifact(absPath, storedReportSha(row)) };
   }
   if (key === 'report_md') {
     const absPath = row.report_path ? path.join(path.dirname(row.report_path), '审查底稿.md') : '';
-    if (!absPath || !fs.existsSync(absPath)) throw new ContractReviewError('内部审查报告 Markdown 不存在', 404, 'CONTRACT_ARTIFACT_MISSING');
-    return { absPath, fileName: `${safeStem(row.original_file_name)}_审查底稿.md`, mimeType: 'text/markdown; charset=utf-8', sha256: sha256File(absPath) };
+    return { absPath, fileName: `${safeStem(row.original_file_name)}_审查底稿.md`, mimeType: 'text/markdown; charset=utf-8', ...readReviewArtifact(absPath) };
   }
   const absPath = key === 'redline' ? row.redline_path : row.clean_path;
-  if (!absPath || !fs.existsSync(absPath)) throw new ContractReviewError('合同审查成果文件不存在', 404, 'CONTRACT_ARTIFACT_MISSING');
   const suffix = key === 'redline' ? '审查修订版' : '审查清洁版';
   return {
     absPath,
     fileName: `${safeStem(row.original_file_name)}_${suffix}.docx`,
     mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    sha256: sha256File(absPath)
+    ...readReviewArtifact(absPath, key === 'redline' ? row.redline_sha256 : row.clean_sha256)
   };
 }
 
@@ -819,7 +773,7 @@ export function getContractReviewReportData(reviewId: string): ContractReviewRep
   const download = getContractReviewDownload(reviewId, 'report');
   let parsed: unknown;
   try {
-    parsed = JSON.parse(fs.readFileSync(download.absPath, 'utf-8'));
+    parsed = JSON.parse(download.bytes.toString('utf-8'));
   } catch (error) {
     throw new ContractReviewError('审查底稿 JSON 解析失败：' + (error instanceof Error ? error.message : String(error)), 500, 'CONTRACT_ARTIFACT_MISSING');
   }
@@ -841,71 +795,113 @@ export interface SupplementPreviewView {
   questionsAnswered: number;
 }
 
-interface SupplementValidation {
-  outcome: string;
-  applied: number;
-  appended: number;
-  skipped: ContractReviewSkippedItem[];
-  redlinePath: string;
-  cleanPath: string;
-  redlineSha: string;
-  cleanSha: string;
-  tracked: { insertions: number; deletions: number; comments: number };
-}
-
-function validateSupplementPreviewData(data: Record<string, unknown>, tempRoot: string, originalPath: string, originalSha: string): SupplementValidation {
-  const outcome = String(data.outcome || '');
-  if (outcome !== 'revisions_emitted' && outcome !== 'no_revisions') {
-    throw new ContractReviewError('补参数重审底稿缺少有效产出状态（' + (outcome || '空') + '），拒绝生成预览', 422, 'CONTRACT_LLM_OUTCOME_INVALID');
+/** Registration, preview and confirmation share the same evidence and output checks. */
+function readValidatedOutput(input: {
+  reportPath: string;
+  projectRoot: string;
+  originalPath: string;
+  originalSha: string;
+  engine?: ContractReviewEngine;
+  emittedFallback?: unknown;
+  expectedReportSha?: unknown;
+}) {
+  const { reportPath, projectRoot, originalPath, originalSha, engine = 'llm' } = input;
+  const report = readReviewArtifact(reportPath, input.expectedReportSha);
+  const envelope = safeParseJson<Record<string, unknown>>(report.bytes.toString('utf-8'), {});
+  if (envelope.success === false) {
+    throw new ContractReviewError('合同审查底稿报告失败：' + String(envelope.error || '未知错误'), 422, 'CONTRACT_SKILL_REJECTED');
   }
-  const emitted = (data.emitted && typeof data.emitted === 'object' ? data.emitted : {}) as Record<string, unknown>;
-  const redline = (emitted.redline || {}) as Record<string, unknown>;
-  const clean = (emitted.clean || {}) as Record<string, unknown>;
-  const redlinePath = typeof redline.path === 'string' && redline.path ? path.resolve(redline.path) : '';
-  const cleanPath = typeof clean.path === 'string' && clean.path ? path.resolve(clean.path) : '';
-  const declaredRisks = Array.isArray(data.risks) ? data.risks as Array<Record<string, unknown>> : [];
-  const expectedEdits = declaredRisks.filter((risk) => risk && risk.fix_scope === 'in').length;
-  const skipped = outcome === 'no_revisions' ? [] : mapSkipped(redline.skipped);
-  const applied = outcome === 'no_revisions' ? 0 : Number(redline.applied || 0);
-  const appended = outcome === 'no_revisions' ? 0 : Number(redline.appended || 0);
+  const data = (envelope.data && typeof envelope.data === 'object' ? envelope.data : envelope) as Record<string, unknown>;
+  if (data.source_file_sha256 !== originalSha) {
+    throw new ContractReviewError('底稿对应的原件与送审版本不一致，请重新审查', 409, 'CONTRACT_SOURCE_CHANGED');
+  }
+  const outcome = engine === 'llm' ? String(data.outcome || '') : 'revisions_emitted';
+  if (outcome !== 'revisions_emitted' && outcome !== 'no_revisions') {
+    throw new ContractReviewError('LLM 审查底稿缺少有效产出状态，拒绝登记', 422, 'CONTRACT_LLM_OUTCOME_INVALID');
+  }
+  const emitted = (data.emitted && typeof data.emitted === 'object' ? data.emitted : input.emittedFallback) as Record<string, unknown> | undefined;
+  const redline = (emitted?.redline || {}) as Record<string, unknown>;
+  const clean = (emitted?.clean || {}) as Record<string, unknown>;
+  const risks = Array.isArray(data.risks) ? data.risks as Array<Record<string, unknown>> : [];
+  const expectedEdits = risks.filter((risk) => risk && risk.fix_scope === 'in').length;
+  const edits = Array.isArray(data.edits) ? data.edits as Array<Record<string, unknown>> : [];
   let tracked = { insertions: 0, deletions: 0, comments: 0 };
-  let redlineSha = '';
-  let cleanSha = '';
+  let redlinePath = '', cleanPath = '', redlineSha = '', cleanSha = '';
+  let applied = 0, appended = 0;
+  let skipped: ContractReviewSkippedItem[] = [];
   if (outcome === 'no_revisions') {
-    if (redlinePath || cleanPath) throw new ContractReviewError('补参数重审为无修订结论却声明了修订文件，拒绝生成预览', 422, 'CONTRACT_LLM_OUTCOME_INVALID');
-    if (expectedEdits > 0 || (Array.isArray(data.edits) && data.edits.length > 0)) {
-      throw new ContractReviewError('补参数重审为无修订结论却包含可执行编辑，拒绝生成预览', 422, 'CONTRACT_LLM_OUTCOME_INVALID');
+    if (redline.path || clean.path || expectedEdits || edits.length) {
+      throw new ContractReviewError('无修订结论却声明了修订文件或可执行编辑，拒绝登记', 422, 'CONTRACT_LLM_OUTCOME_INVALID');
     }
   } else {
-    if (!redlinePath || !cleanPath) throw new ContractReviewError('补参数重审声称已写回修订但未返回修订版与清洁版 DOCX 路径', 422, 'CONTRACT_REDLINE_MISSING');
-    const outputsRoot = fs.realpathSync(tempRoot);
+    if (typeof redline.path !== 'string' || !redline.path || typeof clean.path !== 'string' || !clean.path) {
+      throw new ContractReviewError('合同审查技能未返回修订版与清洁版 DOCX 路径', 422, 'CONTRACT_REDLINE_MISSING');
+    }
+    // emitted.path is masked for display. Use the writer's version_paths convention
+    // and check the actual paths and bytes, including when the directory was masked.
+    const stem = path.parse(originalPath).name;
+    const versionPath = (suffix: string) => {
+      const fitted = fitFileStem(stem, 255 - Buffer.byteLength(suffix));
+      const current = path.join(path.dirname(reportPath), fitted + suffix);
+      // 旧补审预览可能已按完整名称写出。仅兼容该固定位置，仍核验目录和两版摘要。
+      if (input.expectedReportSha && fitted !== stem && !fs.existsSync(current)) {
+        return path.join(path.dirname(reportPath), stem + suffix);
+      }
+      return current;
+    };
+    redlinePath = versionPath('_审查修订版.docx');
+    cleanPath = versionPath('_审查清洁版.docx');
+    const outputsRoot = fs.realpathSync(projectRoot);
     assertContractOutputInsideProject(outputsRoot, redlinePath, 'CONTRACT_REDLINE_MISSING');
     assertContractOutputInsideProject(outputsRoot, cleanPath, 'CONTRACT_CLEAN_INVALID');
-    if (sha256File(originalPath) !== originalSha) throw new ContractReviewError('补参数重审过程中原件摘要发生变化，拒绝生成预览', 409, 'CONTRACT_SOURCE_CHANGED');
-    if (redline.readback_verified !== true || clean.readback_verified !== true) {
-      throw new ContractReviewError('补参数重审未通过写回后最终可见文本回读核验', 422, 'CONTRACT_READBACK_UNVERIFIED');
+    if (!redline.output_sha256 || !clean.output_sha256) {
+      throw new ContractReviewError('合同审查技能未返回两版 DOCX 的文件摘要，拒绝登记', 422, 'CONTRACT_READBACK_UNVERIFIED');
     }
-    const declaredEdits = Array.isArray(data.edits) ? data.edits as Array<Record<string, unknown>> : [];
-    const hasRangeEdit = declaredEdits.some((edit) => edit && (edit.action === 'replace' || edit.action === 'delete'));
-    tracked = assertRealTrackedChanges(redlinePath, cleanPath, { requireDeletion: hasRangeEdit });
-    if (skipped.length > 0 || applied + appended !== expectedEdits || expectedEdits === 0) {
-      throw new ContractReviewError('补参数重审未完整写回（计划 ' + expectedEdits + ' 项，实际 ' + applied + '/' + appended + '，未执行 ' + skipped.length + ' 项），拒绝生成预览', 422, 'CONTRACT_LLM_WRITEBACK_INCOMPLETE');
+    const redlineFile = readReviewArtifact(redlinePath, redline.output_sha256);
+    const cleanFile = readReviewArtifact(cleanPath, clean.output_sha256);
+    redlineSha = redlineFile.sha256;
+    cleanSha = cleanFile.sha256;
+    const hasRangeEdit = edits.some((edit) => edit && (edit.action === 'replace' || edit.action === 'delete'));
+    tracked = assertRealTrackedChanges(redlineFile.bytes, cleanFile.bytes, { requireDeletion: engine === 'rules' || hasRangeEdit });
+    if (redline.readback_verified !== true || (engine === 'llm' && clean.readback_verified !== true)) {
+      throw new ContractReviewError('合同审查技能未通过写回后最终可见文本回读核验', 422, 'CONTRACT_READBACK_UNVERIFIED');
     }
-    redlineSha = sha256File(redlinePath);
-    cleanSha = sha256File(cleanPath);
+    skipped = mapSkipped(redline.skipped);
+    applied = Number(redline.applied || 0);
+    appended = Number(redline.appended || 0);
+    if (engine === 'llm' && (skipped.length || applied + appended !== expectedEdits || !expectedEdits)) {
+      const reasons = skipped.map((item) => `${item.id || ''}:${item.reason}`).join('；');
+      throw new ContractReviewError(`模型修订未完整写回（计划 ${expectedEdits} 项，实际替换/删除 ${applied}、新增 ${appended}、未执行 ${skipped.length} 项${reasons ? '：' + reasons : ''}），拒绝登记`, 422, 'CONTRACT_LLM_WRITEBACK_INCOMPLETE');
+    }
   }
-  return { outcome, applied, appended, skipped, redlinePath, cleanPath, redlineSha, cleanSha, tracked };
+  readReviewArtifact(originalPath, originalSha, true);
+  const workbench = {
+    trackedChanges: tracked, sourceFileSha256: originalSha, reportSha256: report.sha256,
+    redlineSha256: redlineSha, cleanSha256: cleanSha
+  };
+  return { data, outcome, applied, appended, skipped, redlinePath, cleanPath, redlineSha, cleanSha, workbench };
 }
 
-function readReportEnvelopeData(reportPath: string): Record<string, unknown> {
-  const envelope = safeParseJson<Record<string, unknown>>(fs.readFileSync(reportPath, 'utf-8'), {});
-  if (envelope.success === false) throw new ContractReviewError('补参数重审底稿报告失败：' + String(envelope.error || '未知错误'), 422, 'CONTRACT_SKILL_REJECTED');
-  return (envelope.data && typeof envelope.data === 'object' ? envelope.data : envelope) as Record<string, unknown>;
-}
+// Earlier previews could rank one party first even in a neutral review.
+const GENERIC_STANCE_CHECK = 'reviewer-and-impact-v3';
 
 function supplementPreviewDir(reviewRow: ReviewRow, previewId: string): string {
   if (!/^prev_[a-z0-9]{4,40}$/.test(previewId)) throw new ContractReviewError('补参数预览标识非法', 400, 'CONTRACT_SUPPLEMENT_INVALID');
   return path.join(path.dirname(reviewRow.report_path), 'supplement_previews', previewId);
+}
+
+/** Older reports may contain distinct IDs masked to the same published value. */
+function supplementQuestions(report: Record<string, unknown>) {
+  const byId = new Map<string, Record<string, unknown>>();
+  const questions = Array.isArray(report.questions) ? report.questions : [];
+  for (const question of questions) {
+    const id = typeof question?.id === 'string' ? question.id.trim() : '';
+    if (!id || byId.has(id)) {
+      throw new ContractReviewError('底稿问题编号缺失或重复，无法确定答案归属，请重新审查', 409, 'CONTRACT_SUPPLEMENT_UNAVAILABLE');
+    }
+    byId.set(id, question);
+  }
+  return byId;
 }
 
 /** 逐项补参数后的“补参数重审预览”：不登记新审查、不改原报告；结果留在私有 preview 目录。 */
@@ -916,20 +912,24 @@ export async function previewSupplementReview(reviewId: string, answers: unknown
   }
   const reportMeta = parseJson<Record<string, unknown>>(row.report_json, {});
   if (reportMeta.review_engine !== 'llm') throw new ContractReviewError('仅 LLM 主审记录支持补参数重审', 409, 'CONTRACT_SUPPLEMENT_UNAVAILABLE');
-  const questions = Array.isArray(reportMeta.questions) ? reportMeta.questions as Array<Record<string, unknown>> : [];
-  if (!questions.length) throw new ContractReviewError('该审查没有待确认 questions，无需补参数重审', 409, 'CONTRACT_SUPPLEMENT_UNAVAILABLE');
-  const questionById = new Map<string, Record<string, unknown>>();
-  for (const q of questions) { const qid = typeof q.id === 'string' ? q.id.trim() : ''; if (qid) questionById.set(qid, q); }
+  const questionById = supplementQuestions(reportMeta);
+  if (!questionById.size) throw new ContractReviewError('该审查没有待确认 questions，无需补参数重审', 409, 'CONTRACT_SUPPLEMENT_UNAVAILABLE');
   const rawAnswers = Array.isArray(answers) ? answers as Array<Record<string, unknown>> : [];
   if (!rawAnswers.length) throw new ContractReviewError('至少填写一项补参数答案', 400, 'CONTRACT_SUPPLEMENT_INVALID');
   const byId = new Map<string, { question_id: string; issue: string; ask: string; answer: string }>();
   for (const item of rawAnswers) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new ContractReviewError('每项补参数答案必须是包含 question_id 和 answer 的对象', 400, 'CONTRACT_SUPPLEMENT_INVALID');
+    }
     const qid = typeof item.question_id === 'string' ? item.question_id.trim() : '';
     const ans = typeof item.answer === 'string' ? item.answer.trim() : '';
     const q = qid ? questionById.get(qid) : undefined;
     if (!q) throw new ContractReviewError('未知的 questions.id：' + (qid || '（空）'), 400, 'CONTRACT_SUPPLEMENT_INVALID');
     if (!ans) throw new ContractReviewError('补参数答案不得为空：' + qid, 400, 'CONTRACT_SUPPLEMENT_INVALID');
     if (ans.length > 4000) throw new ContractReviewError('补参数答案过长（≤4000 字符）：' + qid, 400, 'CONTRACT_SUPPLEMENT_INVALID');
+    if (byId.has(qid) && byId.get(qid)?.answer !== ans) {
+      throw new ContractReviewError('同一问题存在不同答案，请核对：' + qid, 400, 'CONTRACT_SUPPLEMENT_INVALID');
+    }
     byId.set(qid, { question_id: qid, issue: typeof q.issue === 'string' ? q.issue : '', ask: typeof q.ask === 'string' ? q.ask : '', answer: ans });
   }
   const normalized = [...byId.values()];
@@ -952,6 +952,7 @@ export async function previewSupplementReview(reviewId: string, answers: unknown
   try {
     await runContractReviewModel({
       sourcePath: temp.original_file_path,
+      originalSha: row.original_sha256,
       draftPath: previewDraftPath,
       reportPath: previewReportPath,
       role: row.role,
@@ -967,18 +968,30 @@ export async function previewSupplementReview(reviewId: string, answers: unknown
     throw error;
   }
   if (!fs.existsSync(previewReportPath)) throw new ContractReviewError('补参数重审未写出预览底稿', 500, 'CONTRACT_REPORT_MISSING');
-  const data = readReportEnvelopeData(previewReportPath);
-  const validation = validateSupplementPreviewData(data, temp.temp_root_path || path.dirname(previewDir), temp.original_file_path, row.original_sha256);
+  const validation = readValidatedOutput({
+    reportPath: previewReportPath, projectRoot: temp.temp_root_path || previewDir,
+    originalPath: temp.original_file_path, originalSha: row.original_sha256
+  });
   const meta = {
     preview_id: previewId, review_id: reviewId, created_at: nowIso(), answers: normalized,
+    validated_role: row.role,
+    stance_check: row.role === '通用' ? GENERIC_STANCE_CHECK : undefined,
     outcome: validation.outcome, applied: validation.applied, appended: validation.appended,
-    report_path: previewReportPath, report_sha256: sha256File(previewReportPath)
+    report_path: previewReportPath, report_sha256: validation.workbench.reportSha256
   };
   fs.writeFileSync(path.join(previewDir, 'preview_meta.json'), JSON.stringify(meta, null, 2), 'utf8');
   return {
     previewId, reviewId, outcome: validation.outcome, applied: validation.applied, appended: validation.appended,
-    skipped: validation.skipped, reportData: data, reportSha256: meta.report_sha256, questionsAnswered: normalized.length
+    skipped: validation.skipped, reportData: validation.data, reportSha256: meta.report_sha256, questionsAnswered: normalized.length
   };
+}
+
+/** 与技能 privacy.py 的 mask_sensitive 保持一致，仅用于底稿中追加的问答文本。 */
+function maskSupplementText(text: string): string {
+  return text
+    .replace(/(?<!\p{Nd})(\p{Nd}{3})\p{Nd}{10,11}(\p{Nd}{3}[\p{Nd}Xx])(?![\p{Nd}Xx])/gu, '$1***********$2')
+    .replace(/(?<!\p{Nd})(1\p{Nd}{2})\p{Nd}{4}(\p{Nd}{4})(?!\p{Nd})/gu, '$1****$2')
+    .replace(/(?<!\p{Nd})(\p{Nd}{4})\p{Nd}{8,11}(\p{Nd}{4})(?!\p{Nd})/gu, '$1********$2');
 }
 
 /** 确认补参数重审预览并写回：新登记一条同临时项目的 succeeded 审查记录，不改原记录。 */
@@ -986,56 +999,132 @@ export function confirmSupplementPreview(reviewId: string, previewId: string): C
   const row = getReviewRow(reviewId);
   if (!row || row.status !== 'succeeded' || !row.report_path) throw new ContractReviewError('补参数重审要求原审查已成功完成', 409, 'CONTRACT_SUPPLEMENT_UNAVAILABLE');
   const previewDir = supplementPreviewDir(row, previewId);
+  const previewReportPath = path.join(previewDir, '审查底稿.json');
+  const db = getDb();
+  const findConfirmed = db.prepare(
+    `SELECT id FROM contract_reviews
+     WHERE temp_project_id = ? AND report_path = ? AND status = 'succeeded'
+       AND json_valid(report_json)
+       AND json_extract(report_json, '$.supplement.source_review_id') = ?
+       AND json_extract(report_json, '$.supplement.preview_id') = ?
+     ORDER BY created_at, rowid LIMIT 1`
+  );
+  const confirmed = () => {
+    const saved = findConfirmed.get(row.temp_project_id, previewReportPath, reviewId, previewId);
+    return saved ? getContractReview(String(saved.id)) : null;
+  };
+  // Retries can succeed even if the preview metadata was lost after registration.
+  const existing = confirmed();
+  if (existing) return existing;
+  // A preview created before the ID check must not confirm an ambiguous answer.
+  supplementQuestions(parseJson<Record<string, unknown>>(row.report_json, {}));
   const metaPath = path.join(previewDir, 'preview_meta.json');
   if (!fs.existsSync(metaPath)) throw new ContractReviewError('补参数预览不存在或已失效', 404, 'CONTRACT_ARTIFACT_MISSING');
   const meta = parseJson<Record<string, unknown>>(fs.readFileSync(metaPath, 'utf-8'), {});
-  if (meta.review_id !== reviewId) throw new ContractReviewError('补参数预览不属于该审查记录', 400, 'CONTRACT_SUPPLEMENT_INVALID');
-  if (typeof meta.confirmed_review_id === 'string' && meta.confirmed_review_id) {
-    const existing = getContractReview(meta.confirmed_review_id);
-    if (existing) return existing;
+  if (meta.review_id !== reviewId || meta.preview_id !== previewId) {
+    throw new ContractReviewError('补参数预览不属于该审查记录', 400, 'CONTRACT_SUPPLEMENT_INVALID');
   }
-  const previewReportPath = path.join(previewDir, '审查底稿.json');
-  if (!fs.existsSync(previewReportPath)) throw new ContractReviewError('补参数预览底稿不存在', 404, 'CONTRACT_ARTIFACT_MISSING');
-  const temp = getDb().prepare('SELECT * FROM temp_projects WHERE id = ?').get(row.temp_project_id) as TempProjectRow | undefined;
+  if (row.role === '通用' && (meta.validated_role !== row.role || meta.stance_check !== GENERIC_STANCE_CHECK)) {
+    throw new ContractReviewError('旧预览未核对通用立场，请重新生成中立双视角预览', 409, 'CONTRACT_SUPPLEMENT_UNAVAILABLE');
+  }
+  if (!meta.report_sha256) {
+    throw new ContractReviewError('补参数预览缺少底稿摘要，请重新生成预览', 409, 'CONTRACT_ARTIFACT_CHANGED');
+  }
+  const temp = db.prepare('SELECT * FROM temp_projects WHERE id = ?').get(row.temp_project_id) as TempProjectRow | undefined;
   if (!temp) throw new ContractReviewError('临时项目不存在', 404, 'TEMP_PROJECT_NOT_FOUND');
-  if (!temp.original_file_path || sha256File(temp.original_file_path) !== row.original_sha256) {
-    throw new ContractReviewError('原件摘要已变化，不能确认补参数预览', 409, 'CONTRACT_SOURCE_CHANGED');
-  }
-  const data = readReportEnvelopeData(previewReportPath);
-  const validation = validateSupplementPreviewData(data, temp.temp_root_path || path.dirname(previewDir), temp.original_file_path, row.original_sha256);
+  const validation = readValidatedOutput({
+    reportPath: previewReportPath, projectRoot: temp.temp_root_path || previewDir,
+    originalPath: temp.original_file_path, originalSha: row.original_sha256, expectedReportSha: meta.report_sha256
+  });
+  const { data } = validation;
   const newId = 'crev_' + crypto.randomUUID().replace(/-/g, '').slice(0, 16);
   const now = nowIso();
   const contractType = String(data.contract_type || row.contract_type || '').trim();
   const risks = mapRiskSummaries(data.risks);
+  const answers = Array.isArray(meta.answers) ? meta.answers.map(item => ({
+    question_id: item.question_id,
+    issue: maskSupplementText(item.issue || ''),
+    ask: maskSupplementText(item.ask || ''),
+    answer: maskSupplementText(item.answer || '')
+  })) : [];
   const reportForStorage = {
     ...data,
-    workbench: { trackedChanges: validation.tracked, sourceFileSha256: row.original_sha256, redlineSha256: validation.redlineSha, cleanSha256: validation.cleanSha },
-    supplement: { source_review_id: reviewId, preview_id: previewId, answers: meta.answers || [], confirmed_at: now }
+    workbench: validation.workbench,
+    supplement: { source_review_id: reviewId, preview_id: previewId, answers, confirmed_at: now }
   };
-  const db = getDb();
   db.exec('BEGIN IMMEDIATE');
   try {
+    // The first lookup avoids expensive file reads. This one serializes concurrent confirms.
+    const registered = confirmed();
+    if (registered) {
+      db.exec('COMMIT');
+      return registered;
+    }
+    const project = db.prepare('SELECT status, converted_case_id FROM temp_projects WHERE id = ?').get(row.temp_project_id);
+    if (!project || (project.status === 'converted' && !project.converted_case_id)) {
+      throw new ContractReviewError('临时项目或转正案件关联已变化，请刷新后核对', 409, 'TEMP_PROJECT_STATE_CHANGED');
+    }
+    const caseId = project.status === 'converted' ? project.converted_case_id : null;
     db.prepare(
-      "INSERT INTO contract_reviews (id, temp_project_id, case_id, role, review_mode, contract_type, status, original_file_name, original_sha256, report_json, created_at, updated_at) VALUES (?, ?, NULL, ?, ?, ?, 'running', ?, ?, ?, ?, ?)"
-    ).run(newId, row.temp_project_id, row.role, row.review_mode || 'full-fix', contractType, row.original_file_name, row.original_sha256, JSON.stringify({ review_engine: 'llm' }), now, now);
-    db.prepare(
-      "UPDATE contract_reviews SET case_id = NULL, status = 'succeeded', error = NULL, contract_type = ?, report_path = ?, redline_path = ?, clean_path = ?, redline_sha256 = ?, clean_sha256 = ?, risks_json = ?, skipped_json = ?, report_json = ?, applied = ?, appended = ?, updated_at = ? WHERE id = ?"
-    ).run(contractType, previewReportPath, validation.redlinePath, validation.cleanPath, validation.redlineSha, validation.cleanSha, JSON.stringify(risks), JSON.stringify(validation.skipped), JSON.stringify(reportForStorage), validation.applied, validation.appended, now, newId);
+      `INSERT INTO contract_reviews
+       (id, temp_project_id, case_id, role, review_mode, contract_type, status, original_file_name, original_sha256,
+        report_path, redline_path, clean_path, redline_sha256, clean_sha256, risks_json, skipped_json, report_json,
+        applied, appended, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'succeeded', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(newId, row.temp_project_id, caseId, row.role, row.review_mode || 'full-fix', contractType,
+      row.original_file_name, row.original_sha256, previewReportPath, validation.redlinePath, validation.cleanPath,
+      validation.redlineSha, validation.cleanSha, JSON.stringify(risks), JSON.stringify(validation.skipped),
+      JSON.stringify(reportForStorage), validation.applied, validation.appended, now, now);
     db.exec('COMMIT');
   } catch (error) {
     try { db.exec('ROLLBACK'); } catch { /* ignore */ }
     throw error;
   }
-  try {
-    meta.confirmed_review_id = newId;
-    meta.confirmed_at = now;
-    fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf8');
-  } catch { /* preview meta is auxiliary */ }
   const record = getContractReview(newId);
   if (!record) throw new ContractReviewError('补参数重审确认后未找到新记录', 500);
   return record;
 }
 
+type ConversionArtifact = ContractReviewConversionResponse['artifacts'][number];
+interface TransferFile {
+  artifact: ConversionArtifact;
+  sourcePath: string;
+  digest: string;
+  reportBytes?: Buffer;
+}
+
+// N5 publishes via .<name>.<pid>.<uuid>.tmp. Reserve ten PID digits so retries
+// choose the same name in any process, even at the 255-byte component limit.
+const TRANSFER_NAME_BYTES = 255 - (3 + 10 + 36 + 4);
+
+function fitFileStem(stem: string, remaining: number): string {
+  if (Buffer.byteLength(stem) <= remaining) return stem;
+  let shortened = '';
+  for (const char of stem) {
+    remaining -= Buffer.byteLength(char);
+    if (remaining < 0) break;
+    shortened += char;
+  }
+  return shortened;
+}
+
+function transferFileName(stem: string, suffix: string): string {
+  const name = normalizeSyncNameNFC(stem + suffix);
+  return fitFileStem(name.slice(0, -suffix.length), TRANSFER_NAME_BYTES - Buffer.byteLength(suffix)) + suffix;
+}
+
+/** Rewrite only machine references in the case copy, never the local report or user text. */
+function portableReport(envelope: unknown): Buffer {
+  return Buffer.from(JSON.stringify(envelope, (key, value) => {
+    // Rules reports also carry clause references in risks and in both revision plans.
+    if (key === 'revision_source' && typeof value?.file === 'string' && path.isAbsolute(value.file)) {
+      const relative = path.relative(CONTRACT_SKILL_ROOT, value.file);
+      const file = relative.startsWith('..') || path.isAbsolute(relative) ? path.basename(value.file) : relative.split(path.sep).join('/');
+      return { ...value, file };
+    }
+    return value;
+  }, 2));
+}
 
 function copyImmutable(sourcePath: string, targetPath: string): { sha256: string } {
   if (!fs.existsSync(sourcePath)) throw new ContractReviewError(`待转交文件不存在：${path.basename(sourcePath)}`, 500, 'CONTRACT_ARTIFACT_MISSING');
@@ -1061,6 +1150,262 @@ function copyImmutable(sourcePath: string, targetPath: string): { sha256: string
   }
   if (sha256File(targetPath) !== sourceSha) throw new ContractReviewError('转交文件复制后摘要不一致', 500, 'CONTRACT_COPY_VERIFY_FAILED');
   return { sha256: sourceSha };
+}
+
+function transferFolder(projectId: string): string {
+  return `05_办案工作底稿/04_合同审查/${projectId}`;
+}
+
+function reviewArtifactPrefix(review: ReviewRow, report?: unknown): string {
+  let source = report;
+  if (source === undefined && review.report_path && fs.existsSync(review.report_path)) {
+    source = JSON.parse(readReviewArtifact(review.report_path, storedReportSha(review)).bytes.toString('utf8'));
+  }
+  const envelope = (source && typeof source === 'object' ? source : {}) as { data?: unknown };
+  const data = (envelope.data && typeof envelope.data === 'object' ? envelope.data : envelope) as {
+    emitted?: { redline?: { path?: unknown }; clean?: { path?: unknown } };
+  };
+  // Respect the skill's masking without treating a masked parent directory as a masked filename.
+  const masked = [data.emitted?.redline?.path, data.emitted?.clean?.path]
+    .some(p => typeof p === 'string' && path.basename(p).includes('*'));
+  return masked ? review.id : review.id + '_' + safeStem(review.original_file_name);
+}
+
+function prepareTransferFiles(project: TempProjectRow, reviews: ReviewRow[]): TransferFile[] {
+  const files: TransferFile[] = [];
+  const relDir = transferFolder(project.id);
+  function artifactFor(kind: ConversionArtifact['kind'], fileName: string): ConversionArtifact {
+    return { kind, fileName, caseRelPath: `${relDir}/${fileName}` };
+  }
+  function addDocument(kind: 'original' | 'redline' | 'clean', fileName: string, sourcePath: string, expected: string): string {
+    // FR-4-07-04: only the original is mandatory. A changed file is not a missing one.
+    if (kind !== 'original' && (!sourcePath || !fs.existsSync(sourcePath))) return '';
+    const artifact = artifactFor(kind, fileName);
+    const digest = readReviewArtifact(sourcePath, expected, kind === 'original').sha256;
+    files.push({ artifact, sourcePath, digest });
+    return artifact.caseRelPath;
+  }
+  const original = path.parse(safeFileComponent(project.original_file_name));
+  addDocument('original', transferFileName('原件_' + original.name, original.ext), project.original_file_path, project.original_sha256);
+  for (const review of reviews) {
+    if (review.status !== 'succeeded') continue;
+    const report = review.report_path && fs.existsSync(review.report_path)
+      ? JSON.parse(readReviewArtifact(review.report_path, storedReportSha(review)).bytes.toString('utf8')) : null;
+    const emitted = (report?.data ?? report)?.emitted;
+    const prefix = reviewArtifactPrefix(review, report);
+    const redline = addDocument('redline', transferFileName(prefix, '_审查修订版.docx'), review.redline_path, review.redline_sha256);
+    const clean = addDocument('clean', transferFileName(prefix, '_审查清洁版.docx'), review.clean_path, review.clean_sha256);
+    if (report) {
+      if (emitted?.redline) emitted.redline.path = redline;
+      if (emitted?.clean) emitted.clean.path = clean;
+      const artifact = artifactFor('report', transferFileName(prefix, '_审查底稿.json'));
+      const reportBytes = portableReport(report);
+      files.push({ artifact, sourcePath: review.report_path, digest: sha256(reportBytes), reportBytes });
+    }
+  }
+  return files;
+}
+
+const TRANSFER_CONFLICT_HINT = '如果旧版转正曾中断，请先核对已建的常年顾问容器、当事人和已有随案副本，避免反复同名重试。';
+
+function readTransferTarget(target: string, digest: string): Buffer | undefined {
+  const stat = fs.lstatSync(target, { throwIfNoEntry: false });
+  if (!stat) return;
+  const bytes = stat.isFile() ? fs.readFileSync(target) : undefined;
+  if (!bytes || sha256(bytes) !== digest) {
+    throw new ContractReviewError(`目标案件目录已有不同内容的同名文件，拒绝覆盖：${path.basename(target)}。${TRANSFER_CONFLICT_HINT}`, 409, 'CONTRACT_CONVERT_CONFLICT');
+  }
+  return bytes;
+}
+
+function checkedDirectory(caseId: string, options: CaseDirectoryCheck) {
+  try {
+    const checked = verifyCaseDirectory(caseId, options);
+    if (!checked.targetInsideCase || (options.targetDir &&
+        normalizeSyncPathNFC(checked.targetPath) !== normalizeSyncPathNFC(options.targetDir))) {
+      throw new ContractReviewError('随案位置发生跳转，请重新核对案卷目录', 409, 'CASE_DIRECTORY_CONFLICT');
+    }
+    return checked;
+  } catch (error) {
+    if (error instanceof ContractReviewError) throw error;
+    const { code, statusCode } = error as { code?: string; statusCode?: number };
+    throw new ContractReviewError((error as Error).message, statusCode || 409, code || 'CASE_DIRECTORY_CONFLICT');
+  }
+}
+
+function transferBatch(caseId: string, projectId: string, expected?: string, onPublished?: (caseRelPath: string) => void) {
+  const { rootReal, directoryToken } = checkedDirectory(caseId, { expectedDirectory: expected });
+  const relative = transferFolder(projectId);
+  const dir = path.join(rootReal, relative);
+  const check = (targetDir: string, expectedTarget?: string) =>
+    checkedDirectory(caseId, { expectedDirectory: directoryToken, targetDir, expectedTarget });
+  let token = check(dir).targetToken;
+  const recheck = () => check(dir, token);
+  const undo: Array<() => void> = [];
+  let uncertain = false;
+
+  function targetOf(artifact: ConversionArtifact, parent = dir) {
+    const name = artifact.fileName;
+    if (!name || /[/\\]/.test(name) || name === '..' || isIgnoredSyncNoiseFile(name)
+        || artifact.caseRelPath !== relative + '/' + name) {
+      throw new ContractReviewError('随案清单位置异常或含冲突副本，请人工核对', 409, 'CONTRACT_CONVERT_CONFLICT');
+    }
+    return path.join(parent, name);
+  }
+
+  function checkConflicts(parent: string, files: { artifact: ConversionArtifact }[]) {
+    const conflicts = fs.readdirSync(parent).filter(isNutstoreConflictFileName).map(normalizeSyncNameNFC);
+    if (files.some(({ artifact }) => conflicts.some(name => name.startsWith(path.parse(artifact.fileName).name)))) {
+      throw new ContractReviewError('发现本批附件的冲突副本，已保留，请核对后重试', 409, 'CONTRACT_CONVERT_CONFLICT');
+    }
+  }
+
+  const published = new Map<string, fs.BigIntStats>();
+  function verifyFiles(files: { artifact: ConversionArtifact; digest: string }[]) {
+    recheck();
+    if (!fs.existsSync(dir)) {
+      throw new ContractReviewError('随案目录缺失，请核对原转正清单及案卷', 409, 'CONTRACT_TRANSFER_INCOMPLETE');
+    }
+    withVerifiedSyncDirectory(dir, recheck, stable => {
+      checkConflicts(stable, files);
+      for (const { artifact, digest } of files) {
+        const target = targetOf(artifact, stable);
+        const bytes = digest && readTransferTarget(target, digest);
+        const receipt = published.get(artifact.caseRelPath);
+        if (receipt) {
+          const current = fs.lstatSync(target, { bigint: true, throwIfNoEntry: false });
+          if (!current?.isFile() || syncFileIdentity(current) !== syncFileIdentity(receipt) || current.ctimeNs !== receipt.ctimeNs) {
+            throw new ContractReviewError('本批随案文件已换主，请核对原目录', 409, 'CONTRACT_CONVERT_CONFLICT');
+          }
+        }
+        if (!bytes) {
+          throw new ContractReviewError('随案附件缺失或缺少可核对的摘要，请核对原转正清单及案卷', 409, 'CONTRACT_TRANSFER_INCOMPLETE');
+        }
+        if (artifact.kind !== 'report') continue;
+        // The verified case copy records which optional files actually shipped.
+        // Its empty paths are deliberate. Later supplements cannot change this batch.
+        const report = JSON.parse(bytes.toString('utf8'));
+        const emitted = (report?.data ?? report)?.emitted;
+        for (const kind of ['redline', 'clean'] as const) {
+          const referenced = emitted?.[kind]?.path;
+          if (referenced && !files.some(f => f.artifact.kind === kind && f.artifact.caseRelPath === referenced)) {
+            throw new ContractReviewError('随案底稿引用的附件不在转正清单中，请核对原交付记录', 409, 'CONTRACT_TRANSFER_INCOMPLETE');
+          }
+        }
+      }
+    });
+    recheck();
+  }
+
+  function publish(files: TransferFile[]) {
+    let parent = rootReal;
+    // Only undo directories created by this batch, still bound and empty.
+    for (const part of relative.split('/')) {
+      const base = parent, folder = path.join(base, part);
+      withVerifiedSyncDirectory(base, recheck, stable => {
+        const child = path.join(stable, part);
+        if (fs.lstatSync(child, { throwIfNoEntry: false })) return;
+        fs.mkdirSync(child);
+        uncertain = true;
+        const created = check(folder).targetToken;
+        undo.push(() => {
+          withVerifiedSyncDirectory(base, () => check(folder, created), current => {
+            fs.rmdirSync(path.join(current, part));
+          });
+          check(base);
+        });
+        uncertain = false;
+      });
+      token = recheck().targetToken;
+      parent = folder;
+    }
+    const pending = withVerifiedSyncDirectory(dir, recheck, stable => {
+      checkConflicts(stable, files);
+      return files.filter(file => !readTransferTarget(targetOf(file.artifact, stable), file.digest));
+    });
+    for (const file of pending) {
+      const bytes = file.reportBytes ?? readReviewArtifact(file.sourcePath, file.digest, file.artifact.kind === 'original').bytes;
+      recheck();
+      const inTarget = <T>(run: (filePath: string) => T) =>
+        withVerifiedSyncDirectory(dir, recheck, stable => run(targetOf(file.artifact, stable)));
+      let created: fs.BigIntStats;
+      try {
+        created = atomicPublishImmutableFile(targetOf(file.artifact), bytes, recheck);
+      } catch (error) {
+        if (error instanceof ContractReviewError || (error as { code?: string }).code === 'IMMUTABLE_PUBLISH_UNCERTAIN') {
+          uncertain = true;
+          throw error;
+        }
+        if ((error as { statusCode?: number }).statusCode !== 409) {
+          uncertain = true;
+          uncertain = inTarget(target => !!fs.lstatSync(target, { throwIfNoEntry: false }));
+          throw error;
+        }
+        if (inTarget(target => readTransferTarget(target, file.digest))) continue;
+        throw new ContractReviewError('目标案件文件状态发生变化，请重试', 409, 'CONTRACT_CONVERT_CONFLICT');
+      }
+      uncertain = true;
+      published.set(file.artifact.caseRelPath, created);
+      onPublished?.(file.artifact.caseRelPath);
+      undo.push(() => {
+        inTarget(target => {
+          const stat = fs.lstatSync(target, { bigint: true });
+          if (stat.dev !== created.dev || stat.ino !== created.ino || stat.ctimeNs !== created.ctimeNs ||
+              !readTransferTarget(target, file.digest)) throw new Error('随案文件已改变');
+          recheck();
+          discardVerifiedSyncFile(target, syncFileIdentity(created), file.digest);
+        });
+        recheck();
+      });
+      uncertain = false;
+    }
+    try {
+      verifyFiles(files);
+    } catch (error) {
+      // 发布循环结束后最终核验失败：无法确认本批新增内容可安全撤回，按不确定语义保留待人工核对。
+      uncertain = true;
+      throw error;
+    }
+  }
+
+  function rollback() {
+    for (const revert of undo.reverse()) {
+      try { revert(); } catch { uncertain = true; }
+    }
+    return !uncertain;
+  }
+  return { directoryToken, publish, verifyFiles, rollback, isUncertain: () => uncertain };
+}
+
+/** Recheck the actual historical delivery. Later supplements are not part of that batch. */
+function completedTransfer(row: TempProjectRow, mode: TempProjectConversionMode, requestedTarget: string,
+                           expectedDirectory?: string): ContractReviewConversionResponse {
+  const caseId = row.converted_case_id;
+  if (!caseId || (row.conversion_mode && row.conversion_mode !== mode) ||
+      (mode === 'link_case' ? caseId : row.converted_case_name) !== requestedTarget) {
+    throw new ContractReviewError('该临时项目已按另一种方式或目标转正，不能重复转正', 409, 'TEMP_PROJECT_ALREADY_CONVERTED');
+  }
+  const batch = transferBatch(caseId, row.id, expectedDirectory);
+  const stored = parseJson<Array<ConversionArtifact & { sha256?: string }>>(row.converted_artifacts_json, []);
+  const artifacts = mapConversionArtifacts(stored);
+  if (!Array.isArray(stored) || artifacts.length !== stored.length ||
+      artifacts.filter(item => item.kind === 'original').length !== 1 ||
+      new Set(artifacts.map(item => item.caseRelPath)).size !== artifacts.length) {
+    throw new ContractReviewError('历史随案清单不完整，请核对原转正记录', 409, 'CONTRACT_TRANSFER_INCOMPLETE');
+  }
+  const reviews = getDb().prepare('SELECT * FROM contract_reviews WHERE temp_project_id = ?').all(row.id) as ReviewRow[];
+  if (!reviews.some(review => review.status === 'succeeded') || reviews.some(review => review.case_id !== caseId)) {
+    throw new ContractReviewError('审查登记与原转正案件不一致，请人工核对', 409, 'CONTRACT_TRANSFER_INCOMPLETE');
+  }
+  // Old manifests have no per-file digest. Reconstruct their portable copy
+  // from the retained originals only when the original evidence is available.
+  const legacy = stored.some(item => item.sha256 === undefined) ? prepareTransferFiles(row, reviews) : [];
+  batch.verifyFiles(artifacts.map((artifact, index) => ({
+    artifact, digest: stored[index].sha256 ?? legacy.find(file => file.artifact.kind === artifact.kind &&
+      file.artifact.caseRelPath === artifact.caseRelPath)?.digest ?? ''
+  })));
+  return { tempProject: mapTempProjectRow(row), caseId, caseName: row.converted_case_name,
+    mode, alreadyConverted: true, artifacts };
 }
 
 function mapConversionArtifacts(raw: unknown): ContractReviewConversionResponse['artifacts'] {
@@ -1248,21 +1593,22 @@ function buildArtifactPlanFiles(
     let sourceShaCheck = '';
     if (kind === 'original') {
       sourcePath = row.original_file_path;
-      fileName = `原件_${safeFileComponent(row.original_file_name)}`;
+      const parsed = path.parse(safeFileComponent(row.original_file_name));
+      fileName = transferFileName('原件_' + parsed.name, parsed.ext);
       sourceShaCheck = row.original_sha256;
     } else {
       const review = reviews.find((item) => item.id === reviewId);
       if (!review || review.status !== 'succeeded') {
         throw new ContractReviewError('所选审查轮次不存在或尚未成功生成成果', 409, 'TEMP_PROJECT_REVIEW_NOT_SUCCEEDED');
       }
-      const stem = safeStem(review.original_file_name);
+      const prefix = reviewArtifactPrefix(review);
       if (kind === 'redline') {
         sourcePath = review.redline_path || '';
-        fileName = `${review.id}_${stem}_审查修订版.docx`;
+        fileName = transferFileName(prefix, '_审查修订版.docx');
         sourceShaCheck = review.redline_sha256 || '';
       } else {
         sourcePath = review.clean_path || '';
-        fileName = `${review.id}_${stem}_审查清洁版.docx`;
+        fileName = transferFileName(prefix, '_审查清洁版.docx');
         sourceShaCheck = review.clean_sha256 || '';
       }
     }
@@ -1271,7 +1617,13 @@ function buildArtifactPlanFiles(
     }
     const actualSha = sha256File(sourcePath);
     if (sourceShaCheck && actualSha !== sourceShaCheck) {
-      throw new ContractReviewError(`待转交文件摘要与审查登记不一致：${fileName}`, 409, 'CONTRACT_ARTIFACT_CHANGED');
+      throw new ContractReviewError(
+        kind === 'original'
+          ? '待转交原件摘要已变化，请核对后重新审查'
+          : `待转交文件摘要与审查登记不一致：${fileName}`,
+        409,
+        kind === 'original' ? 'CONTRACT_SOURCE_CHANGED' : 'CONTRACT_ARTIFACT_CHANGED'
+      );
     }
     const caseRelPath = `${relDir}/${fileName}`;
     if (seenPaths.has(caseRelPath)) {
@@ -1292,7 +1644,11 @@ function buildArtifactPlanFiles(
   return files;
 }
 
-function validateTargetCaseForPlan(targetCaseId: string, expectedRootPath?: string): { caseName: string; rootPath: string } {
+function validateTargetCaseForPlan(
+  targetCaseId: string,
+  expectedRootPath?: string,
+  expectedDirectory?: string
+): { caseName: string; rootPath: string } {
   const target = getCaseRow(targetCaseId);
   if (!target) throw new ContractReviewError('所选正式案件不存在或已消失', 409, 'TEMP_PROJECT_CASE_NOT_FOUND');
   if (target.profile.excluded) {
@@ -1303,7 +1659,12 @@ function validateTargetCaseForPlan(targetCaseId: string, expectedRootPath?: stri
     throw new ContractReviewError('目标案件目录已变更，原转正计划停止；请核对原目标，不会写入新目录', 409, 'TEMP_PROJECT_CONVERSION_ROOT_CHANGED');
   }
   if (!fs.existsSync(rootPath) || !fs.statSync(rootPath).isDirectory()) {
-    throw new ContractReviewError('目标案件目录不存在或不可访问', 409, 'TEMP_PROJECT_ROOT_UNAVAILABLE');
+    throw new ContractReviewError('目标案件根目录不可用，请恢复目录或挂载后重试', 409, 'TEMP_PROJECT_CASE_OFFLINE');
+  }
+  // B 侧目录身份守卫：核对本机登记、磁盘标识与预期目录，防止转正写入换主后的目录。
+  const checked = checkedDirectory(targetCaseId, { expectedDirectory });
+  if (normalizeSyncPathNFC(checked.rootReal) !== normalizeSyncPathNFC(fs.realpathSync.native(rootPath))) {
+    throw new ContractReviewError('目标案件目录在核对期间已变更', 409, 'TEMP_PROJECT_CONVERSION_ROOT_CHANGED');
   }
   try {
     fs.accessSync(rootPath, fs.constants.R_OK | fs.constants.W_OK);
@@ -1338,12 +1699,12 @@ function planError(
 async function executeConversionPlan(
   row: TempProjectRow,
   plan: ConversionPlanRow,
-  filesInput: InternalConversionPlanFile[]
+  filesInput: InternalConversionPlanFile[],
+  expectedDirectory?: string
 ): Promise<ContractReviewConversionResponse> {
   const tempProjectId = row.id;
   const mode = plan.mode === 'new_retainer' ? 'new_retainer' : 'link_case';
-  const target = validateTargetCaseForPlan(plan.target_case_id, plan.target_root_path);
-  const targetRoot = target.rootPath;
+  const target = validateTargetCaseForPlan(plan.target_case_id, plan.target_root_path, expectedDirectory);
   const files = filesInput.map((file) => ({ ...file }));
 
   // 1) 全批复核源文件摘要，任何变化整批停止且不写目标案件。
@@ -1356,80 +1717,83 @@ async function executeConversionPlan(
     }
   }
 
-  // 2) 写入前逐件复核目标：已存在且摘要相同视为已完成；同名异内容/符号链接立即整批停止，零新写入。
-  const artifactDir = path.join(targetRoot, '05_办案工作底稿', '04_合同审查', tempProjectId);
-  const targetRootReal = fs.realpathSync(targetRoot);
-  if (fs.existsSync(artifactDir)) {
-    const dirStat = fs.lstatSync(artifactDir);
-    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
-      throw planError('目标案件转正目录不是普通目录，拒绝写入', 409, 'CONTRACT_CONVERT_CONFLICT', plan, files, undefined, 'unverified', 'failed');
-    }
-    const dirReal = fs.realpathSync(artifactDir);
-    const rel = path.relative(targetRootReal, dirReal);
-    if (rel.startsWith('..') || path.isAbsolute(rel)) {
-      throw planError('目标案件转正目录通过符号链接跳到案外，拒绝写入', 409, 'CONTRACT_CONVERT_CONFLICT', plan, files, undefined, 'unverified', 'failed');
-    }
-  }
-  const targetAbsFor = (file: InternalConversionPlanFile) => {
-    const abs = path.resolve(targetRoot, ...file.caseRelPath.split('/'));
-    const rel = path.relative(targetRoot, abs);
-    if (rel.startsWith('..') || path.isAbsolute(rel)) {
-      throw new ContractReviewError('转正目标路径越界，拒绝写入', 500, 'CONTRACT_CONVERT_PATH_INVALID');
-    }
-    return abs;
-  };
+  // 2) B 侧目录身份守卫 + 逐件目标预检：目标目录须仍属本案且未登记给其他案件。
+  const checked = checkedDirectory(plan.target_case_id, { expectedDirectory });
+  const targetRootReal = checked.rootReal;
   for (const file of files) {
-    const targetAbs = targetAbsFor(file);
+    const targetAbs = path.resolve(targetRootReal, ...file.caseRelPath.split('/'));
+    const rel = path.relative(targetRootReal, targetAbs);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) {
+      throw planError('转正目标路径越界，拒绝写入', 500, 'CONTRACT_CONVERT_PATH_INVALID', plan, files, file.artifactKey, 'unverified', 'failed');
+    }
     if (!fs.existsSync(targetAbs)) {
       file.status = 'pending';
       continue;
     }
     const stat = fs.lstatSync(targetAbs);
     if (stat.isSymbolicLink() || !stat.isFile()) {
-      throw planError(`目标位置不是普通文件，拒绝覆盖：${file.fileName}`, 409, 'CONTRACT_CONVERT_CONFLICT', plan, files, file.artifactKey, 'unverified', 'failed');
+      throw planError(`目标位置不是普通文件，拒绝覆盖：${file.fileName}。${TRANSFER_CONFLICT_HINT}`, 409, 'CONTRACT_CONVERT_CONFLICT', plan, files, file.artifactKey, 'unverified', 'failed');
     }
-    const targetSha = sha256File(targetAbs);
-    if (targetSha !== file.sourceSha256) {
-      throw planError(`目标案件目录已有不同内容的同名文件：${file.fileName}`, 409, 'CONTRACT_CONVERT_CONFLICT', plan, files, file.artifactKey, 'unverified', 'failed');
+    if (sha256File(targetAbs) !== file.sourceSha256) {
+      throw planError(`目标案件目录已有不同内容的同名文件：${file.fileName}。${TRANSFER_CONFLICT_HINT}`, 409, 'CONTRACT_CONVERT_CONFLICT', plan, files, file.artifactKey, 'unverified', 'failed');
     }
     // 目标摘要一致：视为上次中断已完成，不重复复制。
     file.status = 'completed';
   }
   saveConversionPlanFiles(plan.operation_id, files, 'in_progress');
 
-  // 3) 只补缺失件；每完成一件持久化状态，断点重启后只补未完成项。
-  const pendingFiles = files.filter((file) => file.status !== 'completed');
-  if (pendingFiles.length > 0) {
-    fs.mkdirSync(artifactDir, { recursive: true });
-    const dirReal = fs.realpathSync(artifactDir);
-    const rel = path.relative(targetRootReal, dirReal);
-    if (rel.startsWith('..') || path.isAbsolute(rel)) {
-      throw planError('目标案件转正目录越界，拒绝写入', 409, 'CONTRACT_CONVERT_CONFLICT', plan, files, undefined, 'unverified', 'failed');
+  const publishedThisRun = new Set<string>();
+  const batch = transferBatch(plan.target_case_id, tempProjectId, expectedDirectory, (caseRelPath) => {
+    publishedThisRun.add(caseRelPath);
+    const file = files.find((item) => item.caseRelPath === caseRelPath);
+    if (file && file.status !== 'completed') {
+      file.status = 'completed';
+      saveConversionPlanFiles(plan.operation_id, files, 'in_progress');
     }
-  }
-  for (const file of files) {
-    if (file.status === 'completed') continue;
-    const targetAbs = targetAbsFor(file);
-    try {
-      copyImmutable(file.sourcePath, targetAbs);
-    } catch (error) {
-      saveConversionPlanFiles(plan.operation_id, files, 'failed');
-      if (error instanceof ContractReviewError) {
-        const view = mapConversionPlanView({
-          ...plan,
-          files_json: JSON.stringify(files),
-          status: 'failed',
-          updated_at: nowIso()
-        });
-        throw new ContractReviewError(error.message, error.statusCode, error.code, error.reviewId, { ...(error.details || {}), conversionPlan: view });
-      }
-      throw error;
+  });
+  const transferFiles: TransferFile[] = files.map((file) => ({
+    artifact: {
+      kind: file.kind,
+      fileName: file.fileName,
+      caseRelPath: file.caseRelPath,
+      ...(file.reviewId ? { reviewId: file.reviewId } : {}),
+      sha256: file.sourceSha256,
+      status: file.status
+    },
+    sourcePath: file.sourcePath,
+    digest: file.sourceSha256
+  }));
+  const failedPlanView = (status: 'failed' = 'failed') => mapConversionPlanView({
+    ...plan,
+    files_json: JSON.stringify(files),
+    status,
+    updated_at: nowIso()
+  });
+  try {
+    batch.publish(transferFiles);
+    batch.verifyFiles(transferFiles);
+  } catch (error) {
+    saveConversionPlanFiles(plan.operation_id, files, 'failed');
+    const view = failedPlanView();
+    if (batch.isUncertain()) {
+      const detail = error instanceof ContractReviewError ? error.message : '随案发布中断';
+      throw new ContractReviewError(
+        `${detail}。无法确认本批新增内容可安全撤回，已保留待核对，请检查原目录、隐藏隔离件和转正登记。`,
+        error instanceof ContractReviewError ? error.statusCode : 500,
+        'CONTRACT_TRANSFER_VERIFY_REQUIRED',
+        error instanceof ContractReviewError ? error.reviewId : undefined,
+        { ...(error instanceof ContractReviewError ? error.details || {} : {}), conversionPlan: view }
+      );
     }
-    file.status = 'completed';
-    saveConversionPlanFiles(plan.operation_id, files, 'in_progress');
+    if (error instanceof ContractReviewError) {
+      throw new ContractReviewError(error.message, error.statusCode, error.code, error.reviewId, { ...(error.details || {}), conversionPlan: view });
+    }
+    // 普通单件发布失败（如 EIO）：已完成件保留在磁盘与计划中，断点恢复只补缺件。
+    throw error;
   }
 
-  // 4) 全部文件登记/回读完成后才把临时项目置为已转正并关联审查记录。
+  // 3) 全部文件登记/回读完成后才把临时项目置为已转正并关联审查记录。
+  // 登记失败沿用 B 侧原子撤回：只撤回本批新增且未变化文件；换主/不确定时保留并提示人工核对。
   const convertedAt = nowIso();
   const artifacts: ContractReviewConversionResponse['artifacts'] = files.map((file) => ({
     kind: file.kind,
@@ -1440,8 +1804,14 @@ async function executeConversionPlan(
     status: 'completed'
   }));
   const db = getDb();
-  db.exec('BEGIN IMMEDIATE');
+  let transactionOpen = false;
   try {
+    db.exec('BEGIN IMMEDIATE');
+    transactionOpen = true;
+    const current = db.prepare('SELECT status FROM temp_projects WHERE id = ?').get(tempProjectId);
+    if (current?.status !== 'active') {
+      throw new ContractReviewError('临时项目状态已变化，不能重复转正', 409, 'TEMP_PROJECT_STATE_CHANGED');
+    }
     const changed = db.prepare(
       `UPDATE temp_projects SET status = 'converted', converted_case_id = ?, converted_case_name = ?,
          conversion_mode = ?, converted_artifacts_json = ?, converted_at = ?, updated_at = ?
@@ -1451,13 +1821,40 @@ async function executeConversionPlan(
       throw new ContractReviewError('临时项目状态已变化，不能重复转正', 409, 'TEMP_PROJECT_STATE_CHANGED');
     }
     db.prepare('UPDATE contract_reviews SET case_id = ?, updated_at = ? WHERE temp_project_id = ?').run(plan.target_case_id, convertedAt, tempProjectId);
+    batch.verifyFiles(transferFiles);
     db.prepare(
       `UPDATE contract_review_conversion_plans SET status = 'completed', files_json = ?, updated_at = ?
        WHERE operation_id = ?`
-    ).run(JSON.stringify(files), convertedAt, plan.operation_id);
+    ).run(JSON.stringify(files.map((file) => ({ ...file, status: 'completed' }))), convertedAt, plan.operation_id);
     db.exec('COMMIT');
+    transactionOpen = false;
   } catch (error) {
-    try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+    let restored = false;
+    if (transactionOpen) {
+      try { restored = batch.rollback(); } catch { restored = false; }
+      try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+    }
+    if (!restored) {
+      saveConversionPlanFiles(plan.operation_id, files, 'failed');
+      const view = failedPlanView();
+      const detail = error instanceof ContractReviewError ? error.message : '随案发布或登记中断';
+      throw new ContractReviewError(
+        `${detail}。无法确认本批新增内容可安全撤回，已保留待核对，请检查原目录、隐藏隔离件和转正登记。`,
+        error instanceof ContractReviewError ? error.statusCode : 500,
+        'CONTRACT_TRANSFER_VERIFY_REQUIRED',
+        error instanceof ContractReviewError ? error.reviewId : undefined,
+        { conversionPlan: view }
+      );
+    }
+    if (isTempProjectStateChangedError(error)) throw error;
+    for (const file of files) {
+      if (publishedThisRun.has(file.caseRelPath)) file.status = 'pending';
+    }
+    saveConversionPlanFiles(plan.operation_id, files, 'failed');
+    if (error instanceof ContractReviewError) {
+      const view = failedPlanView();
+      throw new ContractReviewError(error.message, error.statusCode, error.code, error.reviewId, { ...(error.details || {}), conversionPlan: view });
+    }
     throw error;
   }
   const updated = getTempProject(tempProjectId);
@@ -1480,6 +1877,27 @@ async function executeConversionPlan(
  * - 内部审查底稿 JSON 只留本机，禁止随案带入；
  * - 写首件前冻结目标、计划、逐件摘要与操作号；目标变更 409 且新目标零写，断点按原号只补缺件。
  */
+function verifyCompletedTransfer(
+  caseId: string,
+  tempProjectId: string,
+  files: InternalConversionPlanFile[],
+  expectedDirectory?: string
+): void {
+  if (!files.length) throw new ContractReviewError('转正计划缺少随案文件清单，请核对原转正记录', 409, 'CONTRACT_TRANSFER_INCOMPLETE');
+  const batch = transferBatch(caseId, tempProjectId, expectedDirectory);
+  batch.verifyFiles(files.map((file) => ({
+    artifact: {
+      kind: file.kind,
+      fileName: file.fileName,
+      caseRelPath: file.caseRelPath,
+      ...(file.reviewId ? { reviewId: file.reviewId } : {}),
+      sha256: file.sourceSha256,
+      status: 'completed'
+    },
+    digest: file.sourceSha256
+  })));
+}
+
 export async function convertTempProject(
   tempProjectId: string,
   request: ContractReviewConversionRequest
@@ -1499,6 +1917,12 @@ export async function convertTempProject(
        FROM temp_projects tp WHERE tp.id = ?`
   ).get(tempProjectId) as TempProjectRow | undefined;
   if (!row) throw new ContractReviewError('临时项目不存在', 404, 'TEMP_PROJECT_NOT_FOUND');
+  const expected = mode === 'link_case' ? request.expectedDirectory : undefined;
+  // 首办与重试使用同一套完整目标名称/必填案件 ID 校验，避免重试时截断或吞掉非法目标。
+  const requestedTarget = mode === 'link_case'
+    ? request.caseId?.trim()
+    : checkedProjectName(request.caseName ?? row.name, 'retainer');
+  if (!requestedTarget) throw new ContractReviewError('关联已有案件时必须选择案件', 400, 'TEMP_PROJECT_CASE_REQUIRED');
   const storedArtifacts = mapConversionArtifacts(parseJson<unknown[]>(row.converted_artifacts_json, []));
   const db = getDb();
 
@@ -1507,25 +1931,40 @@ export async function convertTempProject(
     if (storedMode && storedMode !== mode) {
       throw new ContractReviewError('该临时项目已按另一种方式转正，不能再次转正', 409, 'TEMP_PROJECT_ALREADY_CONVERTED');
     }
-    if (mode === 'link_case' && request.caseId && request.caseId !== row.converted_case_id) {
+    if (mode === 'link_case' && requestedTarget !== row.converted_case_id) {
       throw new ContractReviewError('该临时项目已关联其他案件，不能重复转正', 409, 'TEMP_PROJECT_ALREADY_CONVERTED');
     }
-    if (storedMode === 'new_retainer') {
-      const requestedName = (request.caseName || '').trim().slice(0, 120);
-      if (requestedName && requestedName !== row.converted_case_name) {
-        throw new ContractReviewError('该临时项目已归入其他常法容器，不能按另一个名称重复转正', 409, 'TEMP_PROJECT_ALREADY_CONVERTED');
-      }
+    if (mode === 'new_retainer' && requestedTarget !== row.converted_case_name) {
+      throw new ContractReviewError('该临时项目已归入其他常法容器，不能按另一个名称重复转正', 409, 'TEMP_PROJECT_ALREADY_CONVERTED');
     }
     if (!row.converted_case_id) throw new ContractReviewError('临时项目已标记转正但缺少关联案件', 500);
-    return {
-      tempProject: mapTempProjectRow(row),
-      caseId: row.converted_case_id,
-      caseName: row.converted_case_name,
-      mode: storedMode || mode,
-      alreadyConverted: true,
-      artifacts: storedArtifacts,
-      conversionPlan: getConversionPlan(tempProjectId)
-    };
+    const planRow = getConversionPlanRow(tempProjectId);
+    if (planRow) {
+      const planFiles = parseInternalPlanFiles(planRow.files_json);
+      verifyCompletedTransfer(row.converted_case_id, tempProjectId, planFiles, expected);
+      return {
+        tempProject: mapTempProjectRow(row),
+        caseId: row.converted_case_id,
+        caseName: row.converted_case_name,
+        mode: storedMode || mode,
+        alreadyConverted: true,
+        artifacts: storedArtifacts.length ? storedArtifacts : planFiles.map((file) => ({
+          kind: file.kind,
+          fileName: file.fileName,
+          caseRelPath: file.caseRelPath,
+          ...(file.reviewId ? { reviewId: file.reviewId } : {}),
+          sha256: file.sourceSha256,
+          status: 'completed' as const
+        })),
+        conversionPlan: mapConversionPlanView(planRow)
+      };
+    }
+    return completedTransfer(
+      row,
+      storedMode || mode,
+      mode === 'link_case' ? (row.converted_case_id || '') : (row.converted_case_name || ''),
+      expected
+    );
   }
 
   const reviews = db.prepare('SELECT * FROM contract_reviews WHERE temp_project_id = ? ORDER BY created_at ASC').all(tempProjectId) as ReviewRow[];
@@ -1557,18 +1996,11 @@ export async function convertTempProject(
         throw lockedError('原转正计划已锁定转正方式，不能更换为其他方式；请按原操作号恢复或保留原计划核对');
       }
       if (mode === 'link_case') {
-        const requestedCaseId = (request.caseId || '').trim();
-        if (!requestedCaseId || requestedCaseId !== existingPlan.target_case_id) {
+        if (requestedTarget !== existingPlan.target_case_id) {
           throw lockedError('原转正计划已锁定目标案件，不能改选其他案件；新目标零写入，请按原目标恢复');
         }
-      } else {
-        const requestedName = (request.caseName || '').trim().slice(0, 120);
-        if (requestedName && requestedName !== existingPlan.target_case_name) {
-          throw lockedError('原转正计划已锁定常年顾问容器，不能更换为其他名称；新目标零写入');
-        }
-        if (!requestedName && row.name.trim().slice(0, 120) !== existingPlan.target_case_name) {
-          throw lockedError('恢复原转正计划必须使用原目标名称或原操作号');
-        }
+      } else if (requestedTarget !== existingPlan.target_case_name) {
+        throw lockedError('原转正计划已锁定常年顾问容器，不能更换为其他名称；新目标零写入');
       }
       // 恢复时不让源文件当前摘要提前覆盖原计划核对；先比对逐件键，再由 executeConversionPlan 全批复核源摘要并标待核实。
       const existingFiles = parseInternalPlanFiles(existingPlan.files_json);
@@ -1583,7 +2015,7 @@ export async function convertTempProject(
           { conversionPlan: mapConversionPlanView(existingPlan) }
         );
       }
-      return await executeConversionPlan(row, existingPlan, existingFiles);
+      return await executeConversionPlan(row, existingPlan, existingFiles, expected);
     }
 
     // 新计划：先校验逐件选择与源摘要，再解析/创建目标，最后冻结计划后才开始写文件。
@@ -1594,20 +2026,19 @@ export async function convertTempProject(
     if (mode === 'link_case') {
       const caseId = (request.caseId || '').trim();
       if (!caseId) throw new ContractReviewError('关联已有案件时必须选择案件', 400, 'TEMP_PROJECT_CASE_REQUIRED');
-      const target = validateTargetCaseForPlan(caseId);
+      const target = validateTargetCaseForPlan(caseId, undefined, expected);
       targetCaseId = caseId;
       targetCaseName = target.caseName;
       targetRootPath = target.rootPath;
     } else {
-      const caseName = (request.caseName || row.name || '').trim().slice(0, 120);
-      if (!caseName) throw new ContractReviewError('新建常年顾问容器需要案件/容器名称', 400, 'TEMP_PROJECT_NAME_REQUIRED');
+      const caseName = requestedTarget;
       try {
         const created = createNewCase({
           caseName,
           businessCategory: 'retainer',
           causeOfAction: '常年法律顾问',
           stage: '常年法律顾问',
-          ourParties: row.client_name ? [{ name: row.client_name, aliases: [] }] : [],
+          ourParties: [], // 临时项目的“客户/对方”未确认归属，不能推定为我方。
           templateKey: 'civil_first',
           notes: `由合同审查临时项目 ${tempProjectId} 经律师确认转正；审查记录与所选文件已随案带入`,
           operationId: `contract-review-temp-convert:${tempProjectId}:new_retainer`
@@ -1616,7 +2047,8 @@ export async function convertTempProject(
         targetCaseName = created.profile.caseName;
         targetRootPath = path.resolve(created.rootPath);
       } catch (error) {
-        throw new ContractReviewError(`新建常年顾问容器失败：${error instanceof Error ? error.message : String(error)}`, 409, 'TEMP_PROJECT_CREATE_CASE_FAILED');
+        const hint = (error as { statusCode?: number })?.statusCode === 409 ? '。' + TRANSFER_CONFLICT_HINT : '';
+        throw new ContractReviewError(`新建常年顾问容器失败：${error instanceof Error ? error.message : String(error)}${hint}`, 409, 'TEMP_PROJECT_CREATE_CASE_FAILED');
       }
     }
 
@@ -1649,10 +2081,37 @@ export async function convertTempProject(
       throw error;
     }
     const plan = getConversionPlanRow(tempProjectId)!;
-    return await executeConversionPlan(row, plan, planFiles);
+    return await executeConversionPlan(row, plan, planFiles, expected);
   } catch (error) {
+    if (isTempProjectStateChangedError(error)) {
+      const latest = db.prepare(
+        `SELECT tp.*, (SELECT COUNT(*) FROM contract_reviews cr WHERE cr.temp_project_id = tp.id) AS review_count
+         FROM temp_projects tp WHERE tp.id = ?`
+      ).get(tempProjectId) as TempProjectRow | undefined;
+      if (latest?.status === 'converted') {
+        const planRow = getConversionPlanRow(tempProjectId);
+        if (planRow) {
+          const planFiles = parseInternalPlanFiles(planRow.files_json);
+          verifyCompletedTransfer(latest.converted_case_id!, tempProjectId, planFiles, expected);
+          return {
+            tempProject: mapTempProjectRow(latest),
+            caseId: latest.converted_case_id!,
+            caseName: latest.converted_case_name,
+            mode: (latest.conversion_mode === 'new_retainer' ? 'new_retainer' : mode) as TempProjectConversionMode,
+            alreadyConverted: true,
+            artifacts: mapConversionArtifacts(parseJson<unknown[]>(latest.converted_artifacts_json, [])),
+            conversionPlan: mapConversionPlanView(planRow)
+          };
+        }
+        return completedTransfer(latest, mode, mode === 'link_case' ? (latest.converted_case_id || '') : (latest.converted_case_name || ''), expected);
+      }
+      throw new ContractReviewError('临时项目状态已变化，请刷新后重试', 409, 'TEMP_PROJECT_STATE_CHANGED');
+    }
     if (error instanceof ContractReviewError) throw error;
     const detail = error instanceof Error ? error.message : String(error);
-    throw new ContractReviewError(`转正失败（${detail}）`, 500, 'TEMP_PROJECT_CONVERT_FAILED');
+    const retryHint = mode === 'new_retainer'
+      ? '已创建常年顾问容器但转正尚未完成；请用相同的 new_retainer 模式与容器名称重试，将复用原容器而不会重复建案。'
+      : '请修正冲突后重试，已存在的同摘要文件不会覆盖。';
+    throw new ContractReviewError(`转正失败（${detail}）。${retryHint}`, 500, 'TEMP_PROJECT_CONVERT_FAILED');
   }
 }

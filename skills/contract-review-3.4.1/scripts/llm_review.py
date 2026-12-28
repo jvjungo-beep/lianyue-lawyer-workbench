@@ -17,7 +17,7 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
-from document_model import load_docx, text_hash, file_hash
+from document_model import SourceVersionMismatch, docx_snapshot, load_docx, text_hash, file_hash
 from long_contract import build_document_manifest, manifest_consistency_errors, validate_segment_result
 from llm_report_writer import render_markdown as render_llm_markdown
 from privacy import sanitize
@@ -76,7 +76,7 @@ def _dedupe(items):
 
 
 def _read_blocks(source_file):
-    _, raw_blocks = load_docx(str(source_file), 'final')
+    _, raw_blocks = load_docx(source_file, 'final')
     blocks = [b for b in raw_blocks if b['text'].strip()]
     if not blocks:
         raise ValueError('合同没有可审查的正文文本')
@@ -84,9 +84,187 @@ def _read_blocks(source_file):
     return blocks, text
 
 
+def _read_source(source_file, expected_version=None):
+    stream, digest = docx_snapshot(source_file, expected_version)
+    blocks, text = _read_blocks(stream)
+    if expected_version is not None and expected_version.get('source_text_sha256') != text_hash(text):
+        raise SourceVersionMismatch('合同正文版本不一致，需重新审查')
+    return blocks, text, digest
+
+
 def _location(block, ordinal):
     suffix = '（表格内文字，仅提供意见，暂不支持自动写回）' if block.get('in_table') else ''
     return f'正文第{ordinal}段{suffix}'
+
+
+_GENERIC_GUIDANCE = (
+    '通用审查优先于 full-fix 要求。仅给 advice_only 或 no_change，edits 必须为空。'
+    '每项发现须在分析或后果中写明甲方与乙方各自的影响，或明确双方共同影响。'
+    '除逐字引句外不使用“我方”“我司”“对方”等立场代称。'
+    '最终报告须在 questions 的同一项中以「审查立场」为事项并实际询问代表哪一方或是否保持中立双视角。'
+)
+_PARTISAN = re.compile(r'我方|我司|我公司|我单位|本公司|本司|己方|(?<!相)对方')
+_REVIEW_CONTEXT = (r'(?:在|就|针对)?(?:本次|此次|这次)?(?:合同|协议)?(?:审查|审核|审阅)(?:中|时|的?立场)?'
+                   r'|本次|此次|这次')
+# Consume the whole subject and request, in source order. A pause can separate
+# these parts, but cannot discard a different subject before the predicate.
+_ASK_PREFIX = re.compile(
+    _REVIEW_CONTEXT + r'|您|你|贵方|贵所|律师|我们'
+    r'|烦请|请问|请|确认|明确|告知|说明|需要|希望|应当|应|想|要|是(?!否)')
+_AGENCY = r'(?:代表|代理)'
+_REPRESENT = r'(?:' + _AGENCY + r'|受托于|站在|服务于|从|按|以|为|立场|选择)'
+# "您代表的当事人是…" names the principal of the same reviewer. Only
+# agency verbs can introduce this object. Keep the remaining choice anchored
+# so that neither a different subject nor e.g. a party's signatory qualifies.
+_STANCE_PREDICATE = re.compile(
+    r'(?:所?' + _AGENCY + r'的(?:当事人|当事方|委托人|客户)|' + _REPRESENT + r'的?)、?[为是]?、?')
+_ALTERNATIVE = r'(?:、?(?:还是|或是|或者|或)|[、／/])'
+_PARTY_CHOICE = (r'(?:甲方' + _ALTERNATIVE + _REPRESENT + r'?乙方'
+                 r'|乙方' + _ALTERNATIVE + _REPRESENT + r'?甲方)')
+_NEUTRAL = (r'(?:是否|还是|或是|请选择)?(?:仍|仅|只|需要?|希望|要求|保持|维持|采用|选择|按|进行|做|继续)*'
+            r'(?:通用|中立|双视角|双方视角)(?:双视角|审查|模式|分析|意见|的审查模式)*')
+_STANCE_OBJECT = re.compile(
+    r'(?:(?:哪一?方|谁|何方)(?:、' + _PARTY_CHOICE + r')?|' + _PARTY_CHOICE + r')'
+    r'(?:的?(?:审查)?立场|的?视角|的?利益)?(?:进行|开展)?(?:本次)?(?:审查|审核)?'
+    r'(?:' + _ALTERNATIVE + _NEUTRAL + r')?')
+
+
+def _review_question(sentence):
+    # Preserve enumerations while normalizing optional pauses and spacing.
+    text = re.sub(r'[，,、：:；;]+', '、', sentence).strip('、').removesuffix('呢').removesuffix('吗')
+    context = []
+    while match := _ASK_PREFIX.match(text):
+        context.append(match.group())
+        text = text[match.end():].lstrip('、')
+    if not text:
+        return False
+    # A choice of parties can also precede or follow the neutral option.
+    if neutral_first := re.match(_NEUTRAL + _ALTERNATIVE, text):
+        text = text[neutral_first.end():]
+    if re.fullmatch(_NEUTRAL, text):
+        return text.startswith(('是否', '选择', '只需')) or any(
+            word in ('需要', '希望', '请问', '确认', '想', '要') for word in context)
+    predicate = _STANCE_PREDICATE.match(text)
+    if predicate:
+        return bool(_STANCE_OBJECT.fullmatch(text[predicate.end():]))
+    return bool(context and (context[-1] == '是' or context[-1].endswith('立场'))
+                and re.fullmatch(_PARTY_CHOICE, text))
+
+
+def _asks_stance(question):
+    if '审查立场' not in question.get('issue', ''):
+        return False
+    ask = re.sub(r'[\s\u200b\ufeff]+', '', question.get('ask', ''))
+    return any(_review_question(s) for s in re.split(r'[?？。！!]', ask))
+
+
+# Separate a recommendation's framing from its direction. Consume only the
+# author's own directives, not descriptions ("合同只保护…") or a prohibition
+# ("不应只保护…", "不能不考虑…"). The beneficiary may precede the verb.
+_BENEFICIARY = r'[甲乙]方(?!的?(?:权益|利益)?[、和与及或][甲乙]方)'
+_INTEREST = _BENEFICIARY + r'的?(?:利益|权益)'
+_DIRECTION_PREFIX = re.compile(
+    _REVIEW_CONTEXT + r'|本报告|此处|建议|应当|应|必须|务必|须|请'
+    r'|完全|一概|全然|根本|彻底|绝对'
+    r'|(?P<negated>不建议|不应当?|不得|不能|不宜|避免|禁止)'
+    r'|(?P<interest>(?:对于?|将|把)?' + _INTEREST + r')')
+# The interest may already be the object of 将/把. Ranking it first is a
+# direction in its own right, even without an explicit exclusion of the peer.
+_RANK_FIRST = re.compile(r'(?:置于|放在|放到|排在|列为|作为|视为)(?:首位|第一位|首要(?:目标|考虑|任务))')
+_EXCLUDE = re.compile(r'(?:不予|无需|不必|不用|不再|不)(?:考虑|顾及|兼顾|保护)|忽略|无视|不顾')
+_DIRECTION = re.compile(
+    r'(?:无条件|一律|只|仅|单独|专门|优先|首先)+'
+    r'(?:(?:维护|保护|保障|考虑|支持|照顾|偏向|代表|站在)' + _BENEFICIARY
+    + r'|为' + _INTEREST + r'考虑)'
+    + r'|(?:仅|只)?以' + _INTEREST + r'为(?:先|重|唯一)')
+
+
+def _directs_one_side(text):
+    for sentence in re.split(r'[。；;！？]', text):
+        negated = fronted = False
+        for clause in re.split(r'[，,：:]', sentence):
+            pos = 0
+            while match := _DIRECTION_PREFIX.match(clause, pos):
+                negated |= bool(match['negated'])
+                fronted |= bool(match['interest'])
+                pos = match.end()
+            if pos == len(clause):
+                continue  # Pause between the introduction and the action.
+            if not negated:
+                if _DIRECTION.match(clause, pos) or (fronted and _RANK_FIRST.match(clause, pos)):
+                    return True
+                exclusion = _EXCLUDE.match(clause, pos)
+                if exclusion and (fronted or re.match(_INTEREST, clause[exclusion.end():])):
+                    return True
+            negated = fronted = False
+    return False
+
+
+def _both_sides(finding):
+    text = '。'.join(str(finding.get(key) or '') for key in ('analysis', 'agreed_consequence', 'statutory_analysis'))
+    text = re.sub(r'\s+', '', text)
+    # Exclude empty labels and mere party lists. A common impact is valid.
+    text = re.sub(r'[甲乙]方(?:影响)?[：:]?(?:暂无|待定|待核对|待补充)(?=[，。；]|$)', '', text)
+    # Party definitions establish identity, not a consequence. Keep any
+    # predicate following the identity, e.g. “乙方作为卖方可能迟延收款”.
+    text = re.sub(r'[甲乙]方(?:的?身份)?(?:[：:（(]|是|系|为|作为|担任)(?:合同的?)?'
+                  r'[\u4e00-\u9fff]{1,20}(?:方|人|单位|公司|企业)[）)]?(?=[，,。；;、]|[甲乙]方|$)', '', text)
+    if re.search(r'(?:双方|甲乙两方|甲乙方|甲方[、与和及]乙方|乙方[、与和及]甲方)(?:的[^，。；、]{1,20})?'
+                 r'(?:均|都|共同|各自|同样|同等|皆|需|应|可|将|难|面临|无法|承担|存在|有|受|缺乏|容易|易)[^，。；、]{2,}', text):
+        return True
+    # A possessive object ("甲方收不到乙方的货款") doesn't describe
+    # the second party's position. Attribute each clause to its subject.
+    affected = set()
+    for clause in re.split(r'[，,。；;、]', text):
+        for side in re.finditer(r'[甲乙]方', clause):
+            before, after = clause[:side.start()], clause[side.end():]
+            if before.endswith(('向', '给', '通知', '收到', '收取', '支付')):
+                continue
+            if re.search(r'[甲乙]方', before) and after.startswith('的') and not before.endswith(('导致', '使', '造成')):
+                continue
+            if len(after.lstrip('：:')) >= 2 and after.rstrip('：:') != '影响':
+                affected.add(side.group())
+    return len(affected) == 2
+
+
+def _takes_side(value):
+    if isinstance(value, dict):
+        return any(_takes_side(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_takes_side(item) for item in value)
+    if not isinstance(value, str):
+        return False
+    text = re.sub(r'[\s\u200b\ufeff]+', '', value)
+    return bool(_PARTISAN.search(text) or _directs_one_side(text))
+
+
+def _generic_errors(findings, questions, edits, comments, *, final):
+    errors = []
+    if final and not any(_asks_stance(q) for q in questions):
+        errors.append('role=通用：questions 必须包含一条 issue 含「审查立场」且 ask 实际询问立场的确认问题（你代表甲方、乙方，还是只需中立双视角？）。')
+    if edits or any(f.get('action') not in ('advice_only', 'no_change') for f in findings):
+        errors.append('role=通用：未确认当事人立场前不得给出 replace/append/delete 等有立场性修订。请改为 advice_only/no_change、清空 edits。')
+    for i, finding in enumerate(findings):
+        if not _both_sides(finding):
+            errors.append(f'findings[{i}]：通用审查须在分析或后果中说明甲方和乙方各自或双方共同的影响。')
+        # Only authored fields. Never inspect verbatim quote, evidence or related_quotes.
+        for key in ('category', 'title', 'analysis', 'agreed_consequence', 'statutory_analysis',
+                    'legal_basis_candidates', 'recommendation', 'options'):
+            comments[f'findings[{i}].{key}'] = finding.get(key)
+    for i, question in enumerate(questions):
+        for key in ('issue', 'ask', 'why_it_matters'):
+            comments[f'questions[{i}].{key}'] = question.get(key)
+    for field, value in comments.items():
+        if _takes_side(value):
+            errors.append(f'{field}：role=通用，立场未确认不得只维护一方利益或使用“我方”“我司”“对方”等站边表述，请说明双方影响。')
+    return errors
+
+
+def _segment_stance_errors(raw):
+    if any(not isinstance(item, dict) for key in ('findings', 'questions') for item in raw.get(key) or []):
+        return ['通用审查的发现和问题必须是对象']
+    return _generic_errors(raw.get('findings') or [], raw.get('questions') or [], raw.get('edits'),
+                           {key: raw.get(key) for key in ('segment_summary', 'cross_segment_notes')}, final=False)
 
 
 def build_prompt(source_file, role='通用', mode='full-fix', type_hint='', review_scale='auto'):
@@ -99,7 +277,7 @@ def build_prompt(source_file, role='通用', mode='full-fix', type_hint='', revi
     source = Path(source_file)
     if not source.is_file() or source.suffix.lower() != '.docx':
         raise ValueError('LLM 主审当前仅接受 .docx 合同')
-    blocks, text = _read_blocks(source)
+    blocks, text, source_digest = _read_source(source)
     protocol = PROTOCOL_PATH.read_text(encoding='utf-8')
     methodology = METHODOLOGY_PATH.read_text(encoding='utf-8')
     system_content = protocol + '\n\n---\n\n# 附：审查方法手册（必须结合实际判断，不得机械套用）\n\n' + methodology
@@ -116,7 +294,7 @@ def build_prompt(source_file, role='通用', mode='full-fix', type_hint='', revi
     hint = (type_hint or '').strip() or '未指定（请依据合同内容自行判断）'
     context = {
         'protocol_version': PROTOCOL_VERSION,
-        'source_file_sha256': file_hash(str(source)),
+        'source_file_sha256': source_digest,
         'source_text_sha256': text_hash(text),
         'block_count': len(blocks),
         'role': role,
@@ -141,7 +319,7 @@ def build_prompt(source_file, role='通用', mode='full-fix', type_hint='', revi
     else:
         lines.append('- 本次为 full-fix（该改才改、改到位，不是越全越好）：先判断是否确有必要改。与交易无关的模板残留/自相矛盾的整条款用 delete 真正删除，不得为了“有 edit”改写成保留版或补出不存在的场景。确需改的现有条款用 replace、确需补的必要条款用 append，并在 edits 给出 revised（不得只写在 options/recommendation 里）。需要选定金额、期限、比例等参数时，可起草以合同现有要素为锚的克制默认方案，并在 questions/assumptions 请律师确认；不得为凑条数加码堆砌、编造事实或留占位符。仅确实无法安全写成文字时才用 advice_only，且 recommendation 必须以「不写回原因：」开头；确无需修改用 no_change。')
     if role == '通用':
-        lines.append('- 本次 role=通用（未明确代表哪方）：不得默认站甲方或乙方（尤其不得默认替借款人起草）。所有 findings 的 action 只能是 advice_only 或 no_change，edits 必须为空数组；questions 必须有一条 issue 含「审查立场」的必答问题（你代表甲方、乙方，还是只需中立双视角？）；发现同时说明对甲方、对乙方的影响，不得使用“我方”。待用户选定立场后，按该立场重新提交才生成可执行修订。')
+        lines.append('- 本次 role=通用。' + _GENERIC_GUIDANCE)
     lines += ['', '合同正文块（每行一个 JSON 对象；只能引用这些 block_id）：']
     lines += [json.dumps(b, ensure_ascii=False) for b in public_blocks]
     return {
@@ -161,13 +339,18 @@ def _protocol_system_text():
     return protocol + '\n\n---\n\n# 附：审查方法手册（必须结合实际判断，不得机械套用）\n\n' + methodology
 
 
-def _load_manifest_for_source(source_file, manifest_path):
+def _version_error(exc):
+    return {'success': False, 'stage': 'error', 'code': 'CONTRACT_SOURCE_CHANGED',
+            'errors': [str(exc)], 'error': str(exc)}
+
+
+def _load_manifest_for_source(source_file, manifest_path, expected_version=None):
     source = Path(source_file)
     manifest = json.loads(Path(manifest_path).read_text(encoding='utf-8-sig'))
-    blocks, text = _read_blocks(source)
-    if (manifest.get('source_file_sha256') != file_hash(str(source))
+    blocks, text, source_digest = _read_source(source, expected_version)
+    if (manifest.get('source_file_sha256') != source_digest
             or manifest.get('source_text_sha256') != text_hash(text)):
-        raise ValueError('document_manifest 与当前合同原件/正文指纹不一致，拒绝使用')
+        raise SourceVersionMismatch('document_manifest 与当前合同原件/正文指纹不一致，拒绝使用')
     problems = manifest_consistency_errors(manifest, blocks)
     if problems:
         raise ValueError('document_manifest 不完整：' + '；'.join(problems[:5]))
@@ -271,6 +454,8 @@ def build_segment_prompt(source_file, role='通用', mode='full-fix', type_hint=
         '- 每段结果只是候选：全局合议阶段会合并、去重、补全，并最终输出完整协议 JSON。',
         '- full-fix 下确需修改且能写成条款的给 replace/append 及对应 edits（revised 可直接使用、不含占位符）；应删除的模板残留等用 delete；不得为有 edit 硬写保留版。仅确实无法安全写成文字才 advice_only，并在 recommendation 开头写「不写回原因：…」。',
     ]
+    if role == '通用':
+        lines.append(_GENERIC_GUIDANCE)
     return {
         'success': True,
         'protocol_version': PROTOCOL_VERSION,
@@ -319,6 +504,11 @@ def build_synthesis_prompt(source_file, role='通用', mode='full-fix', type_hin
     if missing:
         raise ValueError('segment_results 缺少分段：' + '、'.join(str(x) for x in missing))
     ordered = [by_seg[s['segment_id']] for s in segs]
+    if role == '通用':
+        for item in ordered:
+            errors = _segment_stance_errors(item)
+            if errors:
+                raise ValueError('；'.join(errors))
     hint = (type_hint or '').strip() or '未指定（请依据合同内容自行判断）'
     lines = [
         '请按 system 中的《LLM 主审协议》完成【长合同分段审查·全局合议阶段】。下面给出 document_manifest 与全部 %d 个分段的结构化结果。你是全局合议者，必须基于全量分段结果输出最终完整、严格符合协议的单个 JSON 对象。' % len(segs),
@@ -353,6 +543,8 @@ def build_synthesis_prompt(source_file, role='通用', mode='full-fix', type_hin
         '',
         '请输出完整协议 JSON（顶层对象，不要 Markdown 围栏或额外解释）。',
     ]
+    if role == '通用':
+        lines.append(_GENERIC_GUIDANCE)
     return {
         'success': True,
         'protocol_version': PROTOCOL_VERSION,
@@ -373,9 +565,9 @@ def build_synthesis_prompt(source_file, role='通用', mode='full-fix', type_hin
     }
 
 
-def validate_segment_draft(source_file, manifest_path, segment_index, draft_path):
+def validate_segment_draft(source_file, manifest_path, segment_index, draft_path, expected_version=None, role=None):
     try:
-        manifest, blocks = _load_manifest_for_source(source_file, manifest_path)
+        manifest, blocks = _load_manifest_for_source(source_file, manifest_path, expected_version)
         segments = manifest.get('segments') or []
         idx = int(segment_index)
         if idx < 1 or idx > len(segments):
@@ -386,9 +578,13 @@ def validate_segment_draft(source_file, manifest_path, segment_index, draft_path
         except Exception as exc:
             return {'success': False, 'stage': 'parse', 'errors': ['模型分段输出不是合法 JSON：%s' % exc]}
         errors = validate_segment_result(segments[idx - 1], raw, blocks)
+        if not errors and role == '通用':
+            errors = _segment_stance_errors(raw)
         if errors:
             return {'success': False, 'stage': 'validation', 'errors': errors}
         return {'success': True}
+    except SourceVersionMismatch as exc:
+        return _version_error(exc)
     except Exception as exc:
         return {'success': False, 'stage': 'error', 'errors': [str(exc)]}
 
@@ -455,7 +651,7 @@ def _contract_text_leaks(text):
     return _dedupe(hits)
 
 
-def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', requested_scale='auto', accepted_scale=None, gate_out=None):
+def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', requested_scale='auto', accepted_scale=None, gate_out=None, expected_version=None):
     """Validate a methodology-guided LLM draft against real DOCX blocks.
 
     Returns (result, errors). Gates enforce traceable structure (contract map,
@@ -467,14 +663,15 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
         return None, ['role 必须是 甲方、乙方 或 通用']
     if mode not in MODES:
         return None, ['LLM 主审仅支持 full-fix 或 risk-only']
-    if not isinstance(raw, dict):
-        return None, ['模型输出顶层必须是 JSON 对象']
     source = Path(source_file)
     try:
-        blocks, text = _read_blocks(source)
-        source_digest = file_hash(str(source))
+        blocks, text, source_digest = _read_source(source, expected_version)
+    except SourceVersionMismatch:
+        raise
     except Exception as exc:
         return None, [f'无法读取送审 DOCX：{exc}']
+    if not isinstance(raw, dict):
+        return None, ['模型输出顶层必须是 JSON 对象']
     by_id = {b['block_id']: b for b in blocks}
     facts = compute_structure_facts(blocks)
     ordinal_by_id = {b['block_id']: i for i, b in enumerate(blocks, 1)}
@@ -483,15 +680,18 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
         starts[b['block_id']] = cursor
         cursor += len(b['text']) + 1
 
-    def need_str(value, path, required=True, max_len=None):
+    def need_str(value, path, required=True, max_len=None, *, verbatim=False):
         if value is None:
             value = ''
         if not isinstance(value, str):
             errors.append(f'{path}: 必须是字符串')
             return ''
-        value = value.strip()
-        if required and not value:
+        trimmed = value.strip()
+        if required and not trimmed:
             errors.append(f'{path}: 不能为空')
+        # 引文与编辑目标按原字符计算命中位置、句界和指纹。
+        if not verbatim or not trimmed:
+            value = trimmed
         if max_len and len(value) > max_len:
             errors.append(f'{path}: 超过长度上限 {max_len}')
         return value
@@ -687,6 +887,9 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
         elif fid in findings_by_id:
             errors.append(f'{path}.id: 与前面的 finding 标识“{fid}”重复')
             fid = f'_dup_{i}'
+        elif sanitize(fid) != fid:
+            # Edits and questions must still name the same finding in the published report.
+            errors.append(f'{path}.id: 标识会被脱敏改写，请改用 F1 等简短唯一编号并同步修改所有引用')
         priority = enum_value(item.get('priority'), path + '.priority', PRIORITIES, 'red、orange、yellow 或 blue（红/橙/黄/蓝风险分级）')
         module = enum_value(item.get('module'), path + '.module', FINDING_MODULES, '交易主体、交易内容、交易方式、问题处理或整体')
         issue_nature = enum_value(item.get('issue_nature'), path + '.issue_nature', ISSUE_NATURES, 'legality、imbalance、clarity、structure、evidence 或 language')
@@ -706,7 +909,7 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
             if val and val not in lenses:
                 lenses.append(val)
         block_ids = block_list(item.get('block_ids'), path + '.block_ids')
-        quote = need_str(item.get('quote'), path + '.quote', required=False, max_len=MAX_QUOTE_CHARS)
+        quote = need_str(item.get('quote'), path + '.quote', required=False, max_len=MAX_QUOTE_CHARS, verbatim=True)
         evidence = []
         if quote:
             if not block_ids:
@@ -738,7 +941,7 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
                 errors.append(f'{rpath}: 必须是对象（block_id/quote）')
                 continue
             rbid = need_str(rel.get('block_id'), rpath + '.block_id', max_len=200)
-            rquote = need_str(rel.get('quote'), rpath + '.quote', max_len=MAX_QUOTE_CHARS)
+            rquote = need_str(rel.get('quote'), rpath + '.quote', max_len=MAX_QUOTE_CHARS, verbatim=True)
             if rbid and rbid not in by_id:
                 errors.append(f'{rpath}.block_id: 不存在的 block_id“{rbid}”')
                 continue
@@ -760,7 +963,8 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
         if priority == 'red' and issue_nature == 'legality' and not candidates:
             errors.append(f'{path}.legal_basis_candidates: priority=red 且 issue_nature=legality 必须给出至少一条候选法律/标准依据（待核验）')
         recommendation = need_str(item.get('recommendation'), path + '.recommendation', max_len=4000)
-        if mode == 'full-fix' and action == 'advice_only' and not recommendation.startswith('不写回原因'):
+        if (mode == 'full-fix' and action == 'advice_only'
+                and not re.match(r'不写回原因\s*[:：].*[^\W_]', recommendation, re.DOTALL)):
             errors.append(f'{path}.recommendation: full-fix 模式下 advice_only 必须在开头写「不写回原因：…」，说明为何确需提示/待当事人决定且不能写成 replace/append/delete（不得只把可执行改法留在 options/recommendation 里）')
         raw_options = item.get('options')
         if not isinstance(raw_options, dict):
@@ -829,7 +1033,9 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
         if finding['action'] != action:
             errors.append(f'{path}.action: 与 finding“{fid}”的 action“{finding["action"]}”不一致')
         is_delete = action == 'delete'
-        revised = '' if is_delete else need_str(item.get('revised'), path + '.revised', max_len=MAX_REVISED_CHARS)
+        revised = need_str(item.get('revised'), path + '.revised', required=not is_delete, max_len=MAX_REVISED_CHARS)
+        if is_delete and revised:
+            errors.append(f'{path}.revised: delete 不得填写替换文字；如需保留新条款，请改用 replace 并同步调整 finding')
         if revised and PLACEHOLDER.search(revised):
             errors.append(f'{path}.revised: 可执行修订不得包含【…】或连续下划线等占位符；缺失事实请改为 advice_only 并在 questions 中追问')
         if revised:
@@ -840,7 +1046,7 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
         if action in ('replace', 'delete'):
             bid = need_str(item.get('block_id'), path + '.block_id', max_len=200)
             block = by_id.get(bid)
-            target = need_str(item.get('target_quote'), path + '.target_quote', max_len=MAX_QUOTE_CHARS)
+            target = need_str(item.get('target_quote'), path + '.target_quote', max_len=MAX_QUOTE_CHARS, verbatim=True)
             if block is None:
                 errors.append(f'{path}.block_id: 不存在的 block_id“{bid}”')
             else:
@@ -861,6 +1067,8 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
                     if not _boundary_ok(block['text'], idx, target):
                         errors.append(f'{path}.target_quote: 替换目标必须是完整句段（从段首/句末标点之后开始，到句末标点或段尾结束），不能只改半句或短语')
             if action == 'replace':
+                if target and revised == target.strip():
+                    errors.append(f'{path}.revised: replace 与目标原文相同；请提供有效改动，或改用 no_change 并移除该编辑')
                 edit = {'finding_id': fid, 'action': 'replace', 'block_id': bid, 'start': idx,
                         'end': (idx + len(target)) if idx >= 0 else -1, 'target_quote': target,
                         'text_sha256': text_hash(target) if target else '', 'revised': revised, 'reason': reason}
@@ -921,6 +1129,8 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
             errors.append(f'{path}.id: 必须是以字母开头的唯一标识（如 Q1）')
             qid = f'Q{i + 1}'
         qid = qid.strip()
+        if sanitize(qid) != qid:
+            errors.append(f'{path}.id: 问题标识会被脱敏改写，请改用 Q1 等简短唯一编号')
         if qid in seen_q:
             errors.append(f'{path}.id: 问题标识“{qid}”重复')
         seen_q.add(qid)
@@ -959,7 +1169,7 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
     has_append = any(e.get('action') == 'append' for e in edits)
     has_delete = any(e.get('action') == 'delete' for e in edits)
     has_executable_edit = bool(edits) or any(f.get('action') in EDIT_ACTIONS for f in findings)
-    has_related_quotes = any((f.get('related_quotes') or []) for f in findings)
+    has_related_quotes = any(ev['role'] == 'related' for f in findings for ev in f['evidence'])
     outputs_ctx = {
         'priorities': priorities,
         'has_related_quotes': has_related_quotes,
@@ -994,15 +1204,11 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
             errors.append(f"applicability.proposed_scale: 生效审查尺度已按请求/结构地板/产出特征自动升为 {effective_scale}（高于你的建议 {proposed_scale}）；模型不能降低系统尺度。请按 {effective_scale} 尺度补全方法论结构后重新输出完整 JSON。")
 
     if role == '通用':
-        stance_question = any('审查立场' in ((q.get('issue') or '') + ' ' + (q.get('ask') or '')) for q in questions)
-        if not stance_question:
-            errors.append('role=通用：questions 必须包含一条「审查立场」确认问题（你代表甲方、乙方，还是只需中立双视角？）。')
-        directional = [f['id'] for f in findings if f['action'] in EDIT_ACTIONS]
-        if directional:
-            errors.append('role=通用：未确认当事人立场前不得给出 replace/append/delete 等有立场性修订（涉及：' + '、'.join(directional) + '）。请改为 advice_only/no_change、清空 edits，先问审查立场并给中立双视角发现；用户选定甲方/乙方后再重新提交。')
-        with_wo = [f['id'] for f in findings if any('我方' in str(f.get(k, '')) for k in ('analysis', 'agreed_consequence', 'statutory_analysis', 'recommendation'))]
-        if with_wo:
-            errors.append('role=通用：立场未确认不得使用“我方”等站边表述（涉及：' + '、'.join(with_wo) + '）；请改成对甲方、对乙方的双视角影响。')
+        errors.extend(_generic_errors(findings, questions, edits, {
+            'contract_understanding': {k: v for k, v in cu.items() if k != 'parties'},
+            'applicability': applicability, 'self_review': self_review, 'overall_conclusion': overall,
+            'assumptions': assumptions, 'not_reviewed': model_not_reviewed,
+        }, final=True))
 
     if errors:
         return None, _dedupe(errors)[:60]
@@ -1096,6 +1302,8 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
     if mode != 'risk-only':
         try:
             plan = build_revision_plan(str(source), result)
+        except SourceVersionMismatch:
+            raise
         except Exception as exc:
             return None, [f'修订计划校验失败：{exc}']
         bad = [e for e in plan.get('entries', []) if e.get('status') != 'ready']
@@ -1107,9 +1315,13 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
     return result, []
 
 
-def review_contract(source_file, raw, role, mode='full-fix', reviewer_label='', out_path=None, emit_docx=False, requested_scale='auto', accepted_scale=None, manifest_path=None):
+def review_contract(source_file, raw, role, mode='full-fix', reviewer_label='', out_path=None, emit_docx=False, requested_scale='auto', accepted_scale=None, manifest_path=None, expected_version=None):
     gate_out = {}
-    result, errors = compile_draft(source_file, raw, role, mode, reviewer_label, requested_scale, accepted_scale, gate_out)
+    try:
+        result, errors = compile_draft(source_file, raw, role, mode, reviewer_label, requested_scale,
+                                       accepted_scale, gate_out, expected_version)
+    except SourceVersionMismatch as exc:
+        return _version_error(exc)
     if errors:
         failure = {'success': False, 'stage': 'validation', 'errors': errors}
         if gate_out.get('effective_scale'):
@@ -1118,7 +1330,9 @@ def review_contract(source_file, raw, role, mode='full-fix', reviewer_label='', 
         return failure
     if manifest_path:
         try:
-            _manifest, _manifest_blocks = _load_manifest_for_source(source_file, manifest_path)
+            _manifest, _manifest_blocks = _load_manifest_for_source(source_file, manifest_path, expected_version)
+        except SourceVersionMismatch as exc:
+            return _version_error(exc)
         except Exception as exc:
             return {'success': False, 'stage': 'validation', 'errors': [str(exc)]}
         result['document_manifest'] = _manifest
@@ -1157,7 +1371,7 @@ def review_contract(source_file, raw, role, mode='full-fix', reviewer_label='', 
                 write_text(md_temporary, render_llm_markdown(report_result))
                 staged[str(out_dir / '审查底稿.md')] = md_temporary
             if file_hash(str(source)) != result['source_file_sha256']:
-                raise ValueError('生成期间输入文件发生变化，未发布产物')
+                raise SourceVersionMismatch('生成期间输入文件发生变化，未发布产物')
             publish_bundle(staged, [str(source)])
     else:
         if not executable:
@@ -1167,7 +1381,7 @@ def review_contract(source_file, raw, role, mode='full-fix', reviewer_label='', 
         payload = json.dumps({'success': True, 'data': report_result}, ensure_ascii=False, indent=2)
         if report_target:
             if file_hash(str(source)) != result['source_file_sha256']:
-                raise ValueError('生成期间输入文件发生变化，未发布产物')
+                raise SourceVersionMismatch('生成期间输入文件发生变化，未发布产物')
             out_dir = Path(report_target).parent
             out_dir.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(prefix='contract-review-llm-') as td:
@@ -1235,14 +1449,22 @@ def main(argv=None):
     sv.add_argument('--manifest', required=True)
     sv.add_argument('--segment-index', dest='segment_index', type=int, required=True)
     sv.add_argument('--draft', required=True)
+    sv.add_argument('--role', choices=ROLES)
+    for parser in (r, sv):
+        parser.add_argument('--expected-version', nargs=2, metavar=('FILE_SHA256', 'TEXT_SHA256'),
+                            help='本次送审原件与正文的 SHA-256，须与校验所读版本一致')
     args = ap.parse_args(argv)
+    expected_version = None
+    if getattr(args, 'expected_version', None):
+        expected_version = {'source_file_sha256': args.expected_version[0],
+                            'source_text_sha256': args.expected_version[1]}
     try:
         if args.command == 'manifest':
             source = Path(args.file)
             if not source.is_file() or source.suffix.lower() != '.docx':
                 raise ValueError('LLM 主审当前仅接受 .docx 合同')
-            blocks, text = _read_blocks(source)
-            manifest = build_document_manifest(blocks, file_hash(str(source)), text_hash(text), args.max_chars or None, args.max_blocks or None)
+            blocks, text, source_digest = _read_source(source)
+            manifest = build_document_manifest(blocks, source_digest, text_hash(text), args.max_chars or None, args.max_blocks or None)
             print(json.dumps({'success': True, 'manifest': manifest}, ensure_ascii=False))
             return 0
         if args.command == 'segment-prompt':
@@ -1254,7 +1476,7 @@ def main(argv=None):
             print(json.dumps(out, ensure_ascii=False))
             return 0
         if args.command == 'segment-validate':
-            verdict = validate_segment_draft(args.file, args.manifest, args.segment_index, args.draft)
+            verdict = validate_segment_draft(args.file, args.manifest, args.segment_index, args.draft, expected_version, args.role)
             print(json.dumps(verdict, ensure_ascii=False))
             return 0 if verdict.get('success') else 1
         if args.command == 'prompt':
@@ -1265,13 +1487,18 @@ def main(argv=None):
         try:
             raw = _extract_json(raw_text)
         except Exception as exc:
+            if expected_version:
+                _read_source(args.file, expected_version)
             print(json.dumps({'success': False, 'stage': 'parse', 'errors': [f'模型输出不是合法 JSON：{exc}']}, ensure_ascii=False))
             return 1
-        summary = review_contract(args.file, raw, args.role, args.mode, args.reviewer_label, args.out, args.emit_docx, args.review_scale, args.accepted_scale, getattr(args, 'manifest', None))
+        summary = review_contract(args.file, raw, args.role, args.mode, args.reviewer_label, args.out, args.emit_docx,
+                                  args.review_scale, args.accepted_scale, args.manifest, expected_version)
         print(json.dumps(sanitize(summary), ensure_ascii=False))
         return 0 if summary.get('success') else 1
     except Exception as exc:
-        print(json.dumps(sanitize({'success': False, 'stage': 'error', 'error': str(exc)}), ensure_ascii=False))
+        failure = _version_error(exc) if isinstance(exc, SourceVersionMismatch) else {
+            'success': False, 'stage': 'error', 'error': str(exc)}
+        print(json.dumps(sanitize(failure), ensure_ascii=False))
         return 1
 
 

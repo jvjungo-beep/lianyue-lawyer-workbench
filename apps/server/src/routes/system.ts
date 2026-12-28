@@ -1,5 +1,7 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply } from 'fastify';
 import { MIME_BY_EXT } from './shared.js';
+import { readRetainerDownload } from '../retainerDownload.js';
+import { guardDocumentRead } from '../caseDirectoryGuard.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -48,6 +50,7 @@ import { startIncrementalCaseScanner, stopIncrementalCaseScanner } from '../incr
 import { startAutoCaseReconcile, stopAutoCaseReconcile } from '../modules/caseManagement/autoReconcileService.js';
 import { ensureDocxPreviewFile } from '../docParser.js';
 import { parseDocumentForUse } from '../documentAccess.js';
+import { isRetainerEditFailure, RetainerEditIndexError, type RetainerRetry, retryRetainerEditIndex } from '../retainerEditRecovery.js';
 import {
   createCaseSubfolder,
   listCaseFileTree,
@@ -74,6 +77,33 @@ import {
 } from '../agentApprovals.js';
 import { createTaskRun, findTaskRunByOperationId, finishTaskRun, listTasks, listTaskCenterRecords } from '../workflowService.js';
 import { describeActualModel, resolveChatModel } from '../modelProvider.js';
+
+function sendEditFailure(reply: FastifyReply, documentId: string, error: unknown) {
+  if (error instanceof RetainerEditIndexError) {
+    const { code, message, retainerEditReceipt } = error;
+    return reply.code(500).send({ code, message, retainerEditReceipt });
+  }
+  // 有明确状态的版本、归属和凭据冲突沿用原提示。文件系统异常不能让 Fastify 直接回显路径。
+  const { code, statusCode } = (error ?? {}) as { code?: string; statusCode?: number };
+  if ((statusCode && statusCode !== 500) || !isRetainerEditFailure(documentId)) throw error;
+  const message = '手续文件保存失败，请核对本案文件、备份目录、写入权限和磁盘空间。';
+  return reply.code(500).send({
+    statusCode: 500, error: 'Internal Server Error', message,
+    code: typeof code === 'string' && /^E[A-Z0-9_]+$/.test(code) ? code : undefined
+  });
+}
+
+// 保留普通件的流式读取。打开后核对同一目录和登记，再交付已打开的句柄，失败不发送文件头。
+function openDocumentStream(root: string, relPath: string, verify: ReturnType<typeof guardDocumentRead>) {
+  const stream = openSafeCaseReadStream(root, relPath);
+  try {
+    verify(relPath);
+    return stream;
+  } catch (error) {
+    stream.destroy();
+    throw error;
+  }
+}
 
 /** Layer 0：系统健康、台账、设置、模板、通用文件/预览/编辑、审批中心、技能与 AI 对话路由。 */
 export function registerSystemRoutes(app: FastifyInstance): void {
@@ -150,7 +180,10 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     }
   });
 
-  app.post<{ Params: { caseId: string }; Body: { relPath?: string; previewOnly?: boolean } }>('/api/cases/:caseId/register-file', async (req, reply) => {
+  app.post<{ Params: { caseId: string }; Body: RetainerRetry }>('/api/cases/:caseId/register-file', async (req, reply) => {
+    if (req.body && Object.hasOwn(req.body, 'retainerEditReceipt')) {
+      return retryRetainerEditIndex(req.params.caseId, req.body, parseDocumentForUse);
+    }
     const relPath = String(req.body?.relPath || '').trim();
     if (!relPath) return reply.code(400).send({ error: '缺少文件相对路径' });
     return registerCaseFile(req.params.caseId, relPath, { previewOnly: true });
@@ -329,26 +362,31 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     const absPath = resolveSafeCasePath(caseRow.rootPath, doc.relPath);
     if (!fs.existsSync(absPath)) return reply.code(404).send({ error: '磁盘原件不存在' });
 
+    const body = readRetainerDownload(doc, caseRow.rootPath) ??
+      openDocumentStream(caseRow.rootPath, doc.relPath, guardDocumentRead(doc, caseRow.rootPath));
     const mime = MIME_BY_EXT[doc.ext.toLowerCase()] || doc.mimeType || 'application/octet-stream';
     reply.header('Content-Type', mime);
     reply.header('Content-Disposition', `${req.query.download === '1' ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(doc.fileName)}`);
-    return reply.send(openSafeCaseReadStream(caseRow.rootPath, doc.relPath));
+    return reply.send(body);
   });
 
-  app.get<{ Params: { docId: string } }>('/api/documents/:docId/docx-preview', async (req, reply) => {
+  app.get<{ Params: { docId: string }; Querystring: { currentSha?: string; download?: string } }>('/api/documents/:docId/docx-preview', async (req, reply) => {
     const doc = getDocument(req.params.docId);
     if (!doc) return reply.code(404).send({ error: '文档不存在' });
     const caseRow = getCaseRow(doc.caseId);
     if (!caseRow) return reply.code(404).send({ error: '案件不存在' });
     const absPath = resolveSafeCasePath(caseRow.rootPath, doc.relPath);
+    const retainer = readRetainerDownload(doc, caseRow.rootPath, req.query);
+    if (retainer) return reply.type(MIME_BY_EXT['.docx']).send(retainer);
+    const verify = guardDocumentRead(doc, caseRow.rootPath);
     const cacheDir = resolveSafeCasePath(caseRow.rootPath, '.litigation_index');
     const previewPath = await ensureDocxPreviewFile(absPath, doc.ext, cacheDir);
     if (!previewPath || !fs.existsSync(previewPath)) {
       return reply.code(404).send({ error: '无法生成 Word 预览文件' });
     }
     const previewRel = path.relative(path.resolve(caseRow.rootPath), path.resolve(previewPath)).split(path.sep).join('/');
-    reply.header('Content-Type', MIME_BY_EXT['.docx']);
-    return reply.send(openSafeCaseReadStream(caseRow.rootPath, previewRel));
+    const stream = openDocumentStream(caseRow.rootPath, previewRel, verify);
+    return reply.type(MIME_BY_EXT['.docx']).send(stream);
   });
 
   app.get<{ Params: { docId: string } }>('/api/documents/:docId/word-content', async (req) => {
@@ -357,7 +395,7 @@ export function registerSystemRoutes(app: FastifyInstance): void {
 
   app.put<{ Params: { docId: string }; Body: { text?: string; expectedSha?: string } }>('/api/documents/:docId/word-content', async (req, reply) => {
     if (typeof req.body?.text !== 'string') return reply.code(400).send({ error: '缺少 Word 正文' });
-    return saveWordContent(req.params.docId, req.body.text, req.body.expectedSha ?? '');
+    return saveWordContent(req.params.docId, req.body.text, req.body.expectedSha ?? '').catch(error => sendEditFailure(reply, req.params.docId, error));
   });
 
   app.get<{ Params: { docId: string } }>('/api/documents/:docId/text-content', async (req) => {
@@ -381,7 +419,8 @@ export function registerSystemRoutes(app: FastifyInstance): void {
   app.put<{ Params: { docId: string } }>('/api/documents/:docId/superdoc-file', async (req, reply) => {
     if (!Buffer.isBuffer(req.body)) return reply.code(400).send({ error: '请求正文必须是 DOCX 文件' });
     const sourceSha = req.headers['x-source-sha'];
-    return saveSuperDocFile(req.params.docId, req.body, typeof sourceSha === 'string' ? sourceSha : '');
+    return saveSuperDocFile(req.params.docId, req.body, typeof sourceSha === 'string' ? sourceSha : '')
+      .catch(error => sendEditFailure(reply, req.params.docId, error));
   });
 
 

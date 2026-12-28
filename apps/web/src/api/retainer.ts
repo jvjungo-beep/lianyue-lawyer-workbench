@@ -9,6 +9,7 @@ import type {
   KinglexSessionStatus,
   LawyerProfile,
   LawyerTitle,
+  RetainerChecks, RetainerTargetSnapshot,
   RetainerFieldValidationResult,
   RetainerGenerateRequest,
   RetainerGenerateResult,
@@ -17,7 +18,8 @@ import type {
   RetainerTemplateGenerationRecord,
   RetainerTemplateRegistryReport
 } from '@litigation/shared';
-import { req } from './client';
+import { req, reqBlob } from './client';
+import type { IntakeProfile } from '../intake';
 
 export interface Retainer342TemplateCatalog {
   contentVersion: '342';
@@ -44,7 +46,13 @@ export const retainerApi = {
     }),
   deleteLawyer: (id: string) =>
     req<{ ok: boolean }>(`/api/lawyers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  generateRetainerDocuments: (caseId: string, payload: Omit<RetainerGenerateRequest, 'caseId'>) =>
+  checkRetainerTarget: (caseId: string, expectedDirectory: string, targetDir?: string) =>
+    req<RetainerTargetSnapshot>('/api/cases/' + encodeURIComponent(caseId) + '/retainer/target', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expectedDirectory, targetDir })
+    }),
+  generateRetainerDocuments: (caseId: string, payload: Omit<RetainerGenerateRequest, 'caseId'> & RetainerChecks & { expectedLawyerNames?: string[] }) =>
     req<RetainerGenerateResult>(`/api/cases/${encodeURIComponent(caseId)}/retainer/generate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -58,14 +66,15 @@ export const retainerApi = {
     }),
   getRetainerTemplateRegistry: () => req<RetainerTemplateRegistryReport>('/api/retainer-templates'),
   getRetainer342TemplateCatalog: () => req<Retainer342TemplateCatalog>('/api/retainer-templates/342'),
-  validateRetainerRequest: (caseId: string, payload: Partial<RetainerGenerateRequest>) =>
-    req<RetainerFieldValidationResult>(`/api/cases/${encodeURIComponent(caseId)}/retainer/validate`, {
+  validateRetainerRequest: (caseId: string, payload: Partial<RetainerGenerateRequest> & RetainerChecks & { includeIntakeProfile?: boolean; proposedPatch?: Partial<IntakeProfile> }) =>
+    req<RetainerFieldValidationResult & { intakeProfile?: IntakeProfile; target?: RetainerTargetSnapshot }>(`/api/cases/${encodeURIComponent(caseId)}/retainer/validate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     }),
+  getRetainerWord: (downloadUrl: string) => reqBlob(downloadUrl, { cache: 'no-store' }),
   listTemplateGenerations: (caseId: string) =>
-    req<{ caseId: string; records: RetainerTemplateGenerationRecord[] }>(`/api/cases/${encodeURIComponent(caseId)}/template-generations`),
+    req<{ caseId: string; records: RetainerTemplateGenerationRecord[]; degraded?: boolean; warnings?: string[] }>(`/api/cases/${encodeURIComponent(caseId)}/template-generations`),
 
   // ─── 金助理立案 ──────────────────────────────────────
   kinglexOpenSession: () => req<KinglexSessionStatus>('/api/kinglex/session/open', { method: 'POST' }),

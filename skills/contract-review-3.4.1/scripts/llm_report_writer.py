@@ -21,11 +21,9 @@ ROLE_LABEL = {'primary': '主证据', 'related': '关联条款'}
 SELF_REVIEW_LABEL = {'counterparty_perspective': '换成对方', 'adjudicator_perspective': '换成裁判者', 'executor_perspective': '换成履行人员', 'consistency_check': '一致性与形式复核'}
 
 
-def _one_line(value, limit=None):
-    text = str(value or '').replace('\r', ' ').replace('\n', ' ').strip()
-    if limit and len(text) > limit:
-        return text[:limit] + '…'
-    return text
+def _one_line(value, *, trim=True):
+    text = str(value or '').replace('\r', ' ').replace('\n', ' ')
+    return text.strip() if trim else text
 
 
 def _bool_label(value):
@@ -59,6 +57,11 @@ def report_lines(result):
               '- 模型自主完成的阶段：交易定位与合同地图（读懂交易） → 三比对、实质审查与场景推演 → 法律分析与风险分级 → 修订起草/A-B-C 方案或追问 → 三种换位自我复核与总体意见。']
     for trigger in r.get('scale_triggers') or []:
         lines.append(f"  - 尺度依据（{trigger.get('kind')} → {trigger.get('scale')}）：{trigger.get('reason')}")
+    applicability = r.get('applicability') or {}
+    if applicability.get('basis'):
+        lines.append('- **模型建议依据** ' + _one_line(applicability['basis']))
+    if applicability.get('characteristics'):
+        lines.append('- **合同特征** ' + '、'.join(_one_line(item) for item in applicability['characteristics']))
     gate_profile = r.get('gate_profile') or {}
     if gate_profile:
         active_ids = [g.get('id') for g in gate_profile.get('active_gates') or [] if g.get('id')]
@@ -124,7 +127,7 @@ def report_lines(result):
         evidence = finding.get('evidence') or []
         if evidence:
             for item in evidence:
-                lines.append(f"- {ROLE_LABEL.get(item.get('role'), '证据')}（{item.get('location', '')}，block_id={item.get('block_id', '')}）：「{_one_line(item.get('quote'), 600)}」")
+                lines.append(f"- {ROLE_LABEL.get(item.get('role'), '证据')}（{item.get('location', '')}，block_id={item.get('block_id', '')}）：「{_one_line(item.get('quote'), trim=False)}」")
         else:
             lines.append('- 原文证据：无直接引文（缺条款类、整体结构或需补充资料；待律师结合正文核对）')
         lines += [f"- 问题分析：{finding.get('analysis', '')}",
@@ -145,16 +148,16 @@ def report_lines(result):
             lines.append(f"- C 底线/替代缓释：{options.get('bottom_line', '')}")
     lines.append(f'## 五、拟写入合同修订版的条款文本（{len(edits)} 项可执行编辑；仅此部分条款文本进入 DOCX，分析/理由/方案不进入）')
     if not edits:
-        lines.append('模型未提出可自动写回的文字替换或新增条款；这不等于审查失败。如为 advice_only/no_change，请结合第四部分意见、A/B/C 方案与第六部分追问处理。')
+        lines.append('模型未提出可自动写回的替换、删除或新增条款。如为 advice_only/no_change，请结合第四部分意见、A/B/C 方案与第六部分追问处理。')
     for index, edit in enumerate(edits, 1):
         fid = edit.get('finding_id', '')
         if edit.get('action') == 'replace':
             lines.append(f"### 修订 {index} · 对应 {fid} · 替换条款")
-            lines += [f"- 替换目标（block_id={edit.get('block_id', '')}）：「{_one_line(edit.get('target_quote'), 800)}」",
+            lines += [f"- 替换目标（block_id={edit.get('block_id', '')}）：「{_one_line(edit.get('target_quote'), trim=False)}」",
                       f"- 拟替换为：{edit.get('revised', '')}"]
         elif edit.get('action') == 'delete':
             lines.append(f"### 修订 {index} · 对应 {fid} · 删除条款")
-            lines.append(f"- 删除目标（block_id={edit.get('block_id', '')}）：「{_one_line(edit.get('target_quote'), 800)}」")
+            lines.append(f"- 删除目标（block_id={edit.get('block_id', '')}）：「{_one_line(edit.get('target_quote'), trim=False)}」")
         else:
             lines.append(f"### 修订 {index} · 对应 {fid} · 新增条款")
             hint = _one_line(edit.get('anchor_hint'))
@@ -189,7 +192,8 @@ def report_lines(result):
     clean = emitted.get('clean') if isinstance(emitted, dict) else None
     if red and clean:
         compat = red.get('compatibility') or {}
-        lines += [f"- 修订版：替换 {red.get('applied', 0)} 处、新增 {red.get('appended', 0)} 处；自动写回失败/跳过 {len(red.get('skipped') or [])} 项；回读最终可见文本校验={red.get('readback_verified')}",
+        range_label = '替换/删除' if any(e.get('action') == 'delete' for e in edits) else '替换'
+        lines += [f"- 修订版：{range_label} {red.get('applied', 0)} 处、新增 {red.get('appended', 0)} 处；自动写回失败/跳过 {len(red.get('skipped') or [])} 项；回读最终可见文本校验={red.get('readback_verified')}",
                   f"- 修订版审阅结构：插入修订 {compat.get('insertions', 0)} 处、删除修订 {compat.get('deletions', 0)} 处、批注 {compat.get('comments', 0)} 条；WPS/Word 桌面实测={compat.get('desktop_verified', False)}",
                   f"- 清洁版（接受全部修订并去除批注）：回读校验={clean.get('readback_verified')}；插入修订 {((clean.get('compatibility') or {}).get('insertions', 0))}、删除修订 {((clean.get('compatibility') or {}).get('deletions', 0))}、批注 {((clean.get('compatibility') or {}).get('comments', 0))}"]
         for item in red.get('skipped') or []:

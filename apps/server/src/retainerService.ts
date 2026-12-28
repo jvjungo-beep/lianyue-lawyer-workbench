@@ -4,13 +4,20 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { CaseDocument, RetainerFieldIssue, RetainerGenerateRequest, RetainerGenerateResult, RetainerGeneratedFile, RetainerPartyFact, RetainerTemplateGenerationRecord } from '@litigation/shared';
-import { INBOX_FOLDER_PATH, RETAINER_DOCUMENT_KINDS, parseMoneyToCents, resolveFilingFee } from '@litigation/shared';
-import { deleteDocumentRow, getCaseRow, upsertDocument } from './db.js';
-import { caseEvents } from './caseManager.js';
+import type { RetainerChecks, CaseDocument, RetainerFieldIssue, RetainerGenerateRequest, RetainerGenerateResult, RetainerGeneratedFile, RetainerPartyFact, RetainerTemplateGenerationRecord } from '@litigation/shared';
+import { INBOX_FOLDER_PATH, parseMoneyToCents, resolveFilingFee } from '@litigation/shared';
+import { isDeepStrictEqual } from 'node:util';
+import { deleteDocumentRow, getDb, upsertDocument, withDocumentTransaction } from './db.js';
+import { assertCheckedProfileExpected, caseEvents } from './caseManager.js';
+import { verifyCaseDirectory } from './caseDirectoryGuard.js';
+import { syncFileCleanup } from './syncFileCleanup.js';
+import { retainerProfileSnapshot, type RetainerTargetSnapshot } from '@litigation/shared';
 import { listLawyers, resolveLawyersByIds } from './lawyerService.js';
+import {
+  atomicPublishImmutableFile, discardVerifiedSyncFile, normalizeSyncPathNFC, syncFileIdentity, withVerifiedSyncDirectory
+} from './nutstoreGuard.js';
 import { getRetainerTemplateRegistryVersion, selectRetainerTemplates, writeTemplateGenerationRecord } from './templateRegistry.js';
-import { collectRetainerFieldIssues } from './retainerValidation.js';
+import { collectRetainerFieldIssues, partyNameSeparatorIssue, resolveRetainerPartyNames, retainerCaseNoIssue } from './retainerValidation.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const GENERATE_SCRIPT = path.join(__dirname, '..', 'vendor', 'litigation-retainer-generator', 'generate.py');
@@ -46,9 +53,29 @@ export class RetainerTemplateSlotError extends Error {
 }
 
 /** types.ts 由主接线维护；这里先接收新增结构化固定金额，旧调用仍可只传 feeDesc。 */
-export interface RetainerGenerationRequest extends RetainerGenerateRequest {
+export interface RetainerGenerationRequest extends RetainerGenerateRequest, RetainerChecks {
   /** 固定收费的结构化金额（元）；半风险收费不得传此字段。 */
   feeAmount?: string;
+  /** 向导确认的姓名，顺序与 lawyerIds 相同。旧调用方可以省略。 */
+  expectedLawyerNames?: string[];
+}
+
+/** 解析当前名册后立即核对向导所见姓名，两版出件共用本次解析结果。 */
+export function resolveRetainerLawyers(request: RetainerGenerationRequest) {
+  let lawyers: ReturnType<typeof resolveLawyersByIds>;
+  try {
+    lawyers = resolveLawyersByIds(request.lawyerIds);
+  } catch (error) {
+    throw new RetainerInputError(error instanceof Error ? error.message : String(error));
+  }
+  if (!lawyers.length) throw new RetainerInputError('请明确勾选 1 至 2 名律师；系统不会回退到名册第一人');
+  for (const lawyer of lawyers) if (!lawyer.name.trim()) throw new RetainerInputError('名册律师姓名不能为空');
+  const expected = request.expectedLawyerNames;
+  if (expected !== undefined && (!Array.isArray(expected) || expected.length !== lawyers.length ||
+    lawyers.some((lawyer, index) => lawyer.name !== expected[index]))) {
+    throw new RetainerInputError('选中律师的名册信息已变更，请核对后重新勾选');
+  }
+  return lawyers;
 }
 
 export interface GenerateJsonResult {
@@ -60,6 +87,7 @@ export interface GenerateJsonResult {
   pending_items?: string[];
   errors?: string[];
   error_kind?: 'input' | 'system';
+  field?: 'feeDesc';
   /** v0.139 V-01：模板缺槽位的结构化回传（只有该场景才带）。 */
   missing_slots?: string[];
   template?: string;
@@ -159,7 +187,6 @@ function optionalFact(value: unknown, label: string): string {
 }
 
 const RETAINER_PARTY_LIMIT = 10;
-const PARTY_NAME_SEPARATORS = /[、，,；;/／\\|]/;
 
 /**
  * 逐人校验多当事人事实（R-10）：一条当事人一个对象，姓名不丢不并。
@@ -179,9 +206,8 @@ export function normalizeRetainerParties(input: unknown, caseType: string): Reta
     }
     const record = item as Record<string, unknown>;
     const name = requiredText(record.name, `第 ${position} 位当事人姓名`);
-    if (PARTY_NAME_SEPARATORS.test(name)) {
-      throw new RetainerInputError(`第 ${position} 位当事人姓名不能包含分隔符，请逐人结构化后再生成`);
-    }
+    const separatorIssue = partyNameSeparatorIssue(name, position, record.partyType);
+    if (separatorIssue) throw new RetainerInputError(separatorIssue.message, { fieldPaths: [separatorIssue] });
     if (seen.has(name)) throw new RetainerInputError(`当事人姓名重复：${name}，请核对后重试`);
     seen.add(name);
     const partyType = record.partyType;
@@ -200,23 +226,28 @@ export function normalizeRetainerParties(input: unknown, caseType: string): Reta
   });
 }
 
-function assertCaseNoText(text: string): string {
-  if (text.length > 80 || /[\r\n\0]/.test(text)) throw new RetainerInputError('案件案号包含无效内容或超长');
-  if (!/[0-9]/.test(text)) throw new RetainerInputError('案件案号必须包含数字，如（2026）粤0305民初1234号；不得编造');
-  return text;
-}
-
 /**
  * 案号只来自输入或案件资料（R-10）：显式输入非法直接报错；
  * 案件资料里的历史值不可用（空/占位/明显不是案号）时按缺失处理，文书内留空占位。
  */
 export function resolveCaseNo(explicit: unknown, profileCaseNumber: unknown): string {
+  const error = retainerCaseNoIssue(explicit);
+  if (error) throw new RetainerInputError(error.message, { fieldPaths: [error] });
   const provided = optionalText(explicit);
-  if (provided) return assertCaseNoText(provided);
+  if (provided) return provided;
   const fallback = optionalText(profileCaseNumber);
-  if (!fallback || fallback.includes('______') || ['待填', '待补充', '待核实', '无'].includes(fallback)) return '';
-  if (fallback.length > 80 || /[\r\n\0]/.test(fallback) || !/[0-9]/.test(fallback)) return '';
+  if (retainerCaseNoIssue(fallback)) return '';
   return fallback;
+}
+
+/** 立案前允许没有案号。已有值无法判断时，只在本批确实有案号栏时提示核对。 */
+export function retainerPendingItems(items: string[] = [], files: RetainerGeneratedFile[], caseNo: string, stored: unknown): string[] {
+  if (caseNo || !optionalText(stored) || !files.some(({ kind }) => [
+    'civil_contract', 'civil_contract_org', 'civil_authorization', 'civil_authorization_org',
+    'criminal_contract', 'criminal_authorization', 'law_firm_letter'
+  ].includes(kind))) return items;
+  const warning = '档案案号无法确认为本案完整案号，文书案号已留空，请核对案件资料';
+  return [...items.filter((item) => !item.includes('补充案件真实案号')), warning];
 }
 
 function assertRiskFeeDescMatches(feeDesc: string, fee: ResolvedRetainerFee): void {
@@ -267,54 +298,161 @@ function resolveRetainerFee(request: RetainerGenerationRequest): ResolvedRetaine
   return fee;
 }
 
-function uniqueTargetFile(dirAbs: string, fileName: string, sourceAbs: string): string {
-  // existsSync + 普通复制存在竞态；COPYFILE_EXCL 让同名占位本身成为原子操作。
+/** 只读选址。默认目录可以尚未建立，自选目录必须已存在。 */
+export function checkRetainerTarget(caseId: string, targetDirInput = '', checks: RetainerChecks = {}) {
+  const selected = verifyCaseDirectory(caseId, { expectedDirectory: checks.expectedDirectory });
+  if (targetDirInput && !path.isAbsolute(targetDirInput)) throw new RetainerInputError('保存位置必须是绝对目录路径');
+  const targetDir = targetDirInput || path.join(selected.rootReal, '01_基础信息与代理手续', '01_委托合同与授权委托书');
+  const checked = verifyCaseDirectory(caseId, {
+    targetDir, expectedDirectory: selected.directoryToken, expectedTarget: checks.expectedTarget
+  });
+  if (targetDirInput && !fs.statSync(targetDir, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new RetainerInputError('保存位置不存在或不可访问，请重新选择');
+  }
+  if (!targetDirInput && !checked.targetInsideCase) throw new RetainerInputError('默认保存目录必须在本案内');
+  if (checks.expectedProfile !== undefined) assertCheckedProfileExpected(checked, checks.expectedProfile);
+  const target: RetainerTargetSnapshot = {
+    targetDir, expectedDirectory: checked.directoryToken, expectedTarget: checked.targetToken
+  };
+  return { target, checked };
+}
+
+export function resolveRetainerTarget(caseId: string, caseRootPath: string, targetDirInput: string, checks: RetainerChecks = {}) {
+  const { target, checked } = checkRetainerTarget(caseId, targetDirInput, checks);
+  if (checked.rootPath !== caseRootPath) throw new RetainerInputError('案件目录已变更，请重新选择');
+  const expected = retainerProfileSnapshot(checked.profile);
+  assertCheckedProfileExpected(checked, expected);
+  // 只在通过核验后建立案内默认目录。每次新建后将快照推进到刚确认的祖先。
+  if (!targetDirInput) {
+    for (const dir of [path.dirname(target.targetDir), target.targetDir]) {
+      if (fs.existsSync(dir)) continue;
+      const check = () => assertCheckedProfileExpected(verifyCaseDirectory(caseId, target), expected);
+      withVerifiedSyncDirectory(path.dirname(dir), check, parent => {
+        // 先在已有祖先实测发布所需能力，复核期间换主则停止，不沿旧路径补删。
+        syncFileCleanup.prepare(parent);
+        check();
+        fs.mkdirSync(path.join(parent, path.basename(dir)));
+      });
+      target.expectedTarget = verifyCaseDirectory(caseId, target).targetToken;
+    }
+  }
+  const targetDirAbs = checked.targetPath;
+  const targetInsideCase = checked.targetInsideCase;
+  const targetRelDir = targetInsideCase ? path.relative(checked.rootReal, targetDirAbs).split(path.sep).join('/') : '';
+  function recheck() {
+    try {
+      return verifyCaseDirectory(caseId, target);
+    } catch (error) {
+      if (error instanceof Error) error.message = '案件目录或保存目录已变更，请重新选择。' + error.message;
+      throw error;
+    }
+  }
+  function checkDirectory() {
+    const current = recheck();
+    if (current.targetInsideCase !== targetInsideCase || current.targetPath !== targetDirAbs ||
+        fs.realpathSync.native(normalizeSyncPathNFC(targetDirAbs)) !== targetDirAbs) {
+      throw Object.assign(new Error('案件目录或委托手续保存目录已变更，请重新选择'), {
+        statusCode: 409, code: 'CASE_DIRECTORY_CONFLICT'
+      });
+    }
+    return current;
+  }
+  function checkTarget() {
+    assertCheckedProfileExpected(checkDirectory(), expected);
+  }
+  checkTarget();
+  return { caseId, targetDirAbs, targetInsideCase, targetRelDir, checkDirectory, checkTarget };
+}
+
+type RetainerTarget = ReturnType<typeof resolveRetainerTarget>;
+
+class RetainerPublishError extends Error {
+  constructor(readonly target: string, cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
+function uniqueTargetFile(target: RetainerTarget, fileName: string, sourceAbs: string) {
   if (!fileName || path.basename(fileName) !== fileName || fileName === '.' || fileName === '..') {
     throw new Error(`生成器返回了非法文件名：${fileName}`);
   }
+  const dir = target.targetDirAbs;
+  const data = fs.readFileSync(sourceAbs);
+  const sha256 = crypto.createHash('sha256').update(data).digest('hex');
   const ext = path.extname(fileName);
   const base = path.basename(fileName, ext);
   for (let index = 1; index < 100; index++) {
     const candidateName = index === 1 ? fileName : `${base}（${index}）${ext}`;
-    const candidate = path.join(dirAbs, candidateName);
+    const candidate = normalizeSyncPathNFC(path.join(dir, candidateName));
+    target.checkTarget();
     try {
-      fs.copyFileSync(sourceAbs, candidate, fs.constants.COPYFILE_EXCL);
-      return candidate;
+      // N5 会在建临时文件、硬链接发布和每次清理前复核。完成后也不能沿换主路径取文件属性。
+      const stat = atomicPublishImmutableFile(candidate, data, target.checkDirectory);
+      target.checkDirectory();
+      return { file: candidate, stat, sha256 };
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue;
-      throw error;
+      const { statusCode, code } = error as { statusCode?: number; code?: string };
+      // 只有 N5 的无业务错误码同名冲突允许避让。目录冲突不能换一个文件名重试。
+      if (statusCode === 409 && !code) continue;
+      // 建立正式链接后清理临时名也可能抛错。仅保留待核对的路径，不认作已发布。
+      throw new RetainerPublishError(candidate, error);
     }
   }
   throw new Error(`同名文件过多，无法自动命名：${fileName}`);
 }
 
-export function registerGeneratedDocs(
-  caseId: string,
-  targetDirAbs: string,
-  targetRelDir: string,
-  targetInsideCase: boolean,
-  result: GenerateJsonResult
-): RetainerGeneratedFile[] {
-  const registered: RetainerGeneratedFile[] = [];
-  const newFiles: string[] = [];
+type RetainerPublication = { file: string; stat?: fs.BigIntStats; sha256?: string };
+
+// 正式名可能已由同字节的新稿接手。只与 N5 从原写入实体核得的最终版本比对，不从路径重新认领。
+function samePublication(current: fs.BigIntStats | undefined, receipt: fs.BigIntStats | undefined) {
+  return current?.isFile() && receipt?.ino && current.ctimeNs === receipt.ctimeNs &&
+    syncFileIdentity(current) === syncFileIdentity(receipt);
+}
+
+function checkPublications(target: RetainerTarget, files: RetainerPublication[]) {
+  withVerifiedSyncDirectory(target.targetDirAbs, target.checkDirectory, dir => {
+    for (const { file, stat } of files) {
+      const current = fs.lstatSync(path.join(dir, path.basename(file)), { bigint: true, throwIfNoEntry: false });
+      if (!samePublication(current, stat)) {
+        throw Object.assign(new Error('刚发布的文件已变化，请核对保存位置：' + path.basename(file)), {
+          code: 'IMMUTABLE_PUBLISH_UNCERTAIN', statusCode: 409
+        });
+      }
+    }
+  });
+}
+
+type RegisteredRetainerFile = RetainerGeneratedFile & { sha256: string };
+
+export function registerGeneratedDocs(target: RetainerTarget, result: GenerateJsonResult): RegisteredRetainerFile[] {
+  const { caseId, targetDirAbs, targetInsideCase, targetRelDir } = target;
+  const registered: RegisteredRetainerFile[] = [];
+  const attemptedFiles: RetainerPublication[] = [];
   const newDocIds: string[] = [];
   const newDocs: CaseDocument[] = [];
+  const currentCase = () => {
+    const row = getDb().prepare('SELECT * FROM cases WHERE id=?').get(caseId);
+    if (!row) throw new Error('案件登记已不存在，请核对案件');
+    return { ...row };
+  };
+  let touch: { previous: string; written: ReturnType<typeof currentCase> } | undefined;
   try {
     const entries = Object.entries(result.files || {});
     if (!entries.length) throw new Error('生成器未返回任何文件');
     for (const [fileName, absPath] of entries) {
-      const finalAbs = uniqueTargetFile(targetDirAbs, fileName, absPath);
-      newFiles.push(finalAbs);
+      const published = uniqueTargetFile(target, fileName, absPath);
+      attemptedFiles.push(published);
+      target.checkTarget();
+      // N5 已从稳定目录读回并逐字节核对；登记与留痕沿用同一份内容摘要。
+      const { file: finalAbs, stat, sha256 } = published;
       const finalName = path.basename(finalAbs);
-      const stat = fs.statSync(finalAbs);
-      const sha256 = crypto.createHash('sha256').update(fs.readFileSync(finalAbs)).digest('hex');
       const meta = result.manifest?.[fileName];
       // 选择案件根目录时 targetRelDir===''，仍是案内文件，relPath 应仅为文件名。
       const relPath = targetInsideCase ? (targetRelDir ? `${targetRelDir}/${finalName}` : finalName) : '';
       let downloadUrl: string | undefined;
       if (targetInsideCase) {
         const doc: CaseDocument = {
-          id: `doc_${crypto.randomUUID().slice(0, 8)}`,
+          id: `doc_retainer_${crypto.randomUUID().slice(0, 8)}`,
           caseId,
           folderPath: targetRelDir,
           fileName: finalName,
@@ -322,7 +460,7 @@ export function registerGeneratedDocs(
           relPath,
           ext: path.extname(finalName).toLowerCase(),
           mimeType: DOCX_MIME,
-          sizeBytes: stat.size,
+          sizeBytes: Number(stat.size),
           sha256,
           pageCount: 0,
           parseStatus: 'ready',
@@ -334,75 +472,128 @@ export function registerGeneratedDocs(
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString()
         };
-        // 先记录本批 ID，即使 upsert 部分执行后抛错也会尝试清理。
+        target.checkTarget();
+        checkPublications(target, [published]);
+        // upsert 同时推进案件时间。仅在本次登记的短事务中取基线，两次登记之间的独立编辑成为新基线。
+        touch = withDocumentTransaction(() => {
+          const before = currentCase();
+          const previous = touch && isDeepStrictEqual(before, touch.written) ? touch.previous : String(before.updated_at);
+          upsertDocument(doc);
+          return { previous, written: { ...before, updated_at: doc.updatedAt } };
+        });
         newDocIds.push(doc.id);
-        upsertDocument(doc);
         newDocs.push(doc);
         downloadUrl = `/api/documents/${encodeURIComponent(doc.id)}/raw?download=1`;
       }
-      registered.push({ fileName: finalName, kind: meta?.kind || 'other', role: meta?.role || '委托手续', relPath, downloadUrl });
+      registered.push({ fileName: finalName, kind: meta?.kind || 'other', role: meta?.role || '委托手续', relPath, downloadUrl, sha256 });
     }
+    target.checkTarget();
+    checkPublications(target, attemptedFiles);
     for (const doc of newDocs) caseEvents.emit('case_update', { caseId, type: 'doc_moved', docId: doc.id });
+    target.checkTarget();
+    checkPublications(target, attemptedFiles);
     return registered;
   } catch (error) {
     const rollbackErrors: string[] = [];
+    let uncertainCode = (error as NodeJS.ErrnoException)?.code === 'IMMUTABLE_PUBLISH_UNCERTAIN'
+      ? 'IMMUTABLE_PUBLISH_UNCERTAIN' : undefined;
+    if (error instanceof RetainerPublishError) {
+      const code = (error.cause as NodeJS.ErrnoException)?.code;
+      if (code === 'CASE_DIRECTORY_CONFLICT' || code === 'CASE_NOT_FOUND' || code === 'IMMUTABLE_PUBLISH_UNCERTAIN') {
+        // 此时可能只写了隐藏文件，也可能已经建立正式链接。两者都不能按旧路径推断或清理。
+        uncertainCode = code;
+        rollbackErrors.push(`可能残留“${path.basename(error.target)}”或对应的隐藏临时文件`);
+        if (code === 'IMMUTABLE_PUBLISH_UNCERTAIN' && error.cause instanceof Error && error.cause.cause instanceof Error) {
+          rollbackErrors.push(error.cause.cause.message);
+        }
+      } else {
+        attemptedFiles.push({ file: error.target });
+      }
+    }
+    let indexRestored = true;
     for (const docId of [...newDocIds].reverse()) {
       try { deleteDocumentRow(docId); } catch (rollbackError) {
+        indexRestored = false;
         rollbackErrors.push(`索引 ${docId}: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`);
       }
     }
-    for (const file of [...newFiles].reverse()) {
-      try { fs.rmSync(file, { force: true }); } catch (rollbackError) {
-        rollbackErrors.push(`文件 ${file}: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`);
+    const last = touch;
+    if (last && indexRestored) {
+      try {
+        withDocumentTransaction(() => {
+          // 同毫秒也可能有其他编辑。整行仍为本批写后状态才恢复时间，不覆盖任何资料列。
+          if (!isDeepStrictEqual(currentCase(), last.written)) return;
+          getDb().prepare('UPDATE cases SET updated_at=? WHERE id=? AND updated_at=?')
+            .run(last.previous, caseId, last.written.updated_at);
+        });
+      } catch (rollbackError) {
+        rollbackErrors.push('案件更新时间：' + (rollbackError instanceof Error ? rollbackError.message : String(rollbackError)));
+      }
+    }
+    for (const { file, stat, sha256 } of attemptedFiles.reverse()) {
+      try {
+        // 字段冲突仍可撤回本批，目录变更时绝不沿旧路径操作。
+        withVerifiedSyncDirectory(path.dirname(file), target.checkDirectory, (dir) => {
+          const stable = path.join(dir, path.basename(file));
+          const current = fs.lstatSync(stable, { bigint: true, throwIfNoEntry: false });
+          if (!current) {
+            if (stat) rollbackErrors.push(`本批“${path.basename(file)}”已不在原位，请核对去向`);
+            return;
+          }
+          // 只撤回本批已确认的原件，保留后来替换的同名稿件。
+          if (!stat || !sha256 || !samePublication(current, stat) ||
+              crypto.createHash('sha256').update(fs.readFileSync(stable)).digest('hex') !== sha256) {
+            rollbackErrors.push(`无法确认“${path.basename(file)}”的归属，已保留`);
+            return;
+          }
+          target.checkDirectory();
+          if (!samePublication(fs.lstatSync(stable, { bigint: true, throwIfNoEntry: false }), stat)) {
+            rollbackErrors.push(`撤回前“${path.basename(file)}”已变化，已保留`);
+            return;
+          }
+          discardVerifiedSyncFile(stable, syncFileIdentity(stat), sha256);
+          target.checkDirectory();
+        });
+      } catch (rollbackError) {
+        rollbackErrors.push(`文件“${path.basename(file)}”：${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`);
       }
     }
     const message = error instanceof Error ? error.message : String(error);
+    if (!rollbackErrors.length && (error as { statusCode?: number }).statusCode === 409) {
+      throw Object.assign(new Error('委托手续保存失败，本批新增文件与索引已回滚：' + message), error);
+    }
     if (rollbackErrors.length) {
-      throw new Error(`委托手续保存失败，且以下项目未能回滚：${rollbackErrors.join('；')}。原始错误：${message}`);
+      const failure = new Error(`委托手续保存失败，无法确认全部回滚。请先核对保存目录“${targetDirAbs}”的归属，到原案实际位置检查残留文件，不要按旧路径清理。${rollbackErrors.join('。')}。原始错误：${message}`);
+      if (uncertainCode) throw Object.assign(failure, { statusCode: 409, code: uncertainCode });
+      throw failure;
     }
     throw new Error(`委托手续保存失败，本批新增文件与索引已回滚：${message}`);
   }
 }
 
 export async function generateRetainerDocuments(request: RetainerGenerationRequest): Promise<RetainerGenerateResult> {
-  const row = getCaseRow(request.caseId);
-  if (!row) throw new RetainerInputError('案件不存在');
+  const row = verifyCaseDirectory(request.caseId, { expectedDirectory: request.expectedDirectory });
+  assertCheckedProfileExpected(row, request.expectedProfile === undefined ? retainerProfileSnapshot(row.profile) : request.expectedProfile);
   if (!fs.existsSync(GENERATE_SCRIPT)) throw new Error('委托手续生成器缺失（vendor/litigation-retainer-generator）');
+  if (request.contentVersion === '342') throw new RetainerInputError('旧模板路径不支持内容版本 342，请使用 342 生成入口');
   if (request.feeType === 'pure-risk') throw new RetainerInputError('全风险收费仅适用于 contentVersion=342；旧模板路径不支持');
   // 统一字段校验入口：先一次性收集缺项/格式问题并附带字段定位；后续原有强校验继续兜底。
   const preflight = collectRetainerFieldIssues({ ...request, court: request.court ?? row.profile.court });
   if (!preflight.ok) {
     throw new RetainerInputError(preflight.issues[0]?.message || '委托手续字段校验未通过', { fieldPaths: preflight.issues });
   }
-  if (!['civil', 'criminal', 'legal_counsel'].includes(request.caseType)) throw new RetainerInputError('案件类型不受支持');
-  if (request.documentKinds !== undefined && (
-    !Array.isArray(request.documentKinds) || !request.documentKinds.length ||
-    request.documentKinds.some((kind) => !RETAINER_DOCUMENT_KINDS.includes(kind))
-  )) throw new RetainerInputError('请指定当前分支支持的文书种类');
-  if (request.targetDir !== undefined && typeof request.targetDir !== 'string') {
-    throw new RetainerInputError('保存位置必须是目录路径');
-  }
   const targetDirInput = request.targetDir?.trim() || '';
   if (targetDirInput && !path.isAbsolute(targetDirInput)) {
     throw new RetainerInputError('保存位置必须是绝对目录路径，不能按服务进程目录解析相对路径');
   }
-  if (!Array.isArray(request.lawyerIds) || request.lawyerIds.some((id) => typeof id !== 'string')) {
-    throw new RetainerInputError('请明确勾选 1 至 2 名律师');
-  }
-  let lawyers: ReturnType<typeof resolveLawyersByIds>;
-  try {
-    lawyers = resolveLawyersByIds(request.lawyerIds || []);
-  } catch (error) {
-    throw new RetainerInputError(error instanceof Error ? error.message : String(error));
-  }
-  if (!lawyers.length) throw new RetainerInputError('请明确勾选 1 至 2 名律师；系统不会回退到名册第一人');
-  for (const lawyer of lawyers) if (!lawyer.name.trim()) throw new RetainerInputError('名册律师姓名不能为空');
+  const lawyers = resolveRetainerLawyers(request);
 
   // R-10：多当事人逐人结构化；提供了逐人清单就以清单为准，姓名不丢不并。
   const parties = normalizeRetainerParties(request.parties, request.caseType);
+  const partyNames = resolveRetainerPartyNames(request);
   const plaintiff = parties.length
     ? parties.map((party) => party.name).join('、')
-    : requiredText(request.plaintiff, '委托方');
+    : requiredText(partyNames.plaintiff, '委托方');
   if (parties.length) {
     const declaredPlaintiff = optionalText(request.plaintiff);
     if (declaredPlaintiff && declaredPlaintiff !== plaintiff) {
@@ -431,24 +622,11 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
       partyType = request.partyType;
     }
     defendant = requiredText(request.defendant, '对方当事人');
-    if (defendant === '对方当事人' || defendant === '对方') throw new RetainerInputError('对方当事人必须填写真实名称，不能使用占位文字');
     cause = requiredText(request.cause, '民事案由');
-    if (cause === '案由' || cause === '民事案件') throw new RetainerInputError('民事案由必须填写真实案由，不能使用占位文字');
   } else if (request.caseType === 'criminal') {
-    defendant = requiredText(request.defendant, '犯罪嫌疑人/被告人');
-    // 防止把委托人默认照搬成被告人造假；本人委托是真实常见场景，凭明确的“本人”关系放行。
-    const relationship = optionalText(request.clientRelationship);
-    if (relationship === '本人' && defendant !== plaintiff) {
-      throw new RetainerInputError('本人委托要求委托人与犯罪嫌疑人/被告人为同一人');
-    }
-    if (defendant === plaintiff && relationship !== '本人') {
-      throw new RetainerInputError('刑事犯罪嫌疑人/被告人不能默认等同于委托人，请依据事实分别填写；如确为本人委托，请将「与被告人关系」明确填写为“本人”');
-    }
+    defendant = requiredText(partyNames.defendant, '犯罪嫌疑人/被告人');
+    // 罪名与本人关系已在两版共用的事实校验中核对。
     crime = requiredText(request.crime, '涉嫌罪名');
-    const crimeWithoutSuffix = crime.endsWith('罪') ? crime.slice(0, -1) : crime;
-    if (!crimeWithoutSuffix || ['案件', '罪名', '涉嫌罪名', '刑事', '刑事案件', '涉嫌'].includes(crimeWithoutSuffix)) {
-      throw new RetainerInputError('涉嫌罪名必须填写具体真实罪名，不能生成“案件罪”等虚假事实');
-    }
   }
 
   const counselStartDate = optionalText(request.counselStartDate);
@@ -467,41 +645,10 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
   if (withoutFee) requiredText(court, '办案机关');
   const fee = withoutFee ? undefined : resolveRetainerFee(request);
 
-  // 归档位置必须按 realpath 判定，不能让用户选择的案内 symlink 跳到案外后仍登记假 relPath。
-  const caseRootReal = fs.realpathSync(row.rootPath);
-  const defaultDir = path.join(caseRootReal, '01_基础信息与代理手续', '01_委托合同与授权委托书');
-  let requestedDirAbs = defaultDir;
-  if (targetDirInput) {
-    requestedDirAbs = path.resolve(targetDirInput);
-    if (!fs.existsSync(requestedDirAbs) || !fs.statSync(requestedDirAbs).isDirectory()) {
-      throw new RetainerInputError(`保存位置不存在或不可访问：${requestedDirAbs}`);
-    }
-    if (fs.lstatSync(requestedDirAbs).isSymbolicLink()) throw new RetainerInputError('保存位置不能是符号链接，请选择解析后的真实目录');
-  }
-  const lexicalRel = path.relative(path.resolve(row.rootPath), requestedDirAbs);
-  const lexicalInside = lexicalRel === '' || (!path.isAbsolute(lexicalRel) && lexicalRel !== '..' && !lexicalRel.startsWith(`..${path.sep}`));
-  // Validate existing ancestor path before mkdirSync so a symlink segment inside
-  // the case folder cannot cause directories to be created outside caseRootReal.
-  let probe = requestedDirAbs;
-  while (probe && !fs.existsSync(probe)) {
-    const next = path.dirname(probe);
-    if (next === probe) break;
-    probe = next;
-  }
-  if (lexicalInside && probe && fs.existsSync(probe)) {
-    const probeReal = fs.realpathSync(probe);
-    const probeRel = path.relative(caseRootReal, probeReal);
-    const probeInside = probeRel === '' || (!path.isAbsolute(probeRel) && probeRel !== '..' && !probeRel.startsWith(`..${path.sep}`));
-    if (!probeInside) throw new RetainerInputError('保存位置通过符号链接跳到案外，已拒绝写入和索引登记');
-  }
-  fs.mkdirSync(requestedDirAbs, { recursive: true });
-  const targetDirAbs = fs.realpathSync(requestedDirAbs);
-  if (!fs.statSync(targetDirAbs).isDirectory()) throw new RetainerInputError('保存位置不是有效目录');
-  const rel = path.relative(caseRootReal, targetDirAbs);
-  const realInside = rel === '' || (!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`));
-  if (lexicalInside && !realInside) throw new RetainerInputError('保存位置通过符号链接跳到案外，已拒绝写入和索引登记');
-  const targetInsideCase = realInside;
-  const targetRelDir = targetInsideCase ? rel.split(path.sep).join('/') : '';
+  const target = resolveRetainerTarget(request.caseId, row.rootPath, targetDirInput, {
+    expectedDirectory: row.directoryToken, expectedTarget: request.expectedTarget, expectedProfile: retainerProfileSnapshot(row.profile)
+  });
+  const { targetDirAbs, targetInsideCase, targetRelDir } = target;
 
   const args = [`--case-type=${request.caseType}`];
   for (const kind of new Set(request.documentKinds)) args.push(`--document-kind=${kind}`);
@@ -569,19 +716,8 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
       }
       throw new Error(message);
     }
-    const files = registerGeneratedDocs(request.caseId, targetDirAbs, targetRelDir, targetInsideCase, result);
-    const outputFiles = files.map((file) => {
-      let sha256: string | undefined;
-      try {
-        const abs = file.relPath
-          ? path.join(row.rootPath, ...file.relPath.split('/'))
-          : path.join(targetDirAbs, file.fileName);
-        if (fs.existsSync(abs)) sha256 = crypto.createHash('sha256').update(fs.readFileSync(abs)).digest('hex');
-      } catch {
-        sha256 = undefined;
-      }
-      return { ...file, sha256 };
-    });
+    const files = registerGeneratedDocs(target, result);
+    const outputFiles = files;
     const selectedLawyerIds = Array.from(new Set(
       (request.lawyerIds || []).map((id) => id.trim()).filter(Boolean)
     ));
@@ -656,7 +792,7 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
       success: true,
       batchDirRelPath: targetInsideCase ? targetRelDir : targetDirAbs,
       files,
-      pendingItems: result.pending_items || [],
+      pendingItems: retainerPendingItems(result.pending_items, files, caseNo, row.profile.caseNumber),
       errors: [],
       templateRegistryVersion: getRetainerTemplateRegistryVersion(),
       templateSnapshot,

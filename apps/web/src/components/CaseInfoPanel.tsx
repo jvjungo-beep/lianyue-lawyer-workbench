@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, Loader2, RotateCcw, Sparkles } from 'lucide-react';
 import { api } from '../api';
 import { PROFILE_FIELD_LABELS, type CaseArchiveChecklist, type CaseArchivePreview, type CaseArchiveRecord, type CaseDismissalImpact, type CaseProfile, type CaseWorkStatus, type DeadlineRecord, type PartyPosition, type ProfileCandidate, type ProfileConflict } from '@litigation/shared';
@@ -6,7 +6,10 @@ import { ProfileCandidateReview, RejectedCandidatesToggle, type CandidateOverwri
 import {
   acceptCandidateAndRefresh,
   candidateErrorMessage,
+  CandidateReviewRequests,
+  candidatesFromExtraction,
   groupCandidatesForReview,
+  pendingCandidateSnapshot,
   rejectCandidateAndRefresh,
   type CandidateReviewDeps
 } from '../profileCandidateReview';
@@ -89,29 +92,39 @@ export const CaseInfoPanel: React.FC<{
   const onProfileUpdatedRef = useRef(onProfileUpdated);
   const confirmedRemovalRef = useRef<{ caseId: string; signature: string } | null>(null);
   const mountedRef = useRef(true);
+  const requests = useMemo(() => new CandidateReviewRequests(), [profile.caseId]);
+  const activeRequests = useRef(requests);
+  activeRequests.current = requests;
   activeCaseId.current = profile.caseId;
   onProfileUpdatedRef.current = onProfileUpdated;
 
-  const loadPendingCandidates = useCallback(async (requestCaseId: string): Promise<void> => {
+  const isActive = useCallback(() =>
+    mountedRef.current && activeRequests.current === requests && activeCaseId.current === profile.caseId,
+  [profile.caseId, requests]);
+
+  const loadPendingCandidates = useCallback(async (requestCaseId: string, snapshot: ProfileConflict[] = []): Promise<void> => {
+    if (!isActive() || activeCaseId.current !== requestCaseId) return;
+    const isLatest = requests.beginRead();
     try {
-      const result = await api.listProfileCandidates(requestCaseId, { status: 'pending' });
-      if (!mountedRef.current || activeCaseId.current !== requestCaseId) return;
-      const list = result.candidates ?? [];
-      setCandidates(list);
+      const pending = await api.listProfileCandidates(requestCaseId, { status: 'pending' });
+      if (!isActive() || !isLatest()) return;
+      const result = pendingCandidateSnapshot(pending.candidates ?? [], snapshot);
+      setConflicts(result.conflicts ?? []);
+      setCandidates(candidatesFromExtraction(result.candidates ?? [], result.conflicts ?? []));
       setCandidateError('');
-      if (list.length > 0) {
+      if (result.candidates.length > 0) {
         setCandidateHistory(true);
       } else {
         // 待确认空了也要让「已忽略候选 · 可恢复」入口可见，否则误驳后无法恢复。
         const rejected = await api.listProfileCandidates(requestCaseId, { status: 'rejected' });
-        if (!mountedRef.current || activeCaseId.current !== requestCaseId) return;
+        if (!isActive() || !isLatest()) return;
         if ((rejected.candidates ?? []).length > 0) setCandidateHistory(true);
       }
     } catch (err) {
-      if (!mountedRef.current || activeCaseId.current !== requestCaseId) return;
+      if (!isActive() || !isLatest()) return;
       setCandidateError(candidateErrorMessage(err));
     }
-  }, []);
+  }, [isActive, requests]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -410,45 +423,58 @@ export const CaseInfoPanel: React.FC<{
   const retrySave = () => requestSave(Array.from(dirtyFieldsRef.current));
 
   const runExtraction = useCallback(async () => {
-    if (extracting) return;
+    if (extracting || candidateBusyId) return;
     const requestCaseId = profile.caseId;
+    const sameDecision = requests.currentDecision();
     setExtracting(true);
     setExtractionMessage('正在读取案卷并核对概况字段，原有人工填写内容不会被覆盖…');
     try {
       const result = await api.extractCaseProfile(requestCaseId);
-      if (!mountedRef.current || activeCaseId.current !== requestCaseId) return;
-      onProfileUpdatedRef.current(result.profile);
-      setConflicts(result.conflicts ?? []);
-      setCandidates(result.candidates ?? []);
-      setCandidateError('');
-      setOverwritePrompt(null);
-      if ((result.candidates ?? []).length > 0 || (result.conflicts ?? []).length > 0) setCandidateHistory(true);
+      if (!isActive()) return;
+      if (sameDecision()) {
+        onProfileUpdatedRef.current(result.profile);
+        setOverwritePrompt(null);
+        setConflicts([]);
+      }
       const changed = result.updatedFields.map((field) => FIELD_LABELS[field] || field).join('、');
       setExtractionMessage(`${result.message}${changed ? `：${changed}` : ''}（读取 ${result.sourceDocumentCount} 份，本地补读 ${result.diskReadCount} 份）`);
+      // 冲突说明对应抽取时的有效来源。重读当前全集，同时展示已失效、只能忽略的记录。
+      await loadPendingCandidates(requestCaseId, result.conflicts);
     } catch (err) {
-      if (mountedRef.current && activeCaseId.current === requestCaseId) setExtractionMessage(`自动提取失败：${err instanceof Error ? err.message : String(err)}`);
+      if (isActive()) setExtractionMessage(`自动提取失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
-      if (mountedRef.current && activeCaseId.current === requestCaseId) setExtracting(false);
+      if (isActive()) setExtracting(false);
     }
-  }, [extracting, profile.caseId]);
+  }, [extracting, candidateBusyId, profile.caseId, requests, isActive, loadPendingCandidates]);
 
-  const candidateDeps = (): CandidateReviewDeps => ({
-    accept: (caseId, candidateId, options) => api.acceptProfileCandidate(caseId, candidateId, options),
-    reject: (caseId, candidateId) => api.rejectProfileCandidate(caseId, candidateId),
-    listPending: async (caseId) => (await api.listProfileCandidates(caseId, { status: 'pending' })).candidates ?? []
-  });
+  const beginCandidateDecision = () => {
+    const isLatest = requests.beginDecision();
+    const current = () => isActive() && isLatest();
+    let latestRead = () => false;
+    const deps: CandidateReviewDeps = {
+      accept: (caseId, candidateId, options) => api.acceptProfileCandidate(caseId, candidateId, options),
+      reject: (caseId, candidateId) => api.rejectProfileCandidate(caseId, candidateId),
+      listPending: async (caseId) => {
+        if (!current()) return [];
+        latestRead = requests.beginRead();
+        return (await api.listProfileCandidates(caseId, { status: 'pending' })).candidates ?? [];
+      }
+    };
+    return { deps, current, canApplyList: () => current() && latestRead() };
+  };
 
   const acceptCandidate = async (candidateId: string, overwriteManual = false) => {
     if (candidateBusyId) return;
+    const decision = beginCandidateDecision();
     const requestCaseId = activeCaseId.current;
     setCandidateBusyId(candidateId);
     setCandidateError('');
     setOverwritePrompt(null);
     try {
-      const outcome = await acceptCandidateAndRefresh(candidateDeps(), requestCaseId, candidateId, { overwriteManual });
-      if (!mountedRef.current || activeCaseId.current !== requestCaseId) return;
+      const outcome = await acceptCandidateAndRefresh(decision.deps, requestCaseId, candidateId, { overwriteManual });
+      if (!decision.current()) return;
       if (outcome.outcome === 'accepted') {
-        setCandidates(outcome.candidates);
+        if (decision.canApplyList()) setCandidates(outcome.candidates);
         if (outcome.profile) onProfileUpdatedRef.current(outcome.profile);
       } else if (outcome.outcome === 'manual_conflict') {
         setOverwritePrompt({
@@ -457,34 +483,37 @@ export const CaseInfoPanel: React.FC<{
           backendMessage: outcome.backendMessage
         });
       } else {
+        if (decision.canApplyList() && outcome.candidates) setCandidates(outcome.candidates);
         setCandidateError(outcome.message);
       }
     } catch (err) {
-      if (mountedRef.current && activeCaseId.current === requestCaseId) setCandidateError(candidateErrorMessage(err));
+      if (decision.current()) setCandidateError(candidateErrorMessage(err));
     } finally {
-      if (mountedRef.current && activeCaseId.current === requestCaseId) setCandidateBusyId(null);
+      if (decision.current()) setCandidateBusyId(null);
     }
   };
 
   const rejectCandidate = async (candidateId: string) => {
     if (candidateBusyId) return;
+    const decision = beginCandidateDecision();
     const requestCaseId = activeCaseId.current;
     setCandidateBusyId(candidateId);
     setCandidateError('');
     setOverwritePrompt(null);
     try {
-      const outcome = await rejectCandidateAndRefresh(candidateDeps(), requestCaseId, candidateId);
-      if (!mountedRef.current || activeCaseId.current !== requestCaseId) return;
+      const outcome = await rejectCandidateAndRefresh(decision.deps, requestCaseId, candidateId);
+      if (!decision.current()) return;
       if (outcome.outcome === 'rejected') {
-        setCandidates(outcome.candidates);
+        if (decision.canApplyList()) setCandidates(outcome.candidates);
         setCandidateHistory(true);
       } else {
+        if (decision.canApplyList() && outcome.candidates) setCandidates(outcome.candidates);
         setCandidateError(outcome.message);
       }
     } catch (err) {
-      if (mountedRef.current && activeCaseId.current === requestCaseId) setCandidateError(candidateErrorMessage(err));
+      if (decision.current()) setCandidateError(candidateErrorMessage(err));
     } finally {
-      if (mountedRef.current && activeCaseId.current === requestCaseId) setCandidateBusyId(null);
+      if (decision.current()) setCandidateBusyId(null);
     }
   };
 
@@ -554,7 +583,7 @@ export const CaseInfoPanel: React.FC<{
               <button type="button" onClick={() => void openArchive()} className="rounded-md border border-[#e7c9d2] bg-white px-3 py-2 text-xs font-medium text-[#a61e3c] hover:bg-[#fdf5f7] cursor-pointer">{profile.workStatus === 'archived' ? '归档记录／重开' : '正式归档核对'}</button>
               {profile.businessCategory !== 'non_litigation' && <button type="button" onClick={onGenerateRetainer} className="brand-primary px-3 py-2 text-xs text-white cursor-pointer">生成委托手续</button>}
               {kinglexEnabled && <button type="button" onClick={onOpenFiling} className="rounded-md border border-[#e7c9d2] bg-white px-3 py-2 text-xs font-medium text-[#a61e3c] hover:bg-[#fdf5f7] cursor-pointer">金助理立案 / 继续办理</button>}
-              <button type="button" onClick={() => void runExtraction()} disabled={extracting} className="flex items-center gap-1.5 rounded-md border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:border-[#a61e3c] hover:text-[#a61e3c] disabled:opacity-50 cursor-pointer">
+              <button type="button" onClick={() => void runExtraction()} disabled={extracting || Boolean(candidateBusyId)} className="flex items-center gap-1.5 rounded-md border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:border-[#a61e3c] hover:text-[#a61e3c] disabled:opacity-50 cursor-pointer">
                 {extracting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}{extracting ? '正在提取' : '从案卷更新概况'}
               </button>
             </div>
@@ -610,11 +639,11 @@ export const CaseInfoPanel: React.FC<{
           <section className="rounded-xl border border-[#e2e7ee] bg-white p-5">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-[#17243a]">AI 识别候选与核对</h2>
-              <span className="text-[11px] text-slate-400">确认后才写入档案</span>
+              <span className="text-[11px] text-slate-400">待确认项采纳后写入</span>
             </div>
             {candidateGroups.length === 0 && !candidateError && !candidateHistory && (
               <p className="mt-3 text-xs leading-6 text-slate-400">
-                当前没有待核对候选。点击左侧「从案卷更新概况」，AI 会提取案号、法院、当事人等线索供您逐条核对。
+                当前没有待核对候选。点击左侧「从案卷更新概况」后，有原文依据且符合条件的值可自动补入空项，其余候选由您核对。
               </p>
             )}
             {candidateGroups.length > 0 && (

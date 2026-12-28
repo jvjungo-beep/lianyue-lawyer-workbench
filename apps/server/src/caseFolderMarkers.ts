@@ -48,6 +48,13 @@ export interface InheritedFolderStatusResult {
   source?: 'closed' | 'unaccepted';
 }
 
+/** 正式归档识别规则：只有带归档编号与时间的 archived 才算正式归档。 */
+export function isFormallyArchivedProfile(
+  profile: Pick<CaseProfile, 'workStatus' | 'archiveNo' | 'archivedAt'> | null | undefined
+): boolean {
+  return Boolean(profile && profile.workStatus === 'archived' && profile.archiveNo && profile.archivedAt);
+}
+
 /**
  * 把母文件夹状态标记应用到案件资料：
  * - 任意祖先目录带明确已结案标记 → 阶段=已结案、状态=结案待归档；
@@ -63,13 +70,15 @@ export function applyInheritedFolderStatus(
   const closed = hasExplicitClosedCaseMarker(rootPath);
   const unaccepted = !closed && hasExplicitUnacceptedCaseMarker(rootPath);
   if (!closed && !unaccepted) return { changed: false };
+  // 已取得正式归档编号与时间的记录保持已归档，不被母文件夹的待归档标记降级。
+  const formallyArchived = isFormallyArchivedProfile(profile);
   let changed = false;
   if (closed) {
     if (profile.stage !== '已结案') {
       profile.stage = '已结案';
       changed = true;
     }
-    if (profile.workStatus !== 'pending_archive') {
+    if (!formallyArchived && profile.workStatus !== 'pending_archive') {
       profile.workStatus = 'pending_archive';
       changed = true;
     }
@@ -83,7 +92,7 @@ export function applyInheritedFolderStatus(
       changed = true;
     }
   }
-  if (profile.workStatusManuallySet) {
+  if (profile.workStatusManuallySet && !formallyArchived) {
     profile.workStatusManuallySet = false;
     changed = true;
   }

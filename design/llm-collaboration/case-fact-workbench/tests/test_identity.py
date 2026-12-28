@@ -190,7 +190,7 @@ class IdentityPreservationTests(unittest.TestCase):
     def test_same_fragment_two_actions_build_check_and_export_complete(self):
         provider = MemoryProvider()
         text = "2025年3月1日，王总签订合同并约定收款。"
-        provider.add_material("WB-K17-M001", text)
+        provider.add_material("WB-K17-M001", text, name="订单.txt")
 
         def handler(request):
             return {
@@ -395,7 +395,7 @@ class IdentityPreservationTests(unittest.TestCase):
     def test_same_name_distinct_fields_and_roles_are_not_dropped(self):
         provider = MemoryProvider()
         text = "2025年3月3日，王总签约，王总经办收款，王总审批。"
-        provider.add_material("WB-K17-M001", text)
+        provider.add_material("WB-K17-M001", text, name="审批记录.txt")
 
         def handler(request):
             return {

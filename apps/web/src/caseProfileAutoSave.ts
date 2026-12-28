@@ -1,4 +1,4 @@
-import type { CaseProfile, PartyInfo, PartyPosition } from '@litigation/shared';
+import { splitRetainerNames, type CaseProfile, type PartyInfo, type PartyPosition } from '@litigation/shared';
 
 export const PROFILE_EDITABLE_FIELDS = [
   'caseName', 'caseNumber', 'court', 'closedDate', 'causeOfAction', 'stage',
@@ -27,8 +27,25 @@ export function partyText(profile: CaseProfile, key: PartyTextField): string {
 }
 
 export function parseParties(value: string, current: PartyInfo[]): PartyInfo[] {
-  return value.split('、').map((name) => name.trim()).filter(Boolean)
-    .map((name) => current.find((party) => party.name === name) || { name, aliases: [] });
+  // 顿号串不能无损表达同名人和机构内部的顿号。撤销编辑时以原结构为准。
+  if (value.trim() === current.map(party => party.name).join('、').trim()) return current;
+
+  const parts = splitRetainerNames(value, /、/);
+  const remaining = current.map(party => ({ party, parts: splitRetainerNames(party.name, /、/) }))
+    .sort((a, b) => b.parts.length - a.parts.length);
+  const next: PartyInfo[] = [];
+  for (let i = 0; i < parts.length;) {
+    // 已登记的完整名称优先。同名按原顺序各用一次，新人不继承别名或角色。
+    const index = remaining.findIndex(row => row.parts.length && row.parts.every((part, j) => part === parts[i + j]));
+    if (index < 0) {
+      next.push({ name: parts[i++], aliases: [] });
+    } else {
+      const [matched] = remaining.splice(index, 1);
+      next.push(matched.party);
+      i += matched.parts.length;
+    }
+  }
+  return next;
 }
 
 export function removedPartyNamesFromPatch(

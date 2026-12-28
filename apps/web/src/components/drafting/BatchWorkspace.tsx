@@ -2,7 +2,7 @@ import JSZip from 'jszip';
 import { archiveName } from '../../draftAudit';
 import { inspectWord } from './DraftAudit';
 import React, { useState, useEffect, useRef } from 'react';
-import { templateCenter as api } from '../../api';
+import { api as workbench, templateCenter as api } from '../../api';
 import type { Item } from '../../api/templateCenter';
 import type { CaseProfile } from '@litigation/shared';
 import { batchDoc, compareDocs, generateBatchFiles, isBatchDraftingDirty, share, type BatchDoc } from '../../draftBatch';
@@ -12,7 +12,7 @@ import {
   restartRevisionOperation,
   runRevisionOperation,
 } from '../../revision';
-import { fieldsFor } from '../../templateCenter';
+import { fieldsFor, readDraftInputs } from '../../templateCenter';
 import './batch.css';
 
 type Props = {
@@ -64,14 +64,14 @@ export function BatchWorkspace({ library, current, close, editor }: Props) {
       operation.current.dispose();
     };
   }, []);
-  async function run(fn: () => Promise<unknown>, fallback?: string) {
+  async function run(fn: () => Promise<unknown>) {
     const token = inFlightRef.current.begin();
     if (token === null) return;
     busy(true);
     try {
       await fn();
     } catch (error) {
-      if (mounted.current) notify(fallback || (error instanceof Error ? error.message : '操作失败，请重试。'));
+      if (mounted.current) notify(error instanceof Error ? error.message : '操作失败，请重试。');
     } finally {
       if (inFlightRef.current.finish(token) && mounted.current) busy(false);
     }
@@ -104,20 +104,23 @@ export function BatchWorkspace({ library, current, close, editor }: Props) {
     await run(async () => {
       await runRevisionOperation(
         operation.current,
-        () => Promise.all(choices.map(async (t) => batchDoc(t, (await api.read(t.id)).lines, current))),
+        async () => {
+          const { templates, profile } = await readDraftInputs(choices, current, api.read, workbench.getCase);
+          return templates.map(({ item, lines }) => batchDoc(item, lines, profile));
+        },
         update,
         () => notify('模板选择已变化，旧读取结果已失效，请重新开始。'),
       );
-    }, '模板读取失败，请检查本机模板库后重试。');
+    });
   }
   function reuse(i: number) {
     const next = share(docs, i);
     const changes = next.flatMap((d, k) =>
-      d.values.flatMap((value, j) =>
-        value !== docs[k].values[j]
-          ? [d.item.name + ' · ' + fieldsFor(d.lines)[j].label + ' → ' + value]
-          : [],
-      ),
+      d.values.flatMap((value, j) => {
+        if (value === docs[k].values[j]) return [];
+        const field = fieldsFor(d.lines)[j];
+        return [d.item.name + ' · ' + [field.role, field.label].filter(Boolean).join(' ') + ' → ' + value];
+      }),
     );
     if (!changes.length)
       return notify('没有可复用的唯一空白字段。已有填写、金额、重复角色和整段身份会保留。');
@@ -311,6 +314,8 @@ export function BatchWorkspace({ library, current, close, editor }: Props) {
                   {r.items.map((e) => (
                     <div key={e.doc + '-' + e.index}>
                       {e.doc + 1}　{docs[e.doc].item.name}　{e.label}　<strong>{e.value || '待填写'}</strong>
+                      {e.reuseNote && <small>{e.reuseNote}</small>}
+                      {e.conflict && <small>姓名或名称中含“{e.conflict}”栏，保留原文供核对，不跨文书复用。</small>}
                     </div>
                   ))}
                 </div>

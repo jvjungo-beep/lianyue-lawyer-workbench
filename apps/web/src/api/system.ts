@@ -54,6 +54,13 @@ export const systemApi = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ relPath, previewOnly: true })
     }),
+  retryRetainerEditIndex: (doc: CaseDocument, retainerEditReceipt: string) =>
+    req<{ document: CaseDocument; pages: DocumentPage[] }>(`/api/cases/${encodeURIComponent(doc.caseId)}/register-file`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      // 不提供通用登记所需的 relPath，旧服务也不能误走无条件登记。
+      body: JSON.stringify({ documentId: doc.id, retainerEditReceipt, confirmed: true, previewOnly: true })
+    }),
   openCaseFile: (caseId: string, relPath: string, reveal = false) =>
     req<{ ok: boolean }>(`/api/cases/${encodeURIComponent(caseId)}/open-file`, {
       method: 'POST',

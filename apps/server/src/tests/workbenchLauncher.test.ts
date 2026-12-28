@@ -149,6 +149,15 @@ test('P2-C open 失败分支给出可操作错误提示并清理临时目录，�
   }
 });
 
+async function waitForBackgroundCleanup(predicate: () => boolean, timeoutMs = 10_000, intervalMs = 25): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+  return true;
+}
+
 test('P2-C open 成功后后台清理在重定向 fd 下运行并删除临时目录', async () => {
   if (process.platform === 'win32') return;
   const openBlock = extractOpenBlock();
@@ -175,14 +184,8 @@ test('P2-C open 成功后后台清理在重定向 fd 下运行并删除临时目
       }
     });
     assert.equal(result.status, 0, result.stderr);
-    for (let attempt = 0; attempt < 40 && !fs.existsSync(marker); attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
-    assert.equal(fs.existsSync(marker), true, '后台清理子 shell 应实际运行');
-    for (let attempt = 0; attempt < 40 && fs.existsSync(dir); attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
-    assert.equal(fs.existsSync(dir), false, '后台清理应删除临时跳转目录');
+    assert.equal(await waitForBackgroundCleanup(() => fs.existsSync(marker)), true, '后台清理子 shell 应实际运行');
+    assert.equal(await waitForBackgroundCleanup(() => !fs.existsSync(dir)), true, '后台清理应删除临时跳转目录');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(binDir, { recursive: true, force: true });

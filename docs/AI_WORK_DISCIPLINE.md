@@ -82,5 +82,5 @@
    - **合并进 `main` 发布时**：先拉取最新 `origin/main` → 顺延下一个递增版本号 `vX.Y` → 新增 `docs/handover/HANDOVER_vX.Y.md` 并同步更新 `docs/handover/README.md`、`CHANGELOG.md`、`README.md` 与 `AGENTS.md` → 打 annotated tag（`git tag -a vX.Y -m "..."`）。
 3. **提交、推送与 3090 重启纪律**：
    - 每次改动完成立即本地 `git commit`（格式：`vX.Y feat|fix|refactor|docs|test: 中文描述`），严禁把 `.env`、API Key、案卷、数据库、日志、`node_modules`、`.dsh-runtime` 提交入库。
-   - 在 `main` 上完成发布提交后，按 `AGENTS.md` 授权自动执行 `git push origin main --tags`（严禁 `--force`），并核对 `HEAD`、`git status -sb` 与远端 ref；只有推送成功且远端可查时才可表述为「已推送／已同步」。
+   - 完成本地提交后，未经用户对本次推送的明确手动确认，不得向 GitHub 推送任何分支或标签。获确认后按授权范围推送（严禁 `--force`），并核对 `HEAD`、`git status -sb` 与远端 ref；只有推送成功且远端可查时才可表述为「已推送／已同步」。
    - 代码/功能改动构建通过后自动重启本地 3090 服务，并实测 `/api/health` 与首页资源（纯文档/规则改动可不重启）；重启失败必须如实报告，不得把旧进程宣称为已更新。

@@ -3,9 +3,13 @@ import copy
 import hashlib
 import json
 import os
+import re
 import sqlite3
+import subprocess
+import tempfile
 import threading
 import time
+from datetime import date
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -72,6 +76,13 @@ class FragmentValidationError(ValueError):
         self.message = message
 
 
+class _CitationMismatch(FragmentValidationError):
+    """引文已命中原文，但定位或事件年份与该出处不符。"""
+
+    def __init__(self, message):
+        super().__init__("CITATION_ERROR", message)
+
+
 def _canonical(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
@@ -102,7 +113,210 @@ def _page_text_digest(pages):
     return _sha256_json(payload)
 
 
-def _validate_fragment(fragment, pages):
+def _check_snapshot_page(entry, page_no, page):
+    """旧适配器可能省略来源字段，明确返回的标识必须与冻结快照一致。"""
+    for label, expected, actual in (
+        ("材料", entry["material_id"], page.get("material_id")),
+        ("文件名", entry.get("name"), page.get("name")),
+        ("页号", page_no, page.get("page_no")),
+        ("版本", entry.get("file_version"), page.get("source_version")),
+    ):
+        if expected in (None, "") or actual in (None, ""):
+            continue
+        if str(actual) != str(expected):
+            raise ValueError("第%d页的%s与冻结快照不一致，请重新同步材料" % (page_no, label))
+
+
+def _citation_page_number(token):
+    """仅识别阿拉伯页号和常见的一至九十九页，不猜测其他中文写法。"""
+    if token.isdecimal():
+        return int(token)
+    digits = "一二三四五六七八九"
+    if len(token) == 1 and token in digits:
+        return digits.index(token) + 1
+    match = re.fullmatch(r"([二三四五六七八九]?)十([一二三四五六七八九]?)", token)
+    if not match:
+        return None
+    tens, ones = match.groups()
+    return 10 * (digits.index(tens or "一") + 1) + (digits.index(ones) + 1 if ones else 0)
+
+
+def _without_citation_name(position, name):
+    # 文件名前可有中文说明，文件名后可紧接页号。两侧分别识别原有页码格式。
+    # 开头的文件名不留分隔换行，否则再去掉另件名时会吞掉它，页码与后文的偏移错开。
+    return "\n".join(part.lstrip(' \t\r\n　:：,，、;；|｜”"》」') for part in position.split(name)).lstrip("\n")
+
+
+# 仅对去掉材料名的检测副本做等长替换，避免影响原引文及后续说明的偏移。
+_PAGE_WIDTH = str.maketrans("ＰｐＡａＧｇＥｅ．：，－～／〜‐‑‒−", "PpAaGgEe.:,-~/~----")
+_PAGE_TOKEN = r"[\d零〇一二三四五六七八九十百千]+"
+_PAGE_SEPARATOR = r"[、,及和与~—–至到-]"
+_PAGE_END = r"(?:末|尾|最后|最末)(?:\s*[一1１])?"
+_CHINESE_PAGES = re.compile(
+    rf"(?:第|^)\s*({_PAGE_TOKEN}(?:\s*(?:页\s*)?{_PAGE_SEPARATOR}\s*第?\s*(?:{_PAGE_TOKEN}|{_PAGE_END}))*)"
+    rf"(?:\s*/\s*{_PAGE_TOKEN})?\s*页", re.M
+)
+_PAGE_LABEL = r"(?:p(?:age)?\.?|页码)\s*:?\s*"
+_LABELLED_PAGES = re.compile(rf"(?<![A-Za-z0-9]){_PAGE_LABEL}(\d+)(?![A-Za-z0-9])", re.I)
+_PAGE_TOTAL = re.compile(rf"\s*/\s*{_PAGE_TOKEN}")
+_PAGE_TAIL = re.compile(
+    rf"\s*(?:页\s*)?({_PAGE_SEPARATOR})\s*(第|{_PAGE_LABEL})?\s*({_PAGE_TOKEN}|{_PAGE_END}(?=\s*页))", re.I
+)
+# 数字和紧随的单位共同构成说明。只有并列符可以引出说明，区间符始终连接页码。
+_PAGE_DESCRIPTION = re.compile(
+    r"(?:\s*[号年月日段条款项行列栏节章处天时分秒]"
+    r"|(?:,\d{3})*(?:\.\d+)?\s*[万亿千百]?\s*"
+    r"(?:[元圆角分块%％笔次张份件人名位户家枚个册联组套批箱辆台本宗单封包支只斤克吨米升亩]|平方|立方|公[斤里顷分])"
+    r"|\s*:\s*[0-5]\d(?!\d))"
+)
+
+
+def _page_expression(position, match):
+    """逐项消费连续页号，不让末项后的标点或说明使匹配退回首项。"""
+    end = match.end()
+    if match.re is _LABELLED_PAGES:
+        total = _PAGE_TOTAL.match(position, end)
+        if total:
+            end = total.end()
+    start = end
+    while True:
+        tail = _PAGE_TAIL.match(position, end)
+        if not tail:
+            break
+        separator, label, number = tail.groups()
+        if separator in "、,及和与" and (not label or label == "第"):
+            # 并列符之后明确另起的日期、编号或金额说明不属于页号。
+            suffix = position[tail.end():]
+            if _PAGE_DESCRIPTION.match(suffix):
+                break
+            if len(number) == 4 and re.match(
+                    r"\s*([-./])\s*\d{1,2}(?:\s*\1\s*\d{1,2})?(?!\d|\s*页|[-./]\d)", suffix):
+                break
+        end = tail.end()
+    return match[1] + position[start:end], end
+
+
+def _citation_page(key, record, pages, material_names):
+    if not isinstance(record, dict):
+        raise FragmentValidationError("CITATION_ERROR", "来源 %s 应为定位对象" % key)
+    locator = record.get("locator")
+    quote = record.get("quote")
+    if not _valid_text(locator) or not _valid_text(quote):
+        raise FragmentValidationError("CITATION_ERROR", "来源 %s 缺少定位或引文" % key)
+    matches = [page for page in pages if quote in page.get("text", "")]
+    if not matches:
+        raise FragmentValidationError("CITATION_ERROR", "来源 %s 引文未命中原文" % key)
+
+    # 每个模型单元只处理一份材料。文件名可能自带“第几页”，不能当成引用位置。
+    name = matches[0].get("name")
+    position = locator.strip()
+    mention = None
+    if name:
+        # 明示的文件名也可能在页码之后，须与引文所在材料一致。
+        for label in re.finditer(r'文件名\s*[:：]\s*["“《「]?', position):
+            labelled = position[label.end():]
+            suffix = labelled[len(name):].translate(_PAGE_WIDTH)
+            if not labelled.startswith(name) or not re.match(
+                r"(?:$|[^\w.]|第|\d+页|(?:p(?:age)?\.?|页码)\s*:?\s*\d)", suffix, re.I
+            ):
+                raise _CitationMismatch("来源 %s 标注文件与引文所属材料不符" % key)
+        # 以本卷完整名称为准。长名先匹配，不能把“补交收据.txt”认作“收据.txt”。
+        names = {item for item in material_names if item and item in position}
+        names.add(name)
+        for item in sorted(names, key=len, reverse=True):
+            if item not in position:
+                continue
+            if item != name:
+                before = locator.strip().rpartition(item)[0]
+                if mention or name not in before or position.count(item) != 1:
+                    raise _CitationMismatch("来源 %s 标注文件与引文所属材料不符" % key)
+                mention = item, _without_citation_name(before, name)
+            position = _without_citation_name(position, item)
+        if name not in locator:
+            # 未明示文件名时只认开头的文件标注，不能把段落说明中的编号或网址当作另一材料。
+            if re.match(r"\S+\.[a-zA-Z][a-zA-Z0-9]+(?=$|\s|第|[:：,，、;；|｜])", position):
+                raise _CitationMismatch("来源 %s 标注文件与引文所属材料不符" % key)
+            locator = "%s %s" % (name, locator)
+    # “第1/2页”的分母是总页数；范围或多个标注不能代替唯一页码。
+    position = position.translate(_PAGE_WIDTH)
+    numbers = set()
+    last_page_end = 0
+    for pattern in (_CHINESE_PAGES, _LABELLED_PAGES):
+        for match in pattern.finditer(position):
+            expression, end = _page_expression(position, match)
+            if re.search(rf"[~—–至到-]|{_PAGE_END}", expression):
+                raise _CitationMismatch("来源 %s 标注页码无法唯一核实" % key)
+            for token in re.findall(_PAGE_TOKEN, expression):
+                page_no = _citation_page_number(token)
+                if not page_no:
+                    raise _CitationMismatch("来源 %s 标注页码无法唯一核实" % key)
+                numbers.add(page_no)
+            last_page_end = max(last_page_end, end)
+    if mention:
+        # 本件和页码后的连续说明须连同另件名命中引文。另件后再标页码时该区间为空。
+        item, before = mention
+        context = re.sub(r"^\W+", "", before[last_page_end:].rsplit("\n", 1)[-1])
+        if not numbers or not context or context + item not in quote:
+            raise _CitationMismatch("来源 %s 标注文件与引文所属材料不符" % key)
+    if numbers:
+        matches = [page for page in matches if page.get("page_no") in numbers]
+        if not matches or len(numbers) != 1:
+            raise _CitationMismatch("来源 %s 标注页码与引文不符或不唯一" % key)
+    if len(matches) != 1:
+        raise _CitationMismatch("来源 %s 引文命中多页，请明确页码" % key)
+    page = matches[0]
+    if not numbers:
+        locator = "%s 第%s页" % (locator, page["page_no"])
+    return page, locator
+
+
+_DATE_WIDTH = str.maketrans("０１２３４５６７８９－／．：Ｔｔ—–‐‑−", "0123456789-/.:Tt-----")
+_NUMERIC_DAY = re.compile(r"(\d{4})\s*([-./])\s*(\d{1,2})\s*\2\s*(\d{1,2})")
+_NUMERIC_DATE = re.compile(r"(\d{4})\s*([-./])\s*(\d{1,2})(?:\s*\2\s*(\d{1,2})(?!\d))?")
+# 只有两侧都是日期时，短横线才不属于编号。也允许单侧空格、年月或带时刻的端点。
+_DATE_ENDPOINT = r"\d{4}\s*(?:年(?:\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?)?|[-./]\s*\d{1,2}(?:\s*[-./]\s*\d{1,2})?)"
+_DAY_PERIOD = r"(?:凌晨|清晨|早晨|早上|早间|早|上午|中午|午后|下午|傍晚|晚上|晚间|晚|夜间|夜里|夜)"
+_DATE_TIME = (
+    r"(?:[Tt]?\d{1,2}\s*:\s*\d{2}(?:\s*:\s*\d{2}(?:\.\d+)?)?|"
+    r"[\d零〇一二两三四五六七八九十]{1,3}\s*[时点]"
+    r"(?:\s*[\d零〇一二三四五六七八九十半刻分秒]){0,12})"
+)
+_DATE_PAIR = re.compile(
+    rf"({_DATE_ENDPOINT}(?:\s*(?:{_DAY_PERIOD}|当天|当日))?(?:\s*{_DATE_TIME})?)"
+    rf"\s*-\s*(?={_DATE_ENDPOINT}(?!\d))"
+)
+
+
+def _calendar_day(year, month, day):
+    try:
+        return date(int(year), int(month), int(day))
+    except ValueError:
+        return None
+
+
+def _explicit_years(text):
+    # 只折算日期检测副本。原文命中仍须逐字相同，不把材料名、定位或编号当依据。
+    text = _DATE_PAIR.sub(r"\1至", text.translate(_DATE_WIDTH))
+    yield from re.findall(r"(?<!\d)(\d{4})\s*年", text)
+    for match in _NUMERIC_DATE.finditer(text):
+        before, after = text[:match.start()], text[match.end():]
+        if re.search(r"(?:[A-Za-z0-9_./-]|(?:编号|案号|单号|文号|序号|流水号)\s*:?\s*)$", before):
+            continue
+        if re.match(r"(?![Tt]\d{1,2}\s*:)(?:[A-Za-z0-9_]|[-./]\d)", after):
+            continue
+        year, _, month, day = match.groups()
+        if not day and (re.search(r"[￥¥$]\s*$", before) or re.match(r"\s*(?:[万亿]?[元圆]|%|％)", after)):
+            continue
+        if _calendar_day(year, month, day or 1):
+            yield year
+
+
+def _missing_event_year(time_text, records):
+    cited = {year for record in records for year in _explicit_years(record["quote"])}
+    return next((year for year in _explicit_years(time_text) if year not in cited), None)
+
+
+def _validate_fragment(fragment, pages, material_names):
     if not isinstance(fragment, dict):
         raise FragmentValidationError("MODEL_SCHEMA_ERROR", "模型输出应为 JSON 对象")
     sources = fragment.get("sources")
@@ -115,24 +329,17 @@ def _validate_fragment(fragment, pages):
     if not isinstance(events, list) or not events:
         raise FragmentValidationError("MODEL_SCHEMA_ERROR", "缺少 events")
 
-    page_texts = [page.get("text", "") for page in pages]
+    cited = {}
     for key, value in sources.items():
         if not _valid_text(key):
             raise FragmentValidationError("MODEL_SCHEMA_ERROR", "来源键无效")
-        records = value if isinstance(value, list) else [value]
+        records = _source_records(value)
         if not records:
             raise FragmentValidationError("MODEL_SCHEMA_ERROR", "来源 %s 缺少定位" % key)
+        cited[key] = []
         for record in records:
-            if not isinstance(record, dict):
-                raise FragmentValidationError("CITATION_ERROR", "来源 %s 应为定位对象" % key)
-            locator = record.get("locator")
-            quote = record.get("quote")
-            if not _valid_text(locator) or not _valid_text(quote):
-                raise FragmentValidationError("CITATION_ERROR", "来源 %s 缺少定位或引文" % key)
-            if not any(quote in text for text in page_texts):
-                raise FragmentValidationError(
-                    "CITATION_ERROR", "来源 %s 引文未命中原文" % key
-                )
+            _citation_page(key, record, pages, material_names)
+            cited[key].append(record)
 
     for key, person in people.items():
         if not _valid_text(key) or not isinstance(person, dict):
@@ -158,6 +365,9 @@ def _validate_fragment(fragment, pages):
         for ref in refs:
             if ref not in sources:
                 raise FragmentValidationError("CITATION_ERROR", "事件引用未知来源 %s" % ref)
+        year = _missing_event_year(event["time"], [r for ref in refs for r in cited[ref]])
+        if year:
+            raise _CitationMismatch(f"{event['title']} 所引材料缺少 {year} 年依据，请核原文或保留月日")
         actions = event.get("actions")
         if not isinstance(actions, dict) or not actions:
             raise FragmentValidationError("MODEL_SCHEMA_ERROR", "事件缺少参与者行动")
@@ -207,46 +417,56 @@ def _namespace_fragment(fragment, prefix):
     return result
 
 
+_HOUR = r"(?:[01]?\d|2[0-3]|[零〇]?[一二两三四五六七八九]|零|一?十[一二三四五六七八九]?|二十[一二三]?)"
+_MINUTE = r"(?:[0-5]?\d|[零〇]?[一二两三四五六七八九]|零|[一二三四五]?十[一二三四五六七八九]?)"
+_SINGLE_CLOCK = re.compile(
+    rf"\s*{_DAY_PERIOD}$|"
+    rf"(?:(?<=日)\s*|\s+|[Tt]|(?={_DAY_PERIOD}))(?:{_DAY_PERIOD}\s*)?"
+    r"(?:(?:[01]?\d|2[0-3])\s*:\s*[0-5]\d(?:\s*:\s*[0-5]\d(?:\.\d+)?)?|"
+    rf"{_HOUR}\s*[时点](?:\s*(?:半|[一三]刻|{_MINUTE}\s*分(?:\s*{_MINUTE}\s*秒)?))?)$"
+)
+
+
+def _event_day(value):
+    # 仅去掉一个时段或明确时刻。日期或时刻区间、相对时间、无效日期均不选取其中一天。
+    value = _SINGLE_CLOCK.sub("", value.strip().translate(_DATE_WIDTH))
+    match = re.fullmatch(r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日", value)
+    if match:
+        return _calendar_day(*match.groups())
+    match = _NUMERIC_DAY.fullmatch(value)
+    if match:
+        return _calendar_day(match[1], match[3], match[4])
+    return None
+
+
+def _sort_dated_events(events):
+    """只在有完整日历日期的原位置间稳定排序，保留其余时间描述和位置。"""
+    indices, dated = [], []
+    for index, event in enumerate(events):
+        when = _event_day(event["time"])
+        if when is None:
+            continue
+        indices.append(index)
+        dated.append((when, event))
+    dated.sort(key=lambda item: item[0])
+    for index, (_, event) in zip(indices, dated):
+        events[index] = event
+
+
 def _source_records(value):
     return value if isinstance(value, list) else [value]
 
 
-def _resolve_sources(draft, prepared_by_material, key_materials):
-    all_pages = []
-    for material_id in sorted(prepared_by_material):
-        all_pages.extend(prepared_by_material[material_id])
+def _resolve_sources(draft, prepared_by_material, key_materials, material_names):
     resolved = {}
     for key, value in (draft.get("sources") or {}).items():
         material_id = key_materials.get(key)
-        candidate_pages = prepared_by_material.get(material_id) or all_pages
+        candidate_pages = prepared_by_material.get(material_id, [])
         records = []
         seen = set()
         for raw in _source_records(value):
-            if not isinstance(raw, dict):
-                raise FragmentValidationError("CITATION_ERROR", "来源 %s 结构错误" % key)
-            locator = raw.get("locator")
-            quote = raw.get("quote")
-            if not _valid_text(locator) or not _valid_text(quote):
-                raise FragmentValidationError("CITATION_ERROR", "来源 %s 缺少定位或引文" % key)
-            matches = [page for page in candidate_pages if quote in page.get("text", "")]
-            if not matches:
-                matches = [page for page in all_pages if quote in page.get("text", "")]
-            if not matches:
-                raise FragmentValidationError(
-                    "CITATION_ERROR", "来源 %s 引文未命中原文" % key
-                )
-
-            def score(page):
-                page_name = page.get("name") or ""
-                page_no = page.get("page_no")
-                value_score = 0
-                if page_name and page_name in locator:
-                    value_score += 2
-                if page_no is not None and ("第%s页" % page_no) in locator:
-                    value_score += 1
-                return value_score
-
-            page = sorted(matches, key=score, reverse=True)[0]
+            page, raw["locator"] = _citation_page(key, raw, candidate_pages, material_names)
+            quote = raw["quote"]
             fingerprint = (
                 page.get("material_id"),
                 page.get("page_no"),
@@ -260,6 +480,7 @@ def _resolve_sources(draft, prepared_by_material, key_materials):
                     "material_id": page.get("material_id"),
                     "name": page.get("name"),
                     "page_no": page.get("page_no"),
+                    "source_version": page.get("source_version"),
                     "quote": quote,
                     "preview_url": page.get("preview_url", ""),
                 }
@@ -560,6 +781,15 @@ class ProcessingService(object):
             "content_digest": content_digest,
         }
 
+    @staticmethod
+    def _prepared_pages_digest(entry, source_digest):
+        # OCR 重排可能不改变拼接全文。只让准备页失效，重新取页后按实际请求复用模型。
+        return _sha256_json({
+            "source_digest": source_digest,
+            "ocr_status": entry.get("ocr_status"),
+            "ocr_version": entry.get("ocr_version"),
+        })
+
     def _model_identity_inputs(self, case_id, material_id, entry, pages):
         config = self._config_versions()
         config_key = self._config_key()
@@ -615,6 +845,25 @@ class ProcessingService(object):
             if key not in volatile
         }
 
+    @staticmethod
+    def _model_material(entry, pages):
+        return {
+            "material_id": entry.get("material_id"),
+            "name": entry.get("name"),
+            "file_version": entry.get("file_version"),
+            "content_digest": entry.get("content_digest"),
+            "page_count": len(pages),
+            "pages": [
+                {
+                    "page_no": page.get("page_no"),
+                    "text": page.get("text", ""),
+                    "preview_url": page.get("preview_url", ""),
+                    "source_version": page.get("source_version"),
+                }
+                for page in pages
+            ],
+        }
+
     def _model_semantic_request(
         self, case_id, material_id, entry, pages, case_meta
     ):
@@ -630,24 +879,7 @@ class ProcessingService(object):
             "prompt_version": config["prompt_version"],
             "model_profile_version": config["model_profile_version"],
             "case": case_meta,
-            "materials": [
-                {
-                    "material_id": entry.get("material_id"),
-                    "name": entry.get("name"),
-                    "file_version": entry.get("file_version"),
-                    "content_digest": entry.get("content_digest"),
-                    "page_count": len(pages),
-                    "pages": [
-                        {
-                            "page_no": page.get("page_no"),
-                            "text": page.get("text", ""),
-                            "preview_url": page.get("preview_url", ""),
-                            "source_version": page.get("source_version"),
-                        }
-                        for page in pages
-                    ],
-                }
-            ],
+            "materials": [self._model_material(entry, pages)],
             "source_digest": source_digest,
             "idempotency_key": idempotency_key,
             "output_contract": {
@@ -689,17 +921,166 @@ class ProcessingService(object):
         ).fetchone()
         return int(row["total"] or 0)
 
-    def _has_reusable_model_response_tx(
-        self, connection, case_id, idempotency_key, request_digest
+    @staticmethod
+    def _frozen_request(task):
+        request = _json_loads(task["request_json"], {})
+        for field in ("job_id", "unit_id", "model_task_id"):
+            if request.pop(field) != task[field]:
+                raise ValueError("模型请求归属不一致")
+        if (request["case_id"] != task["case_id"]
+                or request["idempotency_key"] != task["idempotency_key"]
+                or _sha256_json(request) != task["request_digest"]):
+            raise ValueError("模型请求与冻结摘要不一致")
+        materials = request["materials"]
+        if len(materials) != 1 or materials[0]["material_id"] != task["material_id"]:
+            raise ValueError("模型请求与材料不一致")
+        return request
+
+    def _recorded_response_tx(self, connection, task):
+        """对照实际响应与原摘要。旧字符串只留规范化对象时，须另核原始响应字节。"""
+        text = task["response_json"]
+        fragment = _json_loads(text)
+        digest = task["response_digest"]
+        if not isinstance(fragment, dict) or not digest:
+            raise _CitationMismatch("缺少模型响应或原摘要")
+        if _sha256_text(text) == digest:
+            return fragment, text
+
+        # 旧复用行的文件是重排过的 JSON，原串在相同请求的首次调用中。
+        origin = task
+        if task["state"] == "reused":
+            origin = connection.execute(
+                "SELECT job_id, model_task_id FROM model_tasks WHERE state = 'completed' "
+                "AND case_id = ? AND material_id = ? AND request_digest = ? "
+                "AND idempotency_key = ? AND response_digest = ? ORDER BY rowid LIMIT 1",
+                tuple(task[k] for k in ("case_id", "material_id", "request_digest",
+                                        "idempotency_key", "response_digest")),
+            ).fetchone()
+        if (not origin or not re.fullmatch(r"JOB-\d+", origin["job_id"])
+                or not re.fullmatch(r"MT-\d+", origin["model_task_id"])):
+            raise _CitationMismatch("缺少原模型响应记录")
+        path = self.artifacts_dir / origin["job_id"] / "model_responses" / (origin["model_task_id"] + ".json")
+        try:
+            path.resolve().relative_to(self.artifacts_dir.resolve())
+            original = path.read_bytes().decode("utf-8")
+        except (OSError, ValueError, RuntimeError):
+            raise _CitationMismatch("原模型响应无法按摘要核实")
+        if (_sha256_text(original) != digest
+                or _canonical(_json_loads(original)) != _canonical(fragment)):
+            raise _CitationMismatch("模型响应与原记录不符")
+        return fragment, original
+
+    def _cached_citation_error(self, connection, task, material_names):
+        """只复用能在原请求逐页核验的响应，避免连续重试选中同一坏件。"""
+        try:
+            material = self._frozen_request(task)["materials"][0]
+            name, pages = material["name"], material["pages"]
+            if not name or not pages or len(pages) != material["page_count"]:
+                return True
+            if not all(page["page_no"] == i and isinstance(page["text"], str)
+                       for i, page in enumerate(pages, 1)):
+                return True
+            fragment, original = self._recorded_response_tx(connection, task)
+            _validate_fragment(fragment, [dict(page, name=name) for page in pages], material_names)
+            task["response_json"] = original  # 只改本次复用的内存副本，原任务不回填。
+        except (KeyError, IndexError, TypeError, AttributeError, ValueError):
+            return True
+        return False
+
+    def _reusable_model_response_tx(
+        self, connection, case_id, idempotency_key, request_digest, material_names
     ):
         row = connection.execute(
-            "SELECT 1 FROM model_tasks WHERE case_id = ? "
+            "SELECT * FROM model_tasks WHERE case_id = ? "
             "AND idempotency_key = ? AND COALESCE(request_digest, '') = ? "
             "AND state IN ('completed', 'reused') "
-            "AND response_json IS NOT NULL LIMIT 1",
+            "AND response_json IS NOT NULL ORDER BY rowid DESC LIMIT 1",
             (case_id, idempotency_key, request_digest or ""),
         ).fetchone()
-        return row is not None
+        if row is None:
+            return None
+        task = dict(row)
+        return None if self._cached_citation_error(connection, task, material_names) else task
+
+    @staticmethod
+    def _checkpoint_task_tx(connection, unit):
+        checkpoint = _json_loads(unit["checkpoint_json"], {})
+        task_id = checkpoint.get("model_task_id") if isinstance(checkpoint, dict) else None
+        if not isinstance(task_id, str):
+            return None
+        return connection.execute(
+            "SELECT * FROM model_tasks WHERE job_id = ? AND unit_id = ? AND model_task_id = ? "
+            "AND material_id = ? AND state IN ('completed', 'reused')",
+            (unit["job_id"], unit["unit_id"], task_id, unit["material_id"]),
+        ).fetchone()
+
+    def _invalid_checkpoint_units_tx(self, connection, units, snapshot):
+        entries = _json_loads(snapshot["manifest_json"], [])
+        if (not isinstance(entries, list) or not entries or self._materials_digest(entries) != snapshot["manifest_digest"]
+                or not all(isinstance(e, dict) for e in entries)):
+            return  # 整份清单无法复算，交由组表阻断并提示重新同步。
+        manifest = {e["material_id"]: e for e in entries if isinstance(e.get("material_id"), str)}
+        names = {e["name"] for e in entries if isinstance(e.get("name"), str)}
+        pages = {}
+        for unit in units:
+            if unit["state"] not in ("completed", "reused"):
+                continue
+            mid = unit["material_id"]
+            try:
+                if unit["kind"] == "prepare":
+                    pages[mid] = self._frozen_pages(manifest[mid], _json_loads(unit["checkpoint_json"]))
+                elif unit["kind"] == "model":
+                    self._frozen_fragment_tx(connection, unit, snapshot["case_id"], manifest[mid], pages[mid], names)
+            except (KeyError, IndexError, TypeError, AttributeError, ValueError):
+                yield unit
+
+    def _recover_prepares_tx(self, connection, job, snapshot, units, retryable):
+        """仅显式重试可从本单元原请求重新准备缺页，不能拿现件补旧快照。"""
+        entries = _json_loads(snapshot["manifest_json"])
+        if not entries or self._materials_digest(entries) != snapshot["manifest_digest"]:
+            raise _CitationMismatch("原材料清单缺失")
+        manifest = {e["material_id"]: e for e in entries}
+        prepares = {u["material_id"]: u for u in units if u["kind"] == "prepare"}
+        recovered = {}
+        for model in retryable:
+            if model["kind"] != "model":
+                continue
+            mid = model["material_id"]
+            prepare = prepares[mid]
+            if prepare["state"] in ("failed", "skipped") and prepare["error_code"] != "CITATION_ERROR":
+                continue  # 首次读取就失败，仍按原来的准备流程重试。
+            if prepare not in retryable:
+                continue
+            entry = manifest[mid]
+            task = self._checkpoint_task_tx(connection, model)
+            if task is None or task["case_id"] != job["case_id"]:
+                raise _CitationMismatch("缺少本材料原请求")
+            request = self._frozen_request(task)
+            checkpoint = _json_loads(model["checkpoint_json"])
+            material = request["materials"][0]
+            pages = [dict(page, material_id=mid, name=entry["name"]) for page in material["pages"]]
+            if (checkpoint["request_digest"] != task["request_digest"]
+                    or material != self._model_material(entry, pages)):
+                raise _CitationMismatch("缺失的准备页与原请求不符")
+            restored = {
+                "material_id": mid, "file_version": entry["file_version"],
+                "content_digest": entry["content_digest"], "page_text_digest": _page_text_digest(pages),
+                "pages": pages, "reused": True,
+            }
+            self._frozen_pages(entry, restored)
+            recovered[mid] = restored
+        return recovered
+
+    @staticmethod
+    def _failed_frozen_build_tx(connection, job):
+        # 旧版本可能只有组表失败、没有候选。单件冻结依据损坏时也可显式开新快照，
+        # 普通网关失败和已耗尽的重试仍走原有重试规则。
+        return job["state"] == "partial_failed" and connection.execute(
+            "SELECT 1 FROM units u WHERE job_id = ? AND state = 'failed' AND error_code = 'CITATION_ERROR' "
+            "AND (kind IN ('prepare', 'build') OR EXISTS (SELECT 1 FROM model_tasks t "
+            "WHERE t.unit_id = u.unit_id AND t.state IN ('completed', 'reused'))) LIMIT 1",
+            (job["job_id"],),
+        ).fetchone() is not None
 
     def _resolve_model_unit_identity_tx(
         self, connection, job, material_id, prepare_checkpoint=None
@@ -711,11 +1092,11 @@ class ProcessingService(object):
                 (job["job_id"], material_id),
             ).fetchone()
             if prepare is None:
-                return None, None
+                return None, None, set()
             prepare_checkpoint = _json_loads(prepare["checkpoint_json"], {}) or {}
         pages = prepare_checkpoint.get("pages") or []
         if not pages:
-            return None, None
+            return None, None, set()
         snapshot_row = None
         if job["snapshot_id"]:
             snapshot_row = connection.execute(
@@ -730,6 +1111,7 @@ class ProcessingService(object):
         entry = self._model_entry_for(
             entries, material_id, pages, prepare_checkpoint
         )
+        self._frozen_pages(entry, prepare_checkpoint)
         _, _, _, task_key = self._model_identity_inputs(
             job["case_id"], material_id, entry, pages
         )
@@ -746,7 +1128,8 @@ class ProcessingService(object):
         semantic_request = self._model_semantic_request(
             job["case_id"], material_id, entry, pages, case_meta
         )
-        return task_key, _sha256_json(semantic_request)
+        # 与逐件执行共用当前快照的材料名，避免把引文中提到的另件名当成页码。
+        return task_key, _sha256_json(semantic_request), {item.get("name") for item in entries}
 
     def _model_task_budget_info_tx(self, connection, case_id):
         used = self._count_model_tasks_used_tx(connection, case_id)
@@ -1064,22 +1447,39 @@ class ProcessingService(object):
                             if not ready:
                                 continue
 
+                            if kind == "build":
+                                # 升级可能恰好发生在单件完成与组表之间。先隔离失效单元，
+                                # 让独立好件照常出表，坏件留给显式重试并沿用原有预算。
+                                snapshot = connection.execute(
+                                    "SELECT case_id, manifest_json, manifest_digest FROM snapshots WHERE snapshot_id = ?",
+                                    (job["snapshot_id"],),
+                                ).fetchone()
+                                if snapshot:
+                                    for bad in self._invalid_checkpoint_units_tx(connection, units, snapshot):
+                                        connection.execute(
+                                            "UPDATE units SET state = 'failed', error_code = 'CITATION_ERROR', "
+                                            "error_message = ?, updated_at = ? WHERE unit_id = ?",
+                                            ("冻结依据缺失或不一致，请重试；无法还原时请核实原件并同步变更", utc_now(), bad["unit_id"]),
+                                        )
+
                             if kind == "model":
                                 prepare_checkpoint = (
                                     _json_loads(prepare["checkpoint_json"], {}) or {}
                                 )
-                                pages = prepare_checkpoint.get("pages") or []
-                                task_key = None
-                                task_digest = None
-                                if pages:
-                                    task_key, task_digest = (
-                                        self._resolve_model_unit_identity_tx(
-                                            connection,
-                                            job,
-                                            unit["material_id"],
-                                            prepare_checkpoint=prepare_checkpoint,
-                                        )
+                                try:
+                                    task_key, task_digest, material_names = self._resolve_model_unit_identity_tx(
+                                        connection, job, unit["material_id"], prepare_checkpoint=prepare_checkpoint
                                     )
+                                    if not task_key:
+                                        raise _CitationMismatch("缺少准备页")
+                                except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+                                    connection.execute(
+                                        "UPDATE units SET state = 'failed', error_code = 'CITATION_ERROR', "
+                                        "error_message = ?, updated_at = ? WHERE unit_id = ?",
+                                        ("原准备页不完整，请核实并同步变更", utc_now(), prepare["unit_id"]),
+                                    )
+                                    mutated = True
+                                    break
                                 max_attempts = int(
                                     self.max_model_attempts_per_unit
                                 )
@@ -1096,12 +1496,13 @@ class ProcessingService(object):
                                         )
                                     )
                                     reusable_response = (
-                                        self._has_reusable_model_response_tx(
+                                        self._reusable_model_response_tx(
                                             connection,
                                             job["case_id"],
                                             task_key,
                                             task_digest or "",
-                                        )
+                                            material_names,
+                                        ) is not None
                                     )
                                 # 尝试上限按稳定任务身份跨 job/unit/快照累计；
                                 # 已有可复用完成响应时不调用网关，允许进入复用路径。
@@ -1241,6 +1642,15 @@ class ProcessingService(object):
             return meta.get("case")
         return meta if isinstance(meta, dict) else {}
 
+    def _same_snapshot_request(self, snapshot, digest, case):
+        # 清单摘要仍只标识材料。同步还须比较实际会送入模型的案件字段。
+        if snapshot["manifest_digest"] != digest:
+            return False
+        previous = self._snapshot_case_meta({"snapshot": dict(snapshot)})
+        return _canonical(self._normalized_model_case_meta(previous)) == _canonical(
+            self._normalized_model_case_meta(case)
+        )
+
     def _execute_prepare(self, claimed):
         unit = claimed["unit"]
         job = claimed["job"]
@@ -1267,6 +1677,7 @@ class ProcessingService(object):
             pages = []
             for page_no in range(1, page_count + 1):
                 page = provider.get_page(entry["material_id"], page_no)
+                _check_snapshot_page(entry, page_no, page)
                 text = page.get("text")
                 if not isinstance(text, str):
                     text = "" if text is None else str(text)
@@ -1274,7 +1685,7 @@ class ProcessingService(object):
                     {
                         "material_id": entry["material_id"],
                         "name": page.get("name") or entry.get("name"),
-                        "page_no": int(page.get("page_no") or page_no),
+                        "page_no": page_no,
                         "text": text,
                         "preview_url": page.get("preview_url") or "",
                         "source_version": page.get("source_version")
@@ -1361,8 +1772,10 @@ class ProcessingService(object):
                 "revision": None,
             }
         pages = prepare_checkpoint["pages"]
+        entries = self._snapshot_entries(claimed)
+        material_names = {item.get("name") for item in entries}
         entry = self._model_entry_for(
-            self._snapshot_entries(claimed),
+            entries,
             material_id,
             pages,
             prepare_checkpoint,
@@ -1449,15 +1862,9 @@ class ProcessingService(object):
                 if running is not None:
                     in_progress = True
                 else:
-                    completed = connection.execute(
-                        "SELECT * FROM model_tasks WHERE case_id = ? "
-                        "AND idempotency_key = ? "
-                        "AND COALESCE(request_digest, '') = ? "
-                        "AND state IN ('completed', 'reused') "
-                        "AND response_json IS NOT NULL "
-                        "ORDER BY rowid DESC LIMIT 1",
-                        (job["case_id"], idempotency_key, request_digest),
-                    ).fetchone()
+                    completed = self._reusable_model_response_tx(
+                        connection, job["case_id"], idempotency_key, request_digest, material_names
+                    )
                     if completed is not None:
                         existing_row = dict(completed)
                         outcome = "reuse"
@@ -1506,9 +1913,8 @@ class ProcessingService(object):
                 return failure(
                     "MODEL_REUSE_INVALID", "已完成幂等记录缺少有效响应"
                 )
-            response_digest = existing_row.get("response_digest") or _sha256_json(
-                normalized
-            )
+            response_digest = existing_row["response_digest"]
+            model_task["raw_response"] = existing_row["response_json"]
             model_task["response"] = normalized
             model_task["response_digest"] = response_digest
             try:
@@ -1522,7 +1928,7 @@ class ProcessingService(object):
             except Exception as error:
                 return failure("ARTIFACT_WRITE_ERROR", str(error))
             try:
-                _validate_fragment(normalized, pages)
+                _validate_fragment(normalized, pages, material_names)
             except FragmentValidationError as error:
                 return failure(error.code, error.message)
             model_task["state"] = "reused"
@@ -1541,7 +1947,7 @@ class ProcessingService(object):
                 "config_version": config_key,
                 "fragment": normalized,
                 "pages": pages,
-                "source_digest": source_digest,
+                "source_digest": self._prepared_pages_digest(entry, source_digest),
             }
             return {
                 "ok": True,
@@ -1573,6 +1979,7 @@ class ProcessingService(object):
             if not isinstance(parsed, dict):
                 return failure("MODEL_SCHEMA_ERROR", "模型返回不是 JSON 对象")
             response_digest = _sha256_text(raw_text)
+            model_task["raw_response"] = raw_text
             normalized = parsed
             response_for_artifact = raw_text
         elif isinstance(raw_response, dict):
@@ -1598,7 +2005,7 @@ class ProcessingService(object):
             return failure("ARTIFACT_WRITE_ERROR", str(error))
 
         try:
-            _validate_fragment(normalized, pages)
+            _validate_fragment(normalized, pages, material_names)
         except FragmentValidationError as error:
             return failure(error.code, error.message)
 
@@ -1617,7 +2024,7 @@ class ProcessingService(object):
             "config_version": config_key,
             "fragment": normalized,
             "pages": pages,
-            "source_digest": source_digest,
+            "source_digest": self._prepared_pages_digest(entry, source_digest),
         }
         return {
             "ok": True,
@@ -1629,107 +2036,90 @@ class ProcessingService(object):
             "revision": None,
         }
 
-    def _execute_build(self, claimed):
-        unit = claimed["unit"]
-        job = claimed["job"]
-        with self.storage.reader() as connection:
-            units = [
-                dict(row)
-                for row in connection.execute(
-                    "SELECT * FROM units WHERE job_id = ? ORDER BY seq",
-                    (job["job_id"],),
-                ).fetchall()
-            ]
-        prepared_by_material = {}
-        material_names = {}
-        for item in self._snapshot_entries(claimed):
-            material_names[item.get("material_id")] = item.get("name")
-        for item in units:
-            if item["kind"] != "prepare" or item["state"] not in ("completed", "reused"):
-                continue
-            checkpoint = _json_loads(item["checkpoint_json"], {}) or {}
-            pages = checkpoint.get("pages") or []
-            if not pages:
-                continue
-            material_id = item["material_id"]
-            cleaned = []
-            for page in pages:
-                cleaned.append(
-                    {
-                        "material_id": material_id,
-                        "name": page.get("name") or material_names.get(material_id),
-                        "page_no": page.get("page_no"),
-                        "text": page.get("text", ""),
-                        "preview_url": page.get("preview_url", ""),
-                        "source_version": page.get("source_version"),
-                    }
-                )
-            prepared_by_material[material_id] = cleaned
+    @staticmethod
+    def _frozen_pages(entry, checkpoint):
+        pages = checkpoint["pages"]
+        if (not pages or len(pages) != entry["page_count"]
+                or any(checkpoint[key] != entry[key] for key in ("material_id", "file_version", "content_digest"))
+                or _page_text_digest(pages) != checkpoint["page_text_digest"]):
+            raise _CitationMismatch("材料准备检查点与冻结依据不一致")
+        for number, page in enumerate(pages, 1):
+            _check_snapshot_page(entry, number, page)
+            if (page["material_id"] != entry["material_id"] or page["page_no"] != number
+                    or page["name"] != entry["name"] or not isinstance(page["text"], str)):
+                raise _CitationMismatch("材料页身份或页序与冻结依据不一致")
+        return pages
 
+    def _frozen_fragment_tx(self, connection, item, case_id, entry, pages, names):
+        task = self._checkpoint_task_tx(connection, item)
+        if task is None or task["case_id"] != case_id:
+            raise _CitationMismatch("原模型任务缺失或与材料不符")
+        request = self._frozen_request(task)
+        checkpoint = _json_loads(item["checkpoint_json"])
+        if (any(checkpoint[k] != task[k] for k in ("request_digest", "response_digest", "idempotency_key"))
+                or request["source_digest"] != checkpoint["source_digest"]
+                or request["materials"][0] != self._model_material(entry, pages)):
+            raise _CitationMismatch("模型请求与冻结材料页不一致")
+        fragment = self._recorded_response_tx(connection, task)[0]
+        _validate_fragment(fragment, pages, names)
+        return fragment
+
+    def _assemble_frozen_tx(self, connection, job, snapshot, units):
+        """组表与复核均按本任务原检查点取件。禁止改取最后一条响应、磁盘稿或现件。"""
+        entries = _json_loads(snapshot["manifest_json"])
+        if (snapshot["case_id"] != job["case_id"] or snapshot["snapshot_id"] != job["snapshot_id"]
+                or not entries or self._materials_digest(entries) != snapshot["manifest_digest"]):
+            raise _CitationMismatch("冻结材料清单缺失或与任务不符")
+        manifest = {item["material_id"]: item for item in entries}
+        names = {item["name"] for item in entries}
+        prepared = {u["material_id"]: u for u in units
+                    if u["kind"] == "prepare" and u["state"] in ("completed", "reused")}
+        prepared_by_material = {}
         merged = {"sources": {}, "people": {}, "events": []}
         key_materials = {}
-        successful_models = 0
         for item in units:
             if item["kind"] != "model" or item["state"] not in ("completed", "reused"):
                 continue
-            with self.storage.reader() as connection:
-                task = connection.execute(
-                    "SELECT * FROM model_tasks WHERE unit_id = ? ORDER BY rowid DESC LIMIT 1",
-                    (item["unit_id"],),
-                ).fetchone()
-            if task is None:
-                continue
-            fragment = _json_loads(task["response_json"], None)
-            if not isinstance(fragment, dict):
-                continue
-            prefix = "U%s_" % item["seq"]
-            namespaced = _namespace_fragment(fragment, prefix)
+            material_id = item["material_id"]
+            entry = manifest[material_id]
+            pages = self._frozen_pages(entry, _json_loads(prepared[material_id]["checkpoint_json"]))
+            fragment = self._frozen_fragment_tx(connection, item, job["case_id"], entry, pages, names)
+            prepared_by_material[material_id] = pages
+            namespaced = _namespace_fragment(fragment, "U%s_" % item["seq"])
             merged["sources"].update(namespaced["sources"])
             merged["people"].update(namespaced["people"])
             merged["events"].extend(namespaced["events"])
             for key in namespaced["sources"]:
-                key_materials[key] = item["material_id"]
-            successful_models += 1
+                key_materials[key] = material_id
 
-        if successful_models == 0:
-            return {
-                "ok": False,
-                "error_code": "NO_VALID_MODEL_OUTPUT",
-                "error_message": "没有可用的模型草稿，未生成无事实结果",
-                "checkpoint": None,
-                "model_task": None,
-                "cache": None,
-                "revision": None,
-            }
-        duplicate_person_notes = _duplicate_person_notes(merged)
+        if not prepared_by_material:
+            raise FragmentValidationError("NO_VALID_MODEL_OUTPUT", "没有可用的模型草稿，未生成无事实结果")
+        _sort_dated_events(merged["events"])
+        resolved = _resolve_sources(merged, prepared_by_material, key_materials, names)
+        people, events = _build_structured(merged, resolved)
+        text = "\n".join(page["text"] for mid in manifest for page in prepared_by_material.get(mid, []))
+        return merged, {"people": people, "events": events}, text
 
+    def _execute_build(self, claimed):
+        job = claimed["job"]
         try:
-            resolved = _resolve_sources(merged, prepared_by_material, key_materials)
-            people, events = _build_structured(merged, resolved)
-        except FragmentValidationError as error:
+            with self.storage.reader() as connection:
+                units = connection.execute(
+                    "SELECT * FROM units WHERE job_id = ? ORDER BY seq", (job["job_id"],)
+                ).fetchall()
+                merged, structured, combined_text = self._assemble_frozen_tx(
+                    connection, job, claimed["snapshot"], units
+                )
+        except (ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
             return {
                 "ok": False,
-                "error_code": error.code,
-                "error_message": error.message,
+                "error_code": getattr(error, "code", "CITATION_ERROR"),
+                "error_message": getattr(error, "message", "冻结依据不完整，请核对原件并同步变更"),
                 "checkpoint": None,
                 "model_task": None,
                 "cache": None,
                 "revision": None,
             }
-
-        ordered_material_ids = []
-        for item in self._snapshot_entries(claimed):
-            material_id = item.get("material_id")
-            if material_id in prepared_by_material and material_id not in ordered_material_ids:
-                ordered_material_ids.append(material_id)
-        for material_id in prepared_by_material:
-            if material_id not in ordered_material_ids:
-                ordered_material_ids.append(material_id)
-        text_parts = []
-        for material_id in ordered_material_ids:
-            for page in prepared_by_material[material_id]:
-                text_parts.append(page.get("text", ""))
-        combined_text = "\n".join(text_parts)
 
         revision_id = self._allocate_id("REV")
         artifact_dir = self.artifacts_dir / job["job_id"] / revision_id
@@ -1771,21 +2161,20 @@ class ProcessingService(object):
                 notes.append(
                     "材料 %s 处理失败：%s"
                     % (
-                        item.get("material_id") or item["unit_id"],
-                        item.get("error_message") or item.get("error_code") or "失败",
+                        item["material_id"] or item["unit_id"],
+                        item["error_message"] or item["error_code"] or "失败",
                     )
                 )
-        notes.extend(duplicate_person_notes)
+        notes.extend(_duplicate_person_notes(merged))
         notes.append("批次候选，等待人工复核")
-        structured = {"people": people, "events": events}
         checkpoint = {
             "revision_id": revision_id,
             "draft_path": skill_result["draft_path"],
             "markdown_path": skill_result["markdown_path"],
             "check_path": skill_result["check_path"],
             "check_stdout": skill_result.get("check_stdout"),
-            "people_count": len(people),
-            "events_count": len(events),
+            "people_count": len(structured["people"]),
+            "events_count": len(structured["events"]),
         }
         revision = {
             "revision_id": revision_id,
@@ -1797,7 +2186,9 @@ class ProcessingService(object):
             "structured": structured,
             "notes": notes,
             "markdown": skill_result["markdown"],
-            "check_result": skill_result["check_result"],
+            "check_result": dict(skill_result["check_result"], review_digest=_sha256_json(
+                [merged, structured, skill_result["markdown"]]
+            )),
             "draft_path": skill_result["draft_path"],
             "markdown_path": skill_result["markdown_path"],
             "check_path": skill_result["check_path"],
@@ -1966,13 +2357,17 @@ class ProcessingService(object):
         job = claimed["job"]
         now = utc_now()
         ok = bool(result.get("ok"))
+        model_task = result.get("model_task")
+        state = "completed" if ok else "failed"
+        if ok and model_task and model_task.get("state") == "reused":
+            state = "reused"
         with self._cond:
             with self.storage.transaction() as connection:
                 connection.execute(
                     "UPDATE units SET state = ?, error_code = ?, error_message = ?, "
                     "checkpoint_json = ?, finished_at = ?, updated_at = ? WHERE unit_id = ?",
                     (
-                        "completed" if ok else "failed",
+                        state,
                         None if ok else result.get("error_code") or "UNIT_FAILED",
                         None if ok else result.get("error_message") or "工作单元失败",
                         _canonical(result.get("checkpoint"))
@@ -1983,7 +2378,6 @@ class ProcessingService(object):
                         unit["unit_id"],
                     ),
                 )
-                model_task = result.get("model_task")
                 if model_task:
                     connection.execute(
                         "INSERT OR REPLACE INTO model_tasks("
@@ -2003,9 +2397,9 @@ class ProcessingService(object):
                             _canonical(model_task.get("request"))
                             if model_task.get("request") is not None
                             else None,
-                            _canonical(model_task.get("response"))
-                            if model_task.get("response") is not None
-                            else None,
+                            model_task.get("raw_response") or (
+                                _canonical(model_task["response"]) if model_task.get("response") is not None else None
+                            ),
                             model_task.get("request_digest"),
                             model_task.get("response_digest"),
                             model_task.get("idempotency_key"),
@@ -2171,7 +2565,7 @@ class ProcessingService(object):
             self._clear_pending_snapshots_tx(
                 connection, case_id, keep_snapshot_id=existing["snapshot_id"]
             )
-            if existing["manifest_digest"] == digest:
+            if self._same_snapshot_request(existing, digest, case):
                 return existing
             connection.execute(
                 "UPDATE snapshots SET state = 'pending', active = 0, "
@@ -2573,6 +2967,18 @@ class ProcessingService(object):
                 decision["code"] = "job_not_retryable"
                 decision["message"] = "任务仍有运行中单元，不能重试"
                 return decision
+            # 即使原来已经产出部分候选，另件失败后的重试也不能带入旧规则放行的坏件。
+            retryable.extend(self._invalid_checkpoint_units_tx(connection, units, snapshot))
+            try:
+                recovered = self._recover_prepares_tx(connection, job, snapshot, units, retryable)
+            except (ValueError, TypeError, KeyError, IndexError, AttributeError):
+                decision["code"] = "job_not_retryable"
+                decision["message"] = "无法从冻结依据恢复该任务，请核对原件并执行同步变更，重新复核新修订"
+                return decision
+            decision["recovered_prepares"] = recovered
+            preparing = {u["material_id"] for u in retryable if u["kind"] == "prepare"}
+            decision["retry_unit_ids"] = [u["unit_id"] for u in retryable
+                                          if u["kind"] != "prepare" or u["material_id"] not in recovered]
             max_attempts = int(self.max_model_attempts_per_unit)
             exhausted_attempts = []
             for unit in retryable:
@@ -2581,8 +2987,10 @@ class ProcessingService(object):
                 if int(unit["attempts"] or 0) >= max_attempts:
                     exhausted_attempts.append(unit)
                     continue
-                task_key, task_digest = self._resolve_model_unit_identity_tx(
-                    connection, job, unit["material_id"]
+                if unit["material_id"] in preparing and unit["material_id"] not in recovered:
+                    continue  # 等首次失败的准备单元重新完成，再以实际请求检查预算。
+                task_key, task_digest, material_names = self._resolve_model_unit_identity_tx(
+                    connection, job, unit["material_id"], recovered.get(unit["material_id"])
                 )
                 if task_key is not None:
                     identity_attempts = self._count_model_task_attempts_tx(
@@ -2591,12 +2999,13 @@ class ProcessingService(object):
                         task_key,
                         task_digest or "",
                     )
-                    reusable_response = self._has_reusable_model_response_tx(
+                    reusable_response = self._reusable_model_response_tx(
                         connection,
                         job["case_id"],
                         task_key,
                         task_digest or "",
-                    )
+                        material_names,
+                    ) is not None
                     if identity_attempts >= max_attempts and not reusable_response:
                         exhausted_attempts.append(unit)
                 elif unit["error_code"] == "MODEL_ATTEMPTS_EXHAUSTED":
@@ -2780,18 +3189,36 @@ class ProcessingService(object):
             "updated_at": row.get("updated_at"),
         }
 
+    def _cached_pages(self, cache, case_id, entry):
+        if cache is None:
+            return None
+        pages = _json_loads(cache["pages_json"])
+        if not isinstance(pages, list) or not pages or len(pages) != entry.get("page_count"):
+            return None
+        try:
+            for number, page in enumerate(pages, 1):
+                if not isinstance(page, dict) or page.get("name") != entry.get("name"):
+                    return None
+                _check_snapshot_page(entry, number, page)
+        except ValueError:
+            return None
+        _, _, source_digest, _ = self._model_identity_inputs(
+            case_id, entry["material_id"], entry, pages
+        )
+        digest = self._prepared_pages_digest(entry, source_digest)
+        return pages if digest == cache["source_digest"] else None
+
     def _create_units_tx(self, connection, job_id, case_id, snapshot_row, now):
         entries = _json_loads(snapshot_row["manifest_json"], []) or []
         eligible = [
             item for item in entries if item.get("scan_status") == "completed"
         ]
         config_key = self._config_key()
-        config_json = _canonical(self._config_versions())
         seq = 0
         for entry in eligible:
             material_id = entry.get("material_id")
             cache = connection.execute(
-                "SELECT * FROM material_cache WHERE case_id = ? AND material_id = ? "
+                "SELECT pages_json, source_digest FROM material_cache WHERE case_id = ? AND material_id = ? "
                 "AND file_version = ? AND content_digest = ? AND config_version = ?",
                 (
                     case_id,
@@ -2801,9 +3228,8 @@ class ProcessingService(object):
                     config_key,
                 ),
             ).fetchone()
-            if cache is not None:
-                pages = _json_loads(cache["pages_json"], []) or []
-                fragment = _json_loads(cache["fragment_json"], {}) or {}
+            pages = self._cached_pages(cache, case_id, entry)
+            if pages:
                 seq += 1
                 prepare_checkpoint = {
                     "material_id": material_id,
@@ -2828,56 +3254,6 @@ class ProcessingService(object):
                         now,
                     ),
                 )
-                model_task_id = Storage.next_id(connection, "MT")
-                seq += 1
-                model_unit_id = Storage.next_id(connection, "UNIT")
-                connection.execute(
-                    "INSERT INTO units(unit_id, job_id, seq, kind, material_id, state, "
-                    "attempts, checkpoint_json, created_at, finished_at, updated_at) "
-                    "VALUES (?, ?, ?, 'model', ?, 'reused', 0, ?, ?, ?, ?)",
-                    (
-                        model_unit_id,
-                        job_id,
-                        seq,
-                        material_id,
-                        _canonical(
-                            {
-                                "model_task_id": model_task_id,
-                                "reused": True,
-                                "source_digest": cache["source_digest"],
-                            }
-                        ),
-                        now,
-                        now,
-                        now,
-                    ),
-                )
-                _, _, _, reused_key = self._model_identity_inputs(
-                    case_id, material_id, entry, pages
-                )
-                connection.execute(
-                    "INSERT INTO model_tasks("
-                    "model_task_id, job_id, unit_id, case_id, material_id, state, "
-                    "attempts, request_json, response_json, request_digest, "
-                    "response_digest, idempotency_key, error_code, error_message, "
-                    "config_json, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, 'reused', 0, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)",
-                    (
-                        model_task_id,
-                        job_id,
-                        model_unit_id,
-                        case_id,
-                        material_id,
-                        _canonical({"reused_from_cache": True}),
-                        _canonical(fragment),
-                        None,
-                        _sha256_json(fragment),
-                        reused_key,
-                        config_json,
-                        now,
-                        now,
-                    ),
-                )
             else:
                 seq += 1
                 connection.execute(
@@ -2892,19 +3268,20 @@ class ProcessingService(object):
                         now,
                     ),
                 )
-                seq += 1
-                connection.execute(
-                    "INSERT INTO units(unit_id, job_id, seq, kind, material_id, state, "
-                    "attempts, created_at, updated_at) VALUES (?, ?, ?, 'model', ?, 'pending', 0, ?, ?)",
-                    (
-                        Storage.next_id(connection, "UNIT"),
-                        job_id,
-                        seq,
-                        material_id,
-                        now,
-                        now,
-                    ),
-                )
+            # 页文本命中不能代替模型请求核对。统一由 _execute_model 按 key、请求摘要和出处决定复用。
+            seq += 1
+            connection.execute(
+                "INSERT INTO units(unit_id, job_id, seq, kind, material_id, state, "
+                "attempts, created_at, updated_at) VALUES (?, ?, ?, 'model', ?, 'pending', 0, ?, ?)",
+                (
+                    Storage.next_id(connection, "UNIT"),
+                    job_id,
+                    seq,
+                    material_id,
+                    now,
+                    now,
+                ),
+            )
         seq += 1
         connection.execute(
             "INSERT INTO units(unit_id, job_id, seq, kind, material_id, state, "
@@ -3245,11 +3622,26 @@ class ProcessingService(object):
         with self._cond:
             with self.storage.transaction() as connection:
                 latest_snapshot = self._latest_snapshot_row(connection, case_id)
-                if latest_snapshot is not None and latest_snapshot["manifest_digest"] == digest:
+                if latest_snapshot is not None and self._same_snapshot_request(latest_snapshot, digest, case):
                     self._clear_pending_snapshots_tx(connection, case_id)
                     job = self._latest_job_for_snapshot(
                         connection, latest_snapshot["snapshot_id"]
                     )
+                    # completed 重试仍为空操作。仅显式同步时给有问题的同材料候选另开快照，
+                    # 不回填旧依据，不覆盖旧修订，也不影响有效候选或已封存稿的去重。
+                    if (trigger_type == "sync" and job and entries
+                            and job["state"] in ("completed", "partial_failed")
+                            and latest_snapshot["state"] == "closed"):
+                        candidate = self._find_revision_row(connection, case_id, "latest")
+                        if (self._failed_frozen_build_tx(connection, job)
+                                or (candidate and candidate["status"] == "candidate" and not candidate["sealed"]
+                                    and candidate["job_id"] == job["job_id"]
+                                    and self._candidate_problem_tx(connection, candidate))):
+                            snapshot_id, _ = self._create_snapshot_and_job_tx(
+                                connection, case_id, case, binding, entries, digest, trigger_type="sync"
+                            )
+                            latest_snapshot = self._latest_snapshot_row(connection, case_id)
+                            job = self._latest_job_for_snapshot(connection, snapshot_id)
                     if job is None and entries:
                         job_id = Storage.next_id(connection, "JOB")
                         now = utc_now()
@@ -3478,7 +3870,7 @@ class ProcessingService(object):
                             if (
                                 pending_row is not None
                                 and active_job["state"] in ("queued", "running")
-                                and pending_row["manifest_digest"] != digest
+                                and not self._same_snapshot_request(pending_row, digest, case)
                             ):
                                 pending_row = self._upsert_pending_snapshot_tx(
                                     connection,
@@ -3842,11 +4234,17 @@ class ProcessingService(object):
                                 "snapshot_conflict",
                                 "快照状态已变化，无法重新激活",
                             )
-                        connection.execute(
+                        for mid, checkpoint in decision["recovered_prepares"].items():
+                            connection.execute(
+                                "UPDATE units SET state = 'reused', checkpoint_json = ?, error_code = NULL, "
+                                "error_message = NULL, updated_at = ? WHERE job_id = ? AND kind = 'prepare' "
+                                "AND material_id = ?", (_canonical(checkpoint), now, job_id, mid),
+                            )
+                        connection.executemany(
                             "UPDATE units SET state = 'pending', error_code = NULL, "
                             "error_message = NULL, finished_at = NULL, started_at = NULL, "
-                            "updated_at = ? WHERE job_id = ? AND state IN ('failed', 'skipped')",
-                            (now, job_id),
+                            "updated_at = ? WHERE job_id = ? AND unit_id = ?",
+                            [(now, job_id, unit_id) for unit_id in decision["retry_unit_ids"]],
                         )
                         connection.execute(
                             "UPDATE units SET state = 'pending', error_code = NULL, "
@@ -3917,6 +4315,49 @@ class ProcessingService(object):
             "created_at": row["created_at"],
         }
 
+    def _candidate_problem_tx(self, connection, row):
+        """核对数据库中待确认的原稿，不更新修订，不从现件或可改动的产物路径补证。"""
+        job = connection.execute(
+            "SELECT * FROM jobs WHERE job_id = ? AND case_id = ? AND snapshot_id = ?",
+            (row["job_id"], row["case_id"], row["snapshot_id"]),
+        ).fetchone()
+        snapshot = connection.execute(
+            "SELECT * FROM snapshots WHERE snapshot_id = ?", (row["snapshot_id"],)
+        ).fetchone()
+        if job is None or snapshot is None:
+            return "候选的原任务或材料快照缺失"
+        units = connection.execute(
+            "SELECT * FROM units WHERE job_id = ? ORDER BY seq", (row["job_id"],)
+        ).fetchall()
+        try:
+            build = next((u for u in units if u["kind"] == "build"), None)
+            result = _json_loads(row["check_result_json"], {})
+            if (not build or build["state"] != "completed"
+                    or _json_loads(build["checkpoint_json"], {}).get("revision_id") != row["revision_id"]
+                    or result.get("passed") is not True):
+                return "候选与组表检查点不一致"
+            draft, structured, text = self._assemble_frozen_tx(connection, job, snapshot, units)
+            if _canonical(structured) != _canonical(_json_loads(row["structured_json"])):
+                return "人物关系或大事记内容、出处、顺序与冻结依据不一致"
+            if "review_digest" in result:
+                if result["review_digest"] != _sha256_json([draft, structured, row["markdown"]]):
+                    return "候选正文与已校验的两表不一致"
+            else:
+                # 旧版没有正文摘要。仅在隔离临时目录复算，逐字一致才允许确认原修订。
+                with tempfile.TemporaryDirectory(prefix="review-", dir=self.data_dir) as scratch:
+                    rebuilt = self.skill_runner.run_build(draft, text, scratch)
+                    if rebuilt["markdown"] != row["markdown"]:
+                        return "旧候选正文与按冻结依据复算的两表不一致"
+        except FragmentValidationError as error:
+            return error.message
+        except (KeyError, TypeError, ValueError, AttributeError, IndexError):
+            return "冻结的材料页、请求或响应缺失或不一致"
+        except (SkillValidationError, OSError, subprocess.TimeoutExpired) as error:
+            raise ProcessingConflict(
+                "revision_check_unavailable", "无法复核旧候选，请检查本机两表脚本及存储后重试"
+            ) from error
+        return None
+
     def review_revision(
         self, revision_id, reviewer, confirmation, actor=None, actor_source=None
     ):
@@ -3955,6 +4396,12 @@ class ProcessingService(object):
                 if row["status"] != "candidate":
                     raise ProcessingConflict(
                         "revision_not_candidate", "当前修订不是候选，不能复核"
+                    )
+                problem = self._candidate_problem_tx(connection, row)
+                if problem:
+                    raise ProcessingConflict(
+                        "revision_rebuild_required",
+                        problem + "。请核对原材料，点击“同步变更”生成新候选并重新复核。",
                     )
                 now = utc_now()
                 cursor = connection.execute(
@@ -4003,11 +4450,7 @@ class ProcessingService(object):
                 "revision_not_sealed",
                 "当前修订尚未复核封存，不能导出确认版",
             )
-        markdown_path = row["markdown_path"]
-        if markdown_path and Path(markdown_path).exists():
-            markdown = Path(markdown_path).read_text(encoding="utf-8")
-        else:
-            markdown = row["markdown"]
+        markdown = row["markdown"]
         filename = "%s-%s.md" % (case_id, row["revision_id"])
         with self.storage.transaction() as connection:
             self._log_operation_tx(

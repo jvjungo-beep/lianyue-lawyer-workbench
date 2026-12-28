@@ -9,7 +9,8 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-profile-candidates-'
 process.env.CASE_STORAGE_ROOT = root;
 
 const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
-const { closeDb, getCaseRow } = await import('../db.js');
+const { closeDb, getCaseRow, getDb } = await import('../db.js');
+const { registerCaseFile } = await import('../wordEditor.js');
 const {
   acceptProfileCandidate,
   computeProfileCandidateDedupeKey,
@@ -77,6 +78,31 @@ test('候选去重与 upsert：同字段同归一值不新增行，且不重置�
   ]), []);
 });
 
+test('未登记的同页同值按来源区分，旧键只复用同一来源的决定', () => {
+  const { profile: { caseId } } = createNewCase({ caseName: '虚构磁盘材料来源' });
+  const value = { field: 'court' as const, value: '示例法院', sourceKind: 'disk_preview', page: 2, confidence: 0.4 };
+  const item = { ...value, source: '卷/甲.txt', quote: '甲交示例法院' };
+  const [first] = upsertProfileCandidates(caseId, [item]);
+  const old = computeProfileCandidateDedupeKey(value);
+  assert.notEqual(first.dedupeKey, old);
+  // 模拟旧记录的空 docId 键和已驳回状态。
+  getDb().prepare('UPDATE case_profile_candidates SET dedupe_key = ? WHERE case_id = ? AND id = ?').run(old, caseId, first.id);
+  const rejected = rejectProfileCandidate(caseId, first.id)!;
+  const [second, same] = upsertProfileCandidates(caseId, [
+    { ...value, source: '卷/乙.txt', quote: '乙交示例法院' },
+    { ...item, source: '卷\\甲.txt', quote: '甲新交示例法院', locatorType: 'line_range' }
+  ]);
+  assert.equal(same.id, first.id);
+  assert.equal(same.status, 'rejected');
+  assert.equal(same.decidedAt, rejected.decidedAt);
+  assert.deepEqual([same.source, same.quote, same.locatorType], ['卷/甲.txt', '甲新交示例法院', 'line_range']);
+  assert.notEqual(second.id, same.id);
+  assert.equal(second.status, 'pending');
+  assert.deepEqual([second.source, second.quote], ['卷/乙.txt', '乙交示例法院']);
+  assert.equal(upsertProfileCandidates(caseId, [{ ...value, source: '卷/./乙.txt' }])[0].id, second.id);
+  assert.equal(listProfileCandidates(caseId).length, 2);
+});
+
 test('列表按字段顺序与置信度排序，confirmed 与 accepted 同义', () => {
   const created = createNewCase({ caseName: '候选排序测试案' });
   const caseId = created.profile.caseId;
@@ -96,13 +122,16 @@ test('列表按字段顺序与置信度排序，confirmed 与 accepted 同义', 
   assert.deepEqual(all.map((item) => `${item.field}:${item.value}`), ['caseNumber:（2026）沪0115民初1号', 'court:乙法院', 'court:甲法院']);
 });
 
-test('采纳成功写入概况与 candidate_accept 账本；重复采纳幂等', () => {
+test('采纳成功写入概况与 candidate_accept 账本；重复采纳幂等', async () => {
   const created = createNewCase({ caseName: '采纳候选测试案' });
   const caseId = created.profile.caseId;
+  fs.writeFileSync(path.join(created.rootPath, '起诉状.md'), '甲'.repeat(2200) + '\n此致上海市浦东新区人民法院');
+  const { document, pages } = await registerCaseFile(caseId, '起诉状.md', { previewOnly: true });
+  assert.match(pages[1].text, /上海市浦东新区人民法院/);
   const candidate = upsertProfileCandidates(caseId, [{
     field: 'court',
     value: '上海市浦东新区人民法院',
-    docId: 'doc_court',
+    docId: document.id,
     page: 2,
     sourceKind: 'document_text',
     quote: '上海市浦东新区人民法院',
@@ -164,6 +193,22 @@ test('手填保护：409 前零写入，显式 overwriteManual 才覆盖', () =>
   assert.equal(over.manualOverride, true);
   assert.equal(over.profile?.court, '候选法院');
   assert.equal(readProfileFieldManualEdits(caseId).court?.source, 'candidate_accept');
+});
+
+test('单个候选名称中的标点原样保留，已有多名当事人及别名保持独立', () => {
+  for (const field of ['ourParties', 'opponentParties', 'thirdParties'] as const) {
+    const names = ['Sample Harbor Co., Ltd.', '甲、乙联合机构（合成，测试）', '某单位；部门'];
+    const original = [{ name: '合成甲', aliases: ['甲别名'] }, { name: '合成乙', aliases: [] }];
+    const { profile: { caseId } } = createNewCase({ caseName: '逐人候选' + field, [field]: original });
+    const items = upsertProfileCandidates(caseId, [...names, names[0].toUpperCase()].map((value, index) => ({
+      field, value, source: `卷/${index}.txt`, confidence: 0.9
+    })));
+    for (const item of items) assert.equal(acceptProfileCandidate(caseId, item.id, { overwriteManual: true }).ok, true);
+    const actual = getCaseRow(caseId)!.profile[field];
+    assert.deepEqual(actual.map(party => party.name), [...original.map(party => party.name), ...names]);
+    assert.deepEqual(actual[0].aliases, original[0].aliases);
+    assert.deepEqual(readProfileFieldManualEdits(caseId)[field]?.values, actual.map(party => party.name));
+  }
 });
 
 test('当事人候选追加去重，账本同步保存 values 数组', () => {

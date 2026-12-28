@@ -18,6 +18,8 @@ import type {
 import { INBOX_FOLDER_PATH } from '@litigation/shared';
 import { ensureStorageRoot, runtimeConfig } from './config.js';
 import { attorneyFromProfileJson, readConfirmedAttorney } from './caseAttorney.js';
+import { directoryIdentity, isPortableCaseId, readPortableCaseMetadata } from './casePortableMetadata.js';
+import { readCaseIdentityMarker } from './caseIdentityMarker.js';
 import { normalizeWorkStatus, resolveStoredCaseProfile } from './caseSummary.js';
 import { createConsistentSqliteBackup, runDbMigrations } from './dbMigrations.js';
 import { ensureCollabLocalSchema } from './modules/teamCollab/localStore.js';
@@ -499,6 +501,11 @@ export function getDb(): DatabaseSync {
       detail_json TEXT,
       updated_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS case_directory_registration (
+      case_id TEXT PRIMARY KEY REFERENCES cases(id) ON DELETE CASCADE,
+      directory_id TEXT NOT NULL
+    );
   `);
 
   // 协作本地表结构在启动时统一初始化（含旧库升级前备份），避免首次业务调用处于事务中才升级。
@@ -585,30 +592,60 @@ function profileFromRow(r: Record<string, unknown>): CaseProfile {
 
 const PARTY_POSITIONS: readonly PartyPosition[] = ['plaintiff', 'defendant', 'third_party', 'appellant', 'appellee'];
 
+// 换主后仍沿登记路径读取会把乙案磁盘内容展示为甲案，甚至成为后续写入的基线。
+// 保留 SQLite 镜像供只读展示，不刷新登记，也不把本机 ID 当成跨机可移植 ID。
+function profileAtRegisteredRoot(row: Record<string, unknown>, listing = false): CaseProfile {
+  const base = profileFromRow(row);
+  const root = String(row.root_path);
+  const matches = () => {
+    if (!row.directory_id) return true;
+    try { return directoryIdentity(root) === row.directory_id; } catch { return false; }
+  };
+  if (!matches()) return base;
+  const disk = readPortableCaseMetadata(root);
+  if (row.portable_id && disk?.profile.caseId && row.portable_id !== disk.profile.caseId) {
+    // 真正的异案/换主（另一个有效可移植身份）仍拒绝磁盘元数据；
+    // 仅当目录内不可变案件标识已核回本机绑定，且磁盘写的是旧机损坏/非规范旧号时，
+    // 才允许按同案旧元数据读取并在受控路径纠正（例如自动梳理）。
+    const validForeignId = isPortableCaseId(disk.profile.caseId);
+    const marker = validForeignId ? null : readCaseIdentityMarker(root);
+    const sameCaseLegacyId = !validForeignId && marker?.state === 'ok' && marker.marker.portableCaseId === row.portable_id;
+    if (!sameCaseLegacyId) return base;
+  }
+  const profile = resolveStoredCaseProfile(base, root, disk);
+  if (!profile.attorney?.trim()) {
+    profile.attorney = listing ? attorneyFromProfileJson(row.profile_json, root) : readConfirmedAttorney(root);
+  }
+  return matches() ? profile : base;
+}
+
+const caseSources = `FROM cases c
+  LEFT JOIN case_directory_registration dreg ON dreg.case_id = c.id
+  LEFT JOIN case_identity_bindings ids ON ids.local_case_id = c.id`;
+
 export function listCases(): CaseSummary[] {
   const db = getDb();
   const rows = db
     .prepare(
-      `SELECT c.*,
+      `SELECT c.*, dreg.directory_id, ids.portable_id,
         (SELECT COUNT(*) FROM documents d WHERE d.case_id = c.id) AS file_count,
         (SELECT COUNT(*) FROM documents d WHERE d.case_id = c.id AND (d.folder_path = ? OR d.needs_review = 1)) AS inbox_count
-       FROM cases c
+       ${caseSources}
        ORDER BY c.updated_at DESC`
     )
     .all(INBOX_FOLDER_PATH) as Array<Record<string, unknown>>;
 
   return rows.map((r) => {
-    const base = profileFromRow(r);
-    const profile = resolveStoredCaseProfile(base, String(r.root_path));
+    const profile = profileAtRegisteredRoot(r, true);
     return {
-      id: base.caseId,
+      id: profile.caseId,
       name: profile.caseName || String(r.name || ''),
       caseNumber: profile.caseNumber || '',
       court: profile.court || '',
       stage: profile.stage || '一审',
       ourPosition: profile.ourPosition,
       businessCategory: profile.businessCategory || parseBusinessCategory(r.business_category, r.profile_json),
-      attorney: profile.attorney?.trim() || attorneyFromProfileJson(r.profile_json, String(r.root_path)),
+      attorney: profile.attorney?.trim() || '',
       workStatus: profile.workStatus || normalizeWorkStatus(profile),
       excluded: Boolean(profile.excluded),
       templateKey: profile.templateKey,
@@ -623,16 +660,10 @@ export function listCases(): CaseSummary[] {
 
 export function getCaseRow(caseId: string): { rootPath: string; profile: CaseProfile } | null {
   const db = getDb();
-  const row = db.prepare('SELECT * FROM cases WHERE id = ?').get(caseId) as Record<string, unknown> | undefined;
+  const row = db.prepare(`SELECT c.*, dreg.directory_id, ids.portable_id ${caseSources} WHERE c.id = ?`)
+    .get(caseId) as Record<string, unknown> | undefined;
   if (!row) return null;
-  const rootPath = String(row.root_path);
-  const base = profileFromRow(row);
-  const profile = resolveStoredCaseProfile(base, rootPath);
-  if (!profile.attorney?.trim()) profile.attorney = readConfirmedAttorney(rootPath);
-  return {
-    rootPath,
-    profile
-  };
+  return { rootPath: String(row.root_path), profile: profileAtRegisteredRoot(row) };
 }
 
 function serializeProfileJson(db: DatabaseSync, profile: CaseProfile, isNew: boolean): string {
@@ -702,9 +733,23 @@ export function saveCaseRow(profile: CaseProfile, rootPath: string, isNew = fals
   }
 }
 
+/** 把本机目录登记同步到已确认的根路径目录实体；目录不可读时保留旧登记交由守卫拦截。 */
+export function syncCaseDirectoryRegistrationFromPath(caseId: string, rootPath: string): boolean {
+  try {
+    const identity = directoryIdentity(rootPath);
+    getDb().prepare(`INSERT INTO case_directory_registration(case_id, directory_id) VALUES (?, ?)
+      ON CONFLICT(case_id) DO UPDATE SET directory_id=excluded.directory_id`).run(caseId, identity);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function updateCaseRootPath(caseId: string, rootPath: string): void {
   const db = getDb();
   db.prepare('UPDATE cases SET root_path = ?, updated_at = ? WHERE id = ?').run(rootPath, new Date().toISOString(), caseId);
+  // 同卷改名/移动实体不变；跨卷复制的新目录在经核重定位后同步新登记，守卫继续按新实体核对。
+  syncCaseDirectoryRegistrationFromPath(caseId, rootPath);
 }
 
 export function deleteCaseRow(caseId: string): void {

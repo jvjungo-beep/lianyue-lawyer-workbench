@@ -5,11 +5,13 @@ import {
   CASE_BUSINESS_CATEGORY_LABELS,
   type CaseBusinessCategory,
   type CaseProfile,
+  type CaseProfileWriteCondition,
   type CaseWorkStatus,
   type DeadlineEditInput,
   type IncrementalScanConfig
 } from '@litigation/shared';
 import { expandHome, runtimeConfig } from '../config.js';
+import { verifyCaseDirectory } from '../caseDirectoryGuard.js';
 import {
   getCaseRow,
   getDb,
@@ -312,6 +314,17 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
     };
   });
 
+  app.get<{ Params: { caseId: string } }>('/api/cases/:caseId/directory', async (req, reply) => {
+    try {
+      const { rootPath, profile, directoryToken } = verifyCaseDirectory(req.params.caseId);
+      return { rootPath, profile, directoryToken };
+    } catch (error) {
+      const { statusCode, code } = error as { statusCode?: number; code?: string };
+      if (!statusCode) throw error;
+      return reply.code(statusCode).send({ error: (error as Error).message, code });
+    }
+  });
+
   const PROFILE_PATCH_FIELDS = [
     'caseName', 'caseNumber', 'court', 'causeOfAction', 'stage', 'ourPosition',
     'businessCategory', 'attorney', 'closedDate', 'ourParties', 'opponentParties',
@@ -333,28 +346,40 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
         return reply.code(400).send({ error: '请填写有效的结案日期' });
       }
     }
-    const before = getCaseRow(req.params.caseId);
-    if (!before) return reply.code(404).send({ error: '案件不存在' });
-    try {
-      assertPartyRemovalConfirmed(
-        before.profile,
-        patch,
-        (body as Record<string, unknown>).confirmRemovedParties
-      );
-    } catch (error) {
-      if (error instanceof RetainerProfileSyncError) {
-        return reply.code(error.statusCode).send({
-          error: error.message,
-          code: error.code,
-          ...error.details
-        });
+    const conditional = ['expectedProfile', 'expectedDirectory', 'expectedTarget', 'targetDir']
+      .some(key => Object.hasOwn(body, key));
+    const before = conditional ? null : getCaseRow(req.params.caseId);
+    if (!conditional && !before) return reply.code(404).send({ error: '案件不存在' });
+    const current = before ?? (conditional ? getCaseRow(req.params.caseId) : null);
+    if (current) {
+      try {
+        assertPartyRemovalConfirmed(
+          current.profile,
+          patch,
+          (body as Record<string, unknown>).confirmRemovedParties
+        );
+      } catch (error) {
+        if (error instanceof RetainerProfileSyncError) {
+          return reply.code(error.statusCode).send({
+            error: error.message,
+            code: error.code,
+            ...error.details
+          });
+        }
+        throw error;
       }
-      throw error;
     }
-    const updated = updateCaseProfile(req.params.caseId, patch);
+    let updated: CaseProfile | null;
+    try {
+      updated = updateCaseProfile(req.params.caseId, patch, conditional ? body as unknown as CaseProfileWriteCondition : undefined);
+    } catch (error) {
+      const { statusCode, code, fields } = error as { statusCode?: number; code?: string; fields?: string[] };
+      if (!conditional || !statusCode) throw error;
+      return reply.code(statusCode).send({ error: (error as Error).message, code, fields });
+    }
     if (!updated) return reply.code(404).send({ error: '案件不存在' });
     try {
-      recordManualProfileEditsIfChanged(req.params.caseId, before.profile, updated);
+      if (before) recordManualProfileEditsIfChanged(req.params.caseId, before.profile, updated);
     } catch (error) {
       console.warn(
         `[profile] 手填字段登记失败（不阻断资料保存）：${error instanceof Error ? error.message : String(error)}`
@@ -364,10 +389,16 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
     return { profile: updated };
   });
 
-  app.patch<{ Params: { caseId: string }; Body: { workStatus?: CaseWorkStatus } }>('/api/cases/:caseId/status', async (req) => {
-    const updated = updateCaseWorkStatus(req.params.caseId, req.body?.workStatus as CaseWorkStatus);
-    if (updated.profile.workStatus !== 'pending_archive') syncLedgerFiles();
-    return updated;
+  app.patch<{ Params: { caseId: string }; Body: { workStatus?: CaseWorkStatus } }>('/api/cases/:caseId/status', async (req, reply) => {
+    try {
+      const updated = updateCaseWorkStatus(req.params.caseId, req.body?.workStatus as CaseWorkStatus);
+      if (updated.profile.workStatus !== 'pending_archive') syncLedgerFiles();
+      return updated;
+    } catch (error) {
+      const { statusCode, code } = error as { statusCode?: number; code?: string };
+      if (!statusCode) throw error;
+      return reply.code(statusCode).send({ error: error instanceof Error ? error.message : String(error), ...(code ? { code } : {}) });
+    }
   });
   // R21：正式归档只读清单 → 预览 → 二次确认 → 按号重开；旧快照只读。
   app.get<{ Params: { caseId: string } }>('/api/cases/:caseId/formal-archive', async (req, reply) => {

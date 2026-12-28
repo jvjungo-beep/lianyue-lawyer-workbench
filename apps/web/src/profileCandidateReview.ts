@@ -33,6 +33,7 @@ export interface CandidateReviewEntry {
   /** 逐字引用原文；空串表示抽取层没给引用。 */
   quote: string;
   quoteVerified: boolean;
+  sourceChanged?: boolean;
   /** 引文所在物理页码（0 表示未定位）。 */
   page: number;
   /** 来源材料（案卷内相对路径或文件名）。 */
@@ -65,14 +66,14 @@ export interface CandidateReviewGroup {
 
 /** 出处一行：文书类型 · 来源材料 · 第 N 页；页码缺失明确写「页码未定位」，不假装有出处。 */
 export function formatCandidateLocator(
-  candidate: Pick<ProfileCandidate, 'page' | 'source' | 'docKind'>
+  candidate: Pick<ProfileCandidate, 'page' | 'source' | 'docKind' | 'locatorLabel'>
 ): string {
   const parts: string[] = [];
   if (candidate.docKind) parts.push(DOC_KIND_LABELS[candidate.docKind as DocKind] ?? '其他材料');
   const source = (candidate.source || '').trim();
   if (source) parts.push(source);
   const page = Number.isFinite(candidate.page) ? Math.trunc(candidate.page) : 0;
-  parts.push(page > 0 ? `第 ${page} 页` : '页码未定位');
+  parts.push(candidate.locatorLabel || (page > 0 ? `第 ${page} 页` : '页码未定位'));
   return parts.join(' · ');
 }
 
@@ -87,6 +88,7 @@ function toReviewEntry(
     fieldLabel: PROFILE_FIELD_LABELS[candidate.field] ?? candidate.field,
     value: candidate.value,
     quote: candidate.quote || '',
+    sourceChanged: candidate.sourceChanged,
     quoteVerified: candidate.quoteVerified !== false && Boolean((candidate.quote || '').trim()),
     page: Number.isFinite(candidate.page) ? candidate.page : 0,
     source: candidate.source || '',
@@ -99,53 +101,92 @@ function toReviewEntry(
   };
 }
 
-/**
- * 把抽取报告里的 candidates / conflicts 拍成「按字段分组」的确认区模型。
- *
- * 规则：
- * - 只展示 status=pending 的候选（已采纳/已忽略的不再打扰律师）；
- * - 同一字段只出一组；组内按置信度降序，冲突候选保留冲突说明但绝不预选；
- * - 冲突里出现、候选列表却没带的（旧服务端只回冲突），照样补进组里，避免「有冲突却无入口」。
- */
+/** 仅在首次解析抽取响应时补入旧接口只在冲突中返回的候选。 */
+export function candidatesFromExtraction(
+  candidates: readonly ProfileCandidate[], conflicts: readonly ProfileConflict[]
+): ProfileCandidate[] {
+  const initial = new Map(candidates.map(candidate => [candidate.id, candidate]));
+  for (const conflict of conflicts) {
+    for (const candidate of conflict.candidates) {
+      if (candidate.status === 'pending' && !initial.has(candidate.id)) initial.set(candidate.id, candidate);
+    }
+  }
+  return [...initial.values()];
+}
+
+/** 待确认列表是当前全集。仅复用成员、取值和来源仍逐一匹配的抽取说明。 */
+export function pendingCandidateSnapshot(
+  candidates: readonly ProfileCandidate[], conflicts: readonly ProfileConflict[] = []
+) {
+  const byId = new Map(candidates.filter(item => item.status === 'pending').map(item => [item.id, item]));
+  const pending = [...byId.values()];
+  return {
+    candidates: pending,
+    conflicts: conflicts.filter(conflict =>
+      conflict.candidates.length === pending.filter(item => !item.sourceChanged && item.field === conflict.field).length &&
+      new Set(conflict.candidates.map(item => item.id)).size === conflict.candidates.length &&
+      conflict.candidates.every(previous => {
+        const current = byId.get(previous.id);
+        return !current?.sourceChanged && current?.field === conflict.field && current.value === previous.value && current.source === previous.source;
+      }))
+  };
+}
+
+/** 每次进入案件各持一份。决定发起时立即使旧读取失效，各次刷新以实际发出顺序为准。 */
+export class CandidateReviewRequests {
+  private read = 0;
+  private decision = 0;
+
+  beginRead() {
+    const serial = ++this.read;
+    return () => this.read === serial;
+  }
+
+  beginDecision() {
+    this.read++;
+    this.decision++;
+    return this.currentDecision();
+  }
+
+  currentDecision() {
+    const serial = this.decision;
+    return () => this.decision === serial;
+  }
+}
+
+/** 当前待确认的单值字段决定是否并列，抽取快照只补充仍匹配的说明。 */
 export function groupCandidatesForReview(
   candidates: readonly ProfileCandidate[],
   conflicts: readonly ProfileConflict[] = []
 ): CandidateReviewGroup[] {
-  const conflictByCandidateId = new Map<string, ProfileConflict>();
   const conflictByField = new Map<ProfileExtractionField, ProfileConflict>();
-  for (const conflict of conflicts) {
-    conflictByField.set(conflict.field, conflict);
-    for (const candidate of conflict.candidates) conflictByCandidateId.set(candidate.id, conflict);
-  }
-
-  const entriesById = new Map<string, CandidateReviewEntry>();
-  for (const candidate of candidates) {
-    if (candidate.status !== 'pending') continue;
-    const conflict = conflictByCandidateId.get(candidate.id) ?? undefined;
-    const pendingInConflict = conflict
-      ? conflict.candidates.filter((item) => item.status === 'pending').length
-      : 0;
-    entriesById.set(candidate.id, toReviewEntry(candidate, conflict, pendingInConflict > 1));
-  }
-
-  // 冲突里的候选若没出现在 candidates 里（旧接口兼容），仍然要给律师可点的入口。
-  for (const conflict of conflicts) {
-    const pending = conflict.candidates.filter((candidate) => candidate.status === 'pending');
-    if (pending.length < 2) continue;
-    for (const candidate of pending) {
-      if (entriesById.has(candidate.id)) continue;
-      entriesById.set(candidate.id, toReviewEntry(candidate, conflict, true));
-    }
+  const current = pendingCandidateSnapshot(candidates, conflicts);
+  const scalarFields: readonly ProfileExtractionField[] = ['caseNumber', 'court', 'causeOfAction'];
+  for (const field of scalarFields) {
+    const pending = current.candidates.filter(candidate => !candidate.sourceChanged && candidate.field === field);
+    // 与服务端 detectConflicts 一致，多个来源可以指向同一取值。
+    const values = new Set(pending.map(candidate => candidate.value.normalize('NFKC').replace(/\s+/g, '').toLowerCase()).filter(Boolean));
+    if (values.size < 2) continue;
+    const snapshot = current.conflicts.find(conflict => conflict.field === field);
+    conflictByField.set(field, snapshot ?? {
+      id: `conflict_${field}`, field, candidates: pending, resolution: 'pending_manual',
+      message: `${PROFILE_FIELD_LABELS[field]}有 ${values.size} 个不同取值待确认`
+    });
   }
 
   const fieldOrder = new Map<ProfileExtractionField, number>(
     PROFILE_EXTRACTION_FIELDS.map((field, index) => [field, index])
   );
   const groups = new Map<ProfileExtractionField, CandidateReviewGroup>();
-  for (const entry of entriesById.values()) {
+  for (const candidate of current.candidates) {
+    const conflict = conflictByField.get(candidate.field);
+    const active = candidate.sourceChanged ? undefined : conflict;
+    const entry = toReviewEntry(candidate, active, Boolean(active));
+    if (!active && scalarFields.includes(candidate.field)) {
+      entry.reason = entry.reason?.split('；').filter(item => item !== '不同材料/来源取值不一致，需人工确认').join('；') || undefined;
+    }
     let group = groups.get(entry.field);
     if (!group) {
-      const conflict = conflictByField.get(entry.field);
       group = {
         field: entry.field,
         label: PROFILE_FIELD_LABELS[entry.field] ?? entry.field,
@@ -239,14 +280,29 @@ export interface CandidateReviewDeps {
   listPending: (caseId: string) => Promise<ProfileCandidate[]>;
 }
 
+type CandidateActionFailure = { outcome: 'failed'; message: string; candidates?: ProfileCandidate[] };
+
+async function failedCandidateAction(deps: CandidateReviewDeps, caseId: string, error: unknown): Promise<CandidateActionFailure> {
+  const failure: CandidateActionFailure = { outcome: 'failed', message: candidateErrorMessage(error) };
+  const { status, code } = (error as ErrorLike | null) ?? {};
+  if (status === 409 && (code === 'PROFILE_CANDIDATE_DECIDED' || code === 'PROFILE_CANDIDATE_SOURCE_CHANGED')) {
+    try {
+      failure.candidates = await deps.listPending(caseId);
+    } catch (refreshError) {
+      failure.message += `。刷新待确认列表失败，${candidateErrorMessage(refreshError)}`;
+    }
+  }
+  return failure;
+}
+
 export type CandidateAcceptOutcome =
   | { outcome: 'accepted'; profile: CaseProfile | null; candidates: ProfileCandidate[] }
   | { outcome: 'manual_conflict'; message: string; backendMessage: string; field?: ProfileExtractionField }
-  | { outcome: 'failed'; message: string };
+  | CandidateActionFailure;
 
 export type CandidateRejectOutcome =
   | { outcome: 'rejected'; candidates: ProfileCandidate[] }
-  | { outcome: 'failed'; message: string };
+  | CandidateActionFailure;
 
 /**
  * 采纳一条候选：
@@ -276,7 +332,7 @@ export async function acceptCandidateAndRefresh(
         field: info.field
       };
     }
-    return { outcome: 'failed', message: info.message };
+    return failedCandidateAction(deps, caseId, error);
   }
 }
 
@@ -291,6 +347,6 @@ export async function rejectCandidateAndRefresh(
     const candidates = await deps.listPending(caseId);
     return { outcome: 'rejected', candidates };
   } catch (error) {
-    return { outcome: 'failed', message: candidateErrorMessage(error) };
+    return failedCandidateAction(deps, caseId, error);
   }
 }

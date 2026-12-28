@@ -405,11 +405,13 @@ def check_frontend_api_base_contract():
         "job: (jobId) => `/api/jobs/",
         "tables: (caseId) => `/api/cases/${encodeURIComponent(caseId)}/tables?revision=latest`",
         "review: (revisionId) => `/api/revisions/",
-        "export: (caseId) => `/api/cases/${encodeURIComponent(caseId)}/export?revision=latest`",
+        "export: (caseId, revisionId) => `/api/cases/${encodeURIComponent(caseId)}/export?revision=${encodeURIComponent(revisionId)}`",
+        "await fetch(API.export(caseId, revisionId)",
         "await fetch(url, opts)",
     )
     for fragment in required_js_fragments:
         _require(fragment in app_js, "app.js API 契约片段缺失: %s" % fragment)
+    _require("/export?revision=latest" not in app_js, "下载必须固定复核的修订，不得随最新候选变化")
     _require(
         "href=\"/static/styles.css?v=" in index_html and "src=\"/static/app.js?v=" in index_html,
         "index.html 静态资源未使用根路径 /static/ 引用",

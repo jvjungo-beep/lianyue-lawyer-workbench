@@ -16,6 +16,7 @@ import json
 import math
 import os
 import re
+from decimal import Decimal, localcontext
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -446,15 +447,51 @@ def _intake_question_bundles_same_topic(value: Any) -> bool:
     return any(re.search(pattern, text) for pattern in patterns)
 
 
-def _safe_arithmetic_result(value: Any) -> float | None:
+_AMOUNT_TOLERANCE = Decimal("0.005")
+
+
+def _amount_sum(terms: list[Decimal]) -> Decimal:
+    # 留足对齐小数位和累加进位的精度，不能先按分取整，也不依赖默认的 28 位上下文。
+    with localcontext() as ctx:
+        highest = max(term.adjusted() for term in terms)
+        lowest = min(term.as_tuple().exponent for term in terms)
+        ctx.prec = max(ctx.prec, highest - lowest + 1 + len(str(len(terms))))
+        return sum(terms, Decimal(0))
+
+
+def _amount_mismatch(left: Decimal, right: Decimal) -> bool:
+    return _amount_sum([left, right.copy_negate()]).copy_abs() > _AMOUNT_TOLERANCE
+
+
+# 金额和表达式共用十进制数字语法。先验完整分组，再去掉千分位，绝不拼接两个金额。
+_AMOUNT_WIDTH = str.maketrans("０１２３４５６７８９．，＋－−￥：", "0123456789.,+--¥:")
+_AMOUNT_INTEGER = r"(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)"
+_AMOUNT_NUMBER = rf"{_AMOUNT_INTEGER}(?:\.[0-9]+)?"
+_CURRENCY_PREFIX = r"(?:(?:人民币|CNY|RMB)\s*:?\s*)?¥?\s*"
+_AMOUNT_TEXT = re.compile(
+    rf"{_CURRENCY_PREFIX}([+-]?)\s*({_AMOUNT_NUMBER})\s*([千万亿]?)\s*(?:[元圆])?\s*(?:整|正)?",
+    re.IGNORECASE,
+)
+_SUBUNIT_NAMES = "零〇一二两三四五六七八九壹贰叁肆伍陆柒捌玖"
+_SUBUNIT_DIGITS = str.maketrans(_SUBUNIT_NAMES, "001223456789123456789")
+_SUBUNIT = rf"([0-9{_SUBUNIT_NAMES}])"
+_SUBUNIT_TEXT = re.compile(
+    rf"{_CURRENCY_PREFIX}([+-]?)\s*({_AMOUNT_INTEGER})\s*[元圆]\s*"
+    rf"(?:{_SUBUNIT}\s*角\s*(?:{_SUBUNIT}\s*分|整)?|[零〇0]?{_SUBUNIT}\s*分)",
+    re.IGNORECASE,
+)
+
+
+def _safe_arithmetic_result(value: Any) -> Decimal | None:
     """Evaluate a tiny decimal +/- expression without using eval."""
 
     if not isinstance(value, str):
         return None
-    compact = value.replace(",", "").replace("，", "").replace(" ", "")
-    if not re.fullmatch(r"[-+]?\d+(?:\.\d+)?(?:[-+]\d+(?:\.\d+)?)*", compact):
+    text = value.translate(_AMOUNT_WIDTH).strip()
+    if not re.fullmatch(rf"[-+]?\s*{_AMOUNT_NUMBER}(?:\s*[-+]\s*{_AMOUNT_NUMBER})*", text):
         return None
-    return sum(float(token) for token in re.findall(r"[-+]?\d+(?:\.\d+)?", compact))
+    compact = re.sub(r"[\s,]", "", text)
+    return _amount_sum([Decimal(token) for token in re.findall(r"[-+]?\d+(?:\.\d+)?", compact)])
 
 
 def _raw_choice_matches(value: Any, choice: str) -> bool:
@@ -578,21 +615,25 @@ def _field_binding_amount_errors(item: dict[str, Any]) -> list[str]:
     field_key = _text(item.get("field_key")).lower()
     is_payment_field = any(token in field_key for token in ("payment", "refund", "付款", "支付", "返还", "清偿"))
     is_amount_field = any(token in field_key for token in ("amount", "金额", "款项", "gross_due", "net_outstanding"))
-    if not (is_amount_field or is_payment_field):
-        return []
     binding = item.get("answer_binding")
     if not isinstance(binding, dict):
         return []
     value = binding.get("normalized_value")
+    resolved = binding.get("resolution_status") == "resolved"
     errors: list[str] = []
     if is_payment_field:
-        if binding.get("resolution_status") == "resolved":
+        if resolved:
             if not isinstance(value, dict) or not _nonempty(value.get("time_range") or value.get("payment_time_range")):
                 errors.append("付款状态必须绑定具体 entity_ref 及时间范围")
             elif _nonempty(value.get("entity_ref")) and _text(value.get("entity_ref")).strip() != _text(item.get("entity_ref")).strip():
                 errors.append("付款状态 normalized_value.entity_ref 必须与问题 entity_ref 一致")
     if not isinstance(value, dict):
         return errors
+    amount_kind = _text(value.get("amount_kind") or value.get("basis")).strip()
+    # 已明确采用净额的结构化回答不依赖 field_key 使用哪种别名。
+    selected_net_amount = resolved and amount_kind == "net_outstanding" and "adopted_amount" in value
+    if not (is_amount_field or is_payment_field or selected_net_amount):
+        return []
     numeric_keys = (
         "source_amount",
         "line_item_amount",
@@ -609,7 +650,6 @@ def _field_binding_amount_errors(item: dict[str, Any]) -> list[str]:
         numeric = _numeric_amount(value.get(key))
         if numeric is None or numeric < 0:
             errors.append(f"field_binding_v1 的金额字段 {key} 必须是非负数")
-    amount_kind = _text(value.get("amount_kind") or value.get("basis")).strip()
     if amount_kind in {"net_outstanding", "balance_after_historical_payment"} and value.get("historical_payments_already_deducted") is not True:
         errors.append("net_outstanding 必须明确 historical_payments_already_deducted=true")
     if value.get("historical_payments_already_deducted") is True:
@@ -619,7 +659,7 @@ def _field_binding_amount_errors(item: dict[str, Any]) -> list[str]:
         field_key in {"amount.claimed", "amount.adopted", "claimed_amount", "adopted_amount"}
         or "adopted_amount" in value
     )
-    if amount_selection and binding.get("resolution_status") == "resolved":
+    if amount_selection and resolved:
         source_amounts = value.get("source_amounts")
         calculations = value.get("calculation_results")
         if not isinstance(source_amounts, list) or not source_amounts:
@@ -634,7 +674,7 @@ def _field_binding_amount_errors(item: dict[str, Any]) -> list[str]:
         if not isinstance(calculations, list):
             errors.append("采用金额必须保留 calculation_results 数组；没有分项计算时使用空数组")
         else:
-            calculation_values: list[float] = []
+            calculation_values: list[Decimal] = []
             for index, calculation in enumerate(calculations, start=1):
                 if not isinstance(calculation, dict):
                     errors.append(f"calculation_results 第{index}项必须是对象")
@@ -647,18 +687,22 @@ def _field_binding_amount_errors(item: dict[str, Any]) -> list[str]:
                 source_refs = calculation.get("source_refs")
                 if not isinstance(source_refs, list) or not source_refs or any(not _nonempty(ref) for ref in source_refs):
                     errors.append(f"calculation_results 第{index}项必须保存非空 source_refs")
-                if abs(computed - declared) > 0.005:
+                if _amount_mismatch(computed, declared):
                     errors.append(f"calculation_results 第{index}项的 expression 与 result 不一致")
-                calculation_values.append(declared)
-            selected_net = _numeric_amount(value.get("net_outstanding"))
+                # 复算值和申报值均须直接对照净额与采用额，避免两次容差叠加。
+                calculation_values.extend((computed, declared))
             if amount_kind == "net_outstanding":
+                selected_net = _numeric_amount(value.get("net_outstanding"))
+                adopted = _numeric_amount(value.get("adopted_amount"))
+                if selected_net is not None and adopted is not None and _amount_mismatch(selected_net, adopted):
+                    errors.append("resolved net_outstanding 与 adopted_amount 不一致，请将该字段标为 ambiguous")
                 if not calculation_values:
                     errors.append("net_outstanding 必须保留至少一项可复算的 calculation_results")
                 else:
-                    if selected_net is None:
-                        selected_net = _numeric_amount(value.get("adopted_amount"))
-                    if selected_net is not None and any(
-                        abs(result - selected_net) > 0.005 for result in calculation_values
+                    if any(
+                        _amount_mismatch(result, amount)
+                        for result in calculation_values
+                        for amount in (selected_net, adopted) if amount is not None
                     ):
                         errors.append(
                             "resolved net_outstanding 的所有 calculation_results 必须与采用金额一致；"
@@ -681,11 +725,11 @@ def _field_binding_amount_errors(item: dict[str, Any]) -> list[str]:
                 seen_deductions.add(deduction_id)
     gross_due = _numeric_amount(value.get("gross_due"))
     net_outstanding = _numeric_amount(value.get("net_outstanding"))
-    historical_paid = _numeric_amount(value.get("historical_paid", value.get("historical_payment_amount")))
-    if gross_due is not None and net_outstanding is not None and historical_paid is not None:
-        expected = gross_due - historical_paid
-        if abs(expected - net_outstanding) > 0.005:
-            errors.append("gross_due、historical_paid 与 net_outstanding 的分项计算结果不一致")
+    if gross_due is not None and net_outstanding is not None:
+        for key in ("historical_paid", "historical_payment_amount"):
+            paid = _numeric_amount(value.get(key))
+            if paid is not None and _amount_mismatch(_amount_sum([gross_due, paid.copy_negate()]), net_outstanding):
+                errors.append(f"gross_due、{key} 与 net_outstanding 的分项计算结果不一致")
     return errors
 
 
@@ -1984,21 +2028,36 @@ def _risk_fields(value: Any, label: str) -> list[str]:
     return messages
 
 
-def _numeric_amount(value: Any) -> float | None:
+class _ManifestFloat(float):
+    """保留 JSON 原数值文本供金额复算，其他字段仍按浮点数读取和序列化。"""
+
+    def __new__(cls, token):
+        number = super().__new__(cls, token)
+        number.literal = token
+        return number
+
+
+def _numeric_amount(value: Any) -> Decimal | None:
     if isinstance(value, bool):
         return None
-    if isinstance(value, (int, float)):
-        return float(value)
-    text = _text(value).replace(",", "").replace("，", "")
-    match = re.search(r"[-+]?\d+(?:\.\d+)?", text)
+    if isinstance(value, (int, float, Decimal)):
+        number = Decimal(value.literal if isinstance(value, _ManifestFloat) else str(value))
+        return number if number.is_finite() else None
+    if not isinstance(value, str):
+        return None
+    text = value.translate(_AMOUNT_WIDTH).strip()
+    match = _AMOUNT_TEXT.fullmatch(text)
+    if match:
+        sign, number, unit = match.groups()
+        scale = {"": 0, "千": 3, "万": 4, "亿": 8}[unit]
+        return Decimal(f"{sign}{number.replace(',', '')}e{scale}")
+    # 元角分只接受完整的整数元加角／分。财务大写只在角分数位转换。
+    match = _SUBUNIT_TEXT.fullmatch(text)
     if not match:
         return None
-    number = float(match.group(0))
-    if "万" in text:
-        number *= 10000
-    elif "千" in text:
-        number *= 1000
-    return number
+    sign, whole, jiao, fen, fen_only = match.groups()
+    fraction = ((jiao or "0") + (fen or fen_only or "0")).translate(_SUBUNIT_DIGITS)
+    return Decimal(f"{sign}{whole.replace(',', '')}.{fraction}")
 
 
 def _amount_basis(text: Any) -> str | None:
@@ -4060,7 +4119,7 @@ def build_document(data: dict[str, Any], output_path: Path, base_dir: Path, allo
 
 def _load_json(path: Path) -> dict[str, Any]:
     try:
-        loaded = json.loads(path.read_text(encoding="utf-8-sig"))
+        loaded = json.loads(path.read_text(encoding="utf-8-sig"), parse_float=_ManifestFloat)
     except (OSError, json.JSONDecodeError) as exc:
         raise ManifestError([f"读取 manifest 失败：{exc}"]) from None
     if not isinstance(loaded, dict):

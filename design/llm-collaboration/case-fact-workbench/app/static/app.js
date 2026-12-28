@@ -21,7 +21,7 @@
     retry: (jobId) => `/api/jobs/${encodeURIComponent(jobId)}/retry`,
     tables: (caseId) => `/api/cases/${encodeURIComponent(caseId)}/tables?revision=latest`,
     review: (revisionId) => `/api/revisions/${encodeURIComponent(revisionId)}/review`,
-    export: (caseId) => `/api/cases/${encodeURIComponent(caseId)}/export?revision=latest`
+    export: (caseId, revisionId) => `/api/cases/${encodeURIComponent(caseId)}/export?revision=${encodeURIComponent(revisionId)}`
   };
 
   const RESULT_STATUS_LABELS = {
@@ -211,8 +211,9 @@
     activeTab: 'overview',
     actionMessage: null,
     reviewMessage: null,
+    reviewTarget: null,
     reviewSubmitting: false,
-    exporting: false,
+    exporting: null,
     busyAction: null,
     previewSeq: 0,
     previewSource: null,
@@ -1116,14 +1117,24 @@
     }
   }
 
-  function resetReviewInputs() {
+  function clearReviewConfirmation() {
     const reviewer = $('reviewer-input');
     const confirm = $('review-confirm');
     if (reviewer) reviewer.value = '';
     if (confirm) confirm.checked = false;
-    state.reviewMessage = null;
+    state.reviewTarget = null;
     state.reviewSubmitting = false;
-    state.exporting = false;
+  }
+
+  function matchesReviewTarget(target) {
+    return Boolean(target && target.caseId === state.selectedCaseId &&
+      state.tables && target.revisionId === state.tables.revision_id);
+  }
+
+  function resetReviewInputs() {
+    clearReviewConfirmation();
+    state.reviewMessage = null;
+    state.exporting = null;
   }
 
   function resetDetailMessages() {
@@ -1151,8 +1162,6 @@
     if (!options.silent) {
       resetDetailMessages();
       state.reviewMessage = null;
-      $('reviewer-input').value = '';
-      $('review-confirm').checked = false;
     }
     $('search-view').hidden = true;
     $('detail-view').hidden = false;
@@ -1186,7 +1195,11 @@
     const tablesRes = results[2];
 
     if (!overviewRes.ok) {
+      clearReviewConfirmation();
+      state.tablesLoading = false;
       if (options.silent) {
+        state.tablesError = overviewRes.error.message;
+        renderReview();
         showGlobalStatus(`刷新案件失败：${overviewRes.error.message}`, 'error');
         return;
       }
@@ -1228,6 +1241,11 @@
     state.jobError = null;
     state.jobLoading = Boolean(state.job && state.job.job_id);
     if (state.job && state.job.job_id) {
+      // 静默刷新还要等待任务详情。两表和复核对象须同时切换，期间不能沿用旧勾选。
+      if (options.silent) {
+        renderTables();
+        renderReview();
+      }
       renderJob();
       try {
         const jobData = await apiFetch(API.job(state.job.job_id));
@@ -1966,25 +1984,26 @@
 
   async function loadTablesOnly() {
     const caseId = state.selectedCaseId;
+    const seq = state.detailSeq;
     if (!caseId || state.tablesLoading) return;
     state.tablesLoading = true;
     state.tablesError = null;
     renderTables();
     try {
       const data = await apiFetch(API.tables(caseId));
-      if (state.selectedCaseId !== caseId) return;
+      if (state.selectedCaseId !== caseId || seq !== state.detailSeq) return;
       state.tables = data || null;
       state.tablesLoaded = true;
     } catch (error) {
-      if (state.selectedCaseId !== caseId) return;
+      if (state.selectedCaseId !== caseId || seq !== state.detailSeq) return;
+      state.tables = null;
       if (Number(error.status) === 404) {
-        state.tables = null;
         state.tablesError = null;
       } else {
         state.tablesError = error.message;
       }
     } finally {
-      if (state.selectedCaseId === caseId) {
+      if (state.selectedCaseId === caseId && seq === state.detailSeq) {
         state.tablesLoading = false;
         state.tablesLoaded = true;
         renderTables();
@@ -2004,7 +2023,20 @@
     const sealed = isTablesSealed(tables);
     const hasRevision = Boolean(tables && tables.revision_id);
     const statusInfoValue = tablesStatusInfo(tables);
+    if (!canEdit || !hasRevision || sealed || !state.selectedCaseId || state.tablesError) {
+      clearReviewConfirmation();
+    } else if (!matchesReviewTarget(state.reviewTarget)) {
+      if (state.reviewTarget) {
+        state.reviewMessage = { text: '修订已更新，请重新核对两表并填写复核信息。', tone: '' };
+      }
+      clearReviewConfirmation();
+      state.reviewTarget = { caseId: state.selectedCaseId, revisionId: tables.revision_id };
+    }
 
+    if (state.exporting && state.exporting.revisionId !== (tables && tables.revision_id)) {
+      state.exporting = null;
+      state.reviewMessage = null;
+    }
     appendKv(meta, '修订 ID', textOrDash(tables && tables.revision_id));
     appendKv(meta, '当前状态', statusInfoValue.label);
     appendKv(meta, '封存状态', sealed ? '已定稿封存' : (hasRevision ? '未封存' : '无候选修订'));
@@ -2019,7 +2051,7 @@
     const confirmInput = $('review-confirm');
     const submitButton = $('review-submit');
     const exportButton = $('export-button');
-    const locked = !canEdit || !hasRevision || sealed || state.reviewSubmitting;
+    const locked = !state.reviewTarget || state.reviewSubmitting;
 
     reviewerInput.disabled = locked;
     confirmInput.disabled = locked;
@@ -2073,6 +2105,14 @@
       renderReview();
       return;
     }
+    const target = state.reviewTarget;
+    if (!matchesReviewTarget(target) || state.tablesError) {
+      clearReviewConfirmation();
+      state.reviewMessage = { text: '复核对象已变化，请重新核对当前修订并确认。', tone: 'error' };
+      renderTables();
+      renderReview();
+      return;
+    }
     const reviewerInput = $('reviewer-input');
     const confirmInput = $('review-confirm');
     const reviewer = reviewerInput.value.trim();
@@ -2098,7 +2138,7 @@
         method: 'POST',
         body: { reviewer: reviewer, confirmation: confirmation }
       });
-      if (state.selectedCaseId !== caseId) return;
+      if (state.reviewTarget !== target || !matchesReviewTarget(target)) return;
       const sealed = Boolean(data && data.sealed === true);
       const returnedStatus = data && data.status ? statusInfo(data.status, RESULT_STATUS_LABELS).label : '';
       let text = `复核已记录（复核人：${reviewer}）`;
@@ -2110,7 +2150,7 @@
       showGlobalStatus(text, 'success');
       await loadDetail(caseId, { silent: true });
     } catch (error) {
-      if (state.selectedCaseId !== caseId) return;
+      if (state.reviewTarget !== target || !matchesReviewTarget(target)) return;
       const status = Number(error && error.status);
       const detail = error && (error.detail || (error.data && error.data.detail));
       const code = (detail && typeof detail === 'object' && detail.code) || (error && error.code) || '';
@@ -2128,6 +2168,7 @@
         : (status === 403 ? '无权复核：' : '复核提交失败：');
       const text = `${prefix}${reason}`;
       state.reviewSubmitting = false;
+      if (status === 409 || status === 403) clearReviewConfirmation();
       state.reviewMessage = { text: text, tone: 'error' };
       renderReview();
       showGlobalStatus(text, 'error');
@@ -2150,11 +2191,15 @@
       renderReview();
       return;
     }
-    state.exporting = true;
+    const revisionId = state.tables.revision_id;
+    const request = { caseId, revisionId };
+    const isCurrent = () => state.exporting === request && state.selectedCaseId === caseId &&
+      state.tables && state.tables.revision_id === revisionId;
+    state.exporting = request;
     state.reviewMessage = { text: '正在生成 Markdown 导出…', tone: '' };
     renderReview();
     try {
-      const response = await fetch(API.export(caseId), {
+      const response = await fetch(API.export(caseId, revisionId), {
         headers: { Accept: 'text/markdown, text/plain;q=0.9, */*;q=0.1' }
       });
       if (!response.ok) {
@@ -2185,24 +2230,22 @@
         throw failure;
       }
       const markdown = await response.text();
+      if (!isCurrent()) return;
       const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
-      const revisionId = state.tables.revision_id || 'latest';
       link.href = url;
       link.download = `case-facts-${caseId}-${revisionId}.md`;
       document.body.appendChild(link);
       link.click();
       link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      if (state.selectedCaseId === caseId) {
-        state.exporting = false;
-        state.reviewMessage = { text: 'Markdown 已生成并开始下载。', tone: 'success' };
-        renderReview();
-      }
+      state.exporting = null;
+      state.reviewMessage = { text: 'Markdown 已生成并开始下载。', tone: 'success' };
+      renderReview();
     } catch (error) {
-      if (state.selectedCaseId === caseId) {
-        state.exporting = false;
+      if (isCurrent()) {
+        state.exporting = null;
         const status = Number(error && error.status);
         const prefix = status === 409 ? '导出被拒：' : (status === 403 ? '无权导出：' : '导出失败：');
         const text = `${prefix}${error.message}`;
@@ -2254,12 +2297,13 @@
     $('preview-text').textContent = '';
 
     if (!data.material_id || data.page_no === undefined || data.page_no === null) {
-      if (data.preview_url) {
+      if (data.preview_url && !data.quote) {
         setHidden($('preview-loading'), true);
         renderPreviewPage(data, data);
         return;
       }
       setHidden($('preview-loading'), true);
+      setHidden($('preview-content'), !data.quote);
       showStateError($('preview-error'), '该出处缺少可回查的原件材料 ID 或页码。', null);
       setHidden($('preview-error'), false);
       return;
@@ -2268,11 +2312,23 @@
     try {
       const page = await apiFetch(API.materialPage(data.material_id, data.page_no));
       if (seq !== state.previewSeq) return;
+      if (data.quote) {
+        const changed = ['material_id', 'page_no', 'name', 'source_version'].some((key) =>
+          data[key] != null && data[key] !== '' && page && page[key] != null && page[key] !== '' &&
+          String(data[key]) !== String(page[key]));
+        if (changed || !page || typeof page.text !== 'string' || !page.text.includes(data.quote)) {
+          setHidden($('preview-loading'), true);
+          setHidden($('preview-content'), false);
+          showStateError($('preview-error'), '来源已变化或引文无法核实，仅显示历史出处。请核对原件并重新同步。', null);
+          setHidden($('preview-error'), false);
+          return;
+        }
+      }
       renderPreviewPage(page || {}, data);
     } catch (error) {
       if (seq !== state.previewSeq) return;
       setHidden($('preview-loading'), true);
-      setHidden($('preview-content'), true);
+      setHidden($('preview-content'), !data.quote);
       showStateError($('preview-error'), `原件页加载失败：${error.message}`, () => {
         openPreview(state.previewSource || data, state.previewContext || contextLabel);
       });

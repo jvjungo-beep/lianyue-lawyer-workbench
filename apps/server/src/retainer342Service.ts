@@ -1,13 +1,17 @@
-import { spawnPython } from './pythonRuntime.js';
-import crypto from 'node:crypto';
+import { execFilePython, spawnPython } from './pythonRuntime.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { RetainerGenerateRequest, RetainerGenerateResult, RetainerPartyFact, RetainerTemplateGenerationRecord, RetainerTemplateSnapshot } from '@litigation/shared';
-import { getCaseRow } from './db.js';
-import { resolveLawyersByIds } from './lawyerService.js';
-import { normalizeRetainerParties, registerGeneratedDocs, resolveCaseNo, RetainerInputError, sanitizedPythonEnv, type GenerateJsonResult } from './retainerService.js';
+import type { RetainerFieldIssue, RetainerGenerateRequest, RetainerGenerateResult, RetainerTemplateGenerationRecord, RetainerTemplateSnapshot } from '@litigation/shared';
+import { verifyCaseDirectory } from './caseDirectoryGuard.js';
+import { assertCheckedProfileExpected } from './caseManager.js';
+import { retainerProfileSnapshot } from '@litigation/shared';
+import {
+  collectRetainerFactIssues, collectRetainerSelectionIssues, hasRetainerFeeInput, resolveRetainerFixedFees,
+  resolveRetainerPartyNames, resolveRetainerPureRiskFee, resolveRetainerRiskFee
+} from './retainerValidation.js';
+import { normalizeRetainerParties, registerGeneratedDocs, resolveCaseNo, resolveRetainerTarget, resolveRetainerLawyers, retainerPendingItems, type RetainerGenerationRequest, RetainerInputError, sanitizedPythonEnv, type GenerateJsonResult } from './retainerService.js';
 import { writeTemplateGenerationRecord } from './templateRegistry.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -57,6 +61,33 @@ export function getRetainer342TemplateCatalog() {
   };
 }
 
+/** 在选择字段形状校验通过后，预检和出件按同一目录决定可选文书。 */
+export function selectRetainer342Templates(request: Pick<RetainerGenerateRequest, 'caseType' | 'partyType' | 'documentKinds' | 'proceduralTemplateIds'>) {
+  const { caseType, partyType, documentKinds } = request;
+  const group = caseType === 'legal_counsel' ? '常年法律顾问' : caseType === 'criminal' ? '刑事' : partyType === 'organization' ? '公司委托' : '个人委托';
+  const groupEntries = MANIFEST.groups[group];
+  if (!groupEntries) throw new RetainerInputError('3.4.2 模板组不存在：' + group);
+  const issues: RetainerFieldIssue[] = [];
+  const requested = documentKinds && new Set<string>(documentKinds);
+  const selectedCore = requested ? groupEntries.filter((entry) => requested.has(entry.kind)) : groupEntries;
+  const unknown = documentKinds?.filter((kind) => !groupEntries.some((entry) => entry.kind === kind));
+  if (unknown?.length) {
+    issues.push({ field: 'documentKinds', label: '文书种类', message: '当前模板组不支持的文书种类：' + unknown.join('、') });
+  }
+  const proceduralIds = [...new Set((request.proceduralTemplateIds ?? []).map((id) => id.trim()))];
+  const proceduralEntries: ProceduralEntry[] = [];
+  if (proceduralIds.length && caseType !== 'civil') {
+    issues.push({ field: 'proceduralTemplateIds', label: '程序性文书模板', message: '程序性文书模板仅适用于民事委托' });
+  } else {
+    for (const id of proceduralIds) {
+      const entry = MANIFEST.procedural.find((item) => item.id === id);
+      if (entry) proceduralEntries.push(entry);
+      else issues.push({ field: 'proceduralTemplateIds', label: '程序性文书模板', message: '未知程序性文书模板：' + id });
+    }
+  }
+  return { issues, group, selectedCore, proceduralIds, proceduralEntries };
+}
+
 function text(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
@@ -77,20 +108,13 @@ function normalizeFeeType(value: unknown, caseType: string): 'fixed' | 'semi_ris
   return normalized as 'fixed' | 'semi_risk' | 'pure_risk';
 }
 
-function feeDescForRequest(request: RetainerGenerateRequest, feeType: 'fixed' | 'semi_risk' | 'pure_risk', caseType: string): string {
+function feeDescForRequest(request: RetainerGenerateRequest, feeType: 'fixed' | 'semi_risk' | 'pure_risk'): string {
   const amount = text(request.feeAmount);
   const upfront = text(request.upfrontFee);
-  const risk = text(request.riskRate);
-  const secondInstance = text(request.secondInstanceFee);
+  // 非合同选件也会由生成器读取费用，补单位前只剥掉一个已有百分号。
+  const risk = text(request.riskRate).replace(/[%％]$/, '').trim();
   const description = text(request.feeDesc);
-  if (secondInstance && feeType !== 'fixed') throw new RetainerInputError('二审阶段律师费仅适用于固定收费，请清空该字段或改选固定收费');
-  if (secondInstance && caseType !== 'civil') throw new RetainerInputError('二审阶段律师费仅适用于民事固定收费，请清空该字段或改选民事委托');
-  if (feeType === 'fixed') {
-    if (upfront || risk) throw new RetainerInputError('固定收费与风险前期金额、风险比例互斥，请清空风险字段');
-    const value = amount || description;
-    if (!value) throw new RetainerInputError('固定律师费金额不能为空');
-    return value;
-  }
+  if (feeType === 'fixed') return amount || description;
   if (feeType === 'semi_risk') {
     if (amount) throw new RetainerInputError('半风险收费与固定收费金额互斥，请改填前期金额和风险比例');
     if (upfront && risk) return `前期${upfront}+${risk}%`;
@@ -101,6 +125,33 @@ function feeDescForRequest(request: RetainerGenerateRequest, feeType: 'fixed' | 
   if (risk) return `${risk}%`;
   if (description) return description;
   throw new RetainerInputError('全风险收费必须填写风险比例');
+}
+
+/** 只读复用出件解析，避免重复实现旧比例语法、阶段顺序和顾问期限。 */
+export function checkRetainerGeneratorFields(input: Partial<RetainerGenerateRequest>): Promise<RetainerFieldIssue | undefined> | undefined {
+  const criminal = input.caseType === 'criminal';
+  const oldPureRisk = input.caseType === 'civil' && input.contentVersion === '342' && input.feeType === 'pure-risk' &&
+    !text(input.riskRate) && Boolean(text(input.feeDesc));
+  if (!criminal && input.caseType !== 'legal_counsel' && !oldPureRisk) return;
+  const field = oldPureRisk ? 'feeDesc' : criminal ? 'stage' : 'counselTerm';
+  const label = oldPureRisk ? '费用描述' : criminal ? '代理阶段' : '顾问期限';
+  const facts = oldPureRisk ? { fee_desc: text(input.feeDesc) } : criminal
+    ? { case_type: input.caseType, version: input.contentVersion ?? 'legacy', stage: text(input.stage) }
+    : { case_type: input.caseType, counsel_start_date: text(input.counselStartDate), counsel_end_date: text(input.counselEndDate), counsel_term: text(input.counselTerm) };
+  return new Promise((resolve, reject) => {
+    const child = execFilePython([SCRIPT, oldPureRisk ? '--check-pure-risk' : '--check-period'], { env: sanitizedPythonEnv(), timeout: 15000 }, (error, stdout) => {
+      if (error) return reject(new Error(label + '预检失败，请检查本机 Python 环境后重试'));
+      try {
+        const { message } = JSON.parse(stdout);
+        if (typeof message !== 'string') throw new Error();
+        resolve(message ? { field, label, message } : undefined);
+      } catch {
+        reject(new Error('未取得' + label + '核对结果，请重试'));
+      }
+    });
+    child.stdin?.on('error', reject);
+    child.stdin?.end(JSON.stringify(facts));
+  });
 }
 
 function runGenerate342(inputFile: string, outDir: string, cwd: string, timeoutMs = 180000): Promise<GenerateJsonResult> {
@@ -122,73 +173,31 @@ function runGenerate342(inputFile: string, outDir: string, cwd: string, timeoutM
   });
 }
 
-function resolveTargetDirectory(caseRootPath: string, targetDirInput: string): { targetDirAbs: string; targetInsideCase: boolean; targetRelDir: string } {
-  const caseRootReal = fs.realpathSync(caseRootPath);
-  const defaultDir = path.join(caseRootReal, '01_基础信息与代理手续', '01_委托合同与授权委托书');
-  let requestedDirAbs = defaultDir;
-  if (targetDirInput) {
-    requestedDirAbs = path.resolve(targetDirInput);
-    if (!fs.existsSync(requestedDirAbs) || !fs.statSync(requestedDirAbs).isDirectory()) {
-      throw new RetainerInputError(`保存位置不存在或不可访问：${requestedDirAbs}`);
-    }
-    if (fs.lstatSync(requestedDirAbs).isSymbolicLink()) throw new RetainerInputError('保存位置不能是符号链接，请选择解析后的真实目录');
-  }
-  const lexicalRel = path.relative(path.resolve(caseRootPath), requestedDirAbs);
-  const lexicalInside = lexicalRel === '' || (!path.isAbsolute(lexicalRel) && lexicalRel !== '..' && !lexicalRel.startsWith(`..${path.sep}`));
-  let probe = requestedDirAbs;
-  while (probe && !fs.existsSync(probe)) {
-    const next = path.dirname(probe);
-    if (next === probe) break;
-    probe = next;
-  }
-  if (lexicalInside && probe && fs.existsSync(probe)) {
-    const probeReal = fs.realpathSync(probe);
-    const probeRel = path.relative(caseRootReal, probeReal);
-    const probeInside = probeRel === '' || (!path.isAbsolute(probeRel) && probeRel !== '..' && !probeRel.startsWith(`..${path.sep}`));
-    if (!probeInside) throw new RetainerInputError('保存位置通过符号链接跳到案外，已拒绝写入和索引登记');
-  }
-  fs.mkdirSync(requestedDirAbs, { recursive: true });
-  const targetDirAbs = fs.realpathSync(requestedDirAbs);
-  if (!fs.statSync(targetDirAbs).isDirectory()) throw new RetainerInputError('保存位置不是有效目录');
-  const rel = path.relative(caseRootReal, targetDirAbs);
-  const realInside = rel === '' || (!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`));
-  if (lexicalInside && !realInside) throw new RetainerInputError('保存位置通过符号链接跳到案外，已拒绝写入和索引登记');
-  return { targetDirAbs, targetInsideCase: realInside, targetRelDir: realInside ? rel.split(path.sep).join('/') : '' };
-}
-
 /**
  * 模块 5 · retainer-offline 3.4.2 内容小闭环：
  * 12 个字段 + 收费方式（固定/半风险/全风险）+ 名册律师（1-2，按序）+ 可选多委托方/案号
  * → 3 组委托类模板（含《诉讼风险告知书》补充；常年顾问走补充组）或附加 25 份程序性模板
  * → 回读无占位符 → 案件文档登记 → template_generation_records 留痕。旧 /retainer/generate 的 legacy 27 模板路径不变。
  */
-export async function generateRetainer342Documents(request: RetainerGenerateRequest): Promise<RetainerGenerateResult> {
-  const row = getCaseRow(request.caseId);
-  if (!row) throw new RetainerInputError('案件不存在');
+export async function generateRetainer342Documents(request: RetainerGenerationRequest): Promise<RetainerGenerateResult> {
+  const row = verifyCaseDirectory(request.caseId, { expectedDirectory: request.expectedDirectory });
+  assertCheckedProfileExpected(row, request.expectedProfile === undefined ? retainerProfileSnapshot(row.profile) : request.expectedProfile);
   if (!fs.existsSync(SCRIPT)) throw new Error('3.4.2 委托文书生成器缺失（vendor/litigation-retainer-generator/generate_342.py）');
   const caseType = request.caseType;
-  if (caseType !== 'civil' && caseType !== 'criminal' && caseType !== 'legal_counsel') throw new RetainerInputError('3.4.2 内容仅支持 civil、criminal 或 legal_counsel');
-  if (!Array.isArray(request.lawyerIds) || request.lawyerIds.some((id) => typeof id !== 'string')) {
-    throw new RetainerInputError('请明确勾选 1 至 2 名律师');
-  }
-  const rawLawyerIds = request.lawyerIds.map((id) => id.trim()).filter(Boolean);
-  if (!rawLawyerIds.length || rawLawyerIds.length > 2) throw new RetainerInputError('请明确勾选 1 至 2 名律师；系统不会回退到名册第一人');
-  if (new Set(rawLawyerIds).size !== rawLawyerIds.length) throw new RetainerInputError('承办律师不能重复选择');
-  let lawyers: ReturnType<typeof resolveLawyersByIds>;
-  try {
-    lawyers = resolveLawyersByIds(rawLawyerIds);
-  } catch (error) {
-    throw new RetainerInputError(error instanceof Error ? error.message : String(error));
-  }
-  if (!lawyers.length) throw new RetainerInputError('请明确勾选 1 至 2 名律师；系统不会回退到名册第一人');
-  for (const lawyer of lawyers) if (!lawyer.name.trim()) throw new RetainerInputError('名册律师姓名不能为空');
+  const input = request.contentVersion === undefined ? { ...request, contentVersion: '342' as const } : request;
+  const partyNames = resolveRetainerPartyNames(input);
+  const issues = [...collectRetainerSelectionIssues(input), ...collectRetainerFactIssues(input, partyNames)];
+  if (issues.length) throw new RetainerInputError(issues[0].message, { fieldPaths: issues });
+  if (request.contentVersion === 'legacy') throw new RetainerInputError('342 生成入口不支持旧模板版本');
+  const rawLawyerIds = request.lawyerIds.map((id) => id.trim());
+  const lawyers = resolveRetainerLawyers(request);
+  const parties = normalizeRetainerParties(request.parties, caseType);
 
   let partyType: 'individual' | 'organization' | undefined;
   let plaintiff = '';
   let defendant = '';
   let cause = '';
   let stage = '';
-  let parties: RetainerPartyFact[] = [];
   let counselStartDate = '';
   let counselEndDate = '';
   let counselTerm = '';
@@ -199,12 +208,11 @@ export async function generateRetainer342Documents(request: RetainerGenerateRequ
     counselTerm = requiredText(request.counselTerm, '顾问期限');
   } else if (caseType === 'criminal') {
     partyType = 'individual';
-    plaintiff = requiredText(request.plaintiff, '委托人');
-    defendant = requiredText(request.defendant, '犯罪嫌疑人/被告人');
+    plaintiff = requiredText(partyNames.plaintiff, '委托人');
+    defendant = requiredText(partyNames.defendant, '犯罪嫌疑人/被告人');
     cause = requiredText(request.cause || request.crime, '涉嫌罪名');
     stage = requiredText(request.stage, '代理阶段');
   } else {
-    parties = normalizeRetainerParties(request.parties, caseType);
     if (parties.length) {
       const names = parties.map((party) => party.name).join('、');
       const declared = text(request.plaintiff);
@@ -236,31 +244,26 @@ export async function generateRetainer342Documents(request: RetainerGenerateRequ
   const letterOnly = caseType === 'civil' && Array.isArray(request.documentKinds) && request.documentKinds.length > 0 && request.documentKinds.every((kind) => kind === 'law_firm_letter');
   if (letterOnly && !court) throw new RetainerInputError('办案机关不能为空');
   const caseNo = caseType === 'legal_counsel' ? '' : resolveCaseNo(request.caseNo, row.profile.caseNumber);
-  const hasFee = [request.feeDesc, request.feeAmount, request.upfrontFee, request.riskRate, request.secondInstanceFee].some((value) => Boolean(text(value)));
-  const withoutFee = letterOnly && !hasFee;
+  const withoutFee = letterOnly && !hasRetainerFeeInput(input);
   const feeType = normalizeFeeType(withoutFee ? 'fixed' : request.feeType, caseType);
-  const feeDesc = withoutFee ? '' : feeDescForRequest(request, feeType, caseType);
-  const group = caseType === 'legal_counsel' ? '常年法律顾问' : caseType === 'criminal' ? '刑事' : partyType === 'organization' ? '公司委托' : '个人委托';
-  const groupEntries = MANIFEST.groups[group];
-  if (!groupEntries) throw new RetainerInputError('3.4.2 模板组不存在：' + group);
-  const allowedKinds = new Set(groupEntries.map((entry) => entry.kind));
-  let selectedCore = groupEntries;
-  if (request.documentKinds !== undefined) {
-    if (!Array.isArray(request.documentKinds) || !request.documentKinds.length) throw new RetainerInputError('请指定当前分支支持的文书种类');
-    const requestedKinds = request.documentKinds.map((kind) => String(kind));
-    const unknownKinds = requestedKinds.filter((kind) => !allowedKinds.has(kind));
-    if (unknownKinds.length) throw new RetainerInputError(`当前模板组不支持的文书种类：${unknownKinds.join('、')}`);
-    selectedCore = groupEntries.filter((entry) => requestedKinds.includes(entry.kind));
-  }
-  const proceduralIds = Array.from(new Set((request.proceduralTemplateIds || []).map((id) => String(id).trim()).filter(Boolean)));
-  if (proceduralIds.length && caseType !== 'civil') throw new RetainerInputError('程序性文书模板仅适用于民事委托');
-  const procMap = new Map(MANIFEST.procedural.map((entry) => [entry.id, entry]));
-  for (const id of proceduralIds) if (!procMap.has(id)) throw new RetainerInputError('未知程序性文书模板：' + id);
-  const proceduralEntries = proceduralIds.map((id) => procMap.get(id)!).filter(Boolean);
-  if (!selectedCore.length && !proceduralEntries.length) throw new RetainerInputError('请至少选择一份文书');
+  const fixed = !withoutFee && feeType === 'fixed' ? resolveRetainerFixedFees(input) : undefined;
+  if (fixed?.issues.length) throw new RetainerInputError(fixed.issues[0].message, { fieldPaths: fixed.issues });
+  const selection = selectRetainer342Templates({ ...request, partyType });
+  if (selection.issues.length) throw new RetainerInputError(selection.issues[0].message, { fieldPaths: selection.issues });
+  const { group, selectedCore, proceduralIds, proceduralEntries } = selection;
+  const includesContract = selectedCore.some(({ kind }) => kind === 'civil_contract' || kind === 'civil_contract_org');
+  // 只传描述的旧调用继续由 342 解析。有结构化字段时不能缺一项再从描述猜回。
+  const structuredSemiRisk = feeType === 'semi_risk' && includesContract &&
+    [request.feeAmount, request.upfrontFee, request.riskRate].some((value) => value != null && (typeof value !== 'string' || value.trim()));
+  const risk = structuredSemiRisk ? resolveRetainerRiskFee(input)
+    : feeType === 'pure_risk' ? resolveRetainerPureRiskFee(input) : undefined;
+  if (risk?.issues.length) throw new RetainerInputError(risk.issues[0].message, { fieldPaths: risk.issues });
+  const feeDesc = withoutFee ? '' : risk?.feeDesc ?? feeDescForRequest(request, feeType);
   const targetDirInput = text(request.targetDir);
   if (targetDirInput && !path.isAbsolute(targetDirInput)) throw new RetainerInputError('保存位置必须是绝对目录路径，不能按服务进程目录解析相对路径');
-  const target = resolveTargetDirectory(row.rootPath, targetDirInput);
+  const target = resolveRetainerTarget(request.caseId, row.rootPath, targetDirInput, {
+    expectedDirectory: row.directoryToken, expectedTarget: request.expectedTarget, expectedProfile: retainerProfileSnapshot(row.profile)
+  });
   const normalizedParties = parties.map((party) => ({
     name: party.name, partyType: party.partyType, idNo: party.idNo ?? '', creditCode: party.creditCode ?? '',
     legalRep: party.legalRep ?? '', legalRepPosition: party.legalRepPosition ?? '', relationship: party.relationship ?? ''
@@ -272,8 +275,8 @@ export async function generateRetainer342Documents(request: RetainerGenerateRequ
     fs.writeFileSync(inputFile, JSON.stringify({
       case_type: caseType, party_type: partyType ?? 'individual', plaintiff, defendant, cause, stage, case_no: caseNo,
       court, detention, legal_rep: legalRep, legal_rep_position: legalRepPosition,
-      fee_type: feeType, fee_desc: feeDesc, letter_only: withoutFee,
-      second_instance_fee: text(request.secondInstanceFee),
+      fee_type: feeType, fee_desc: fixed?.feeDesc ?? feeDesc, letter_only: withoutFee,
+      second_instance_fee: fixed?.secondInstanceFee ?? '',
       lawyers: lawyers.map((lawyer) => ({ name: lawyer.name, phone: lawyer.phone, title: lawyer.title })),
       parties: normalizedParties,
       client_id_no: text(request.clientIdNo), client_phone: text(request.clientPhone), client_relationship: text(request.clientRelationship),
@@ -285,20 +288,14 @@ export async function generateRetainer342Documents(request: RetainerGenerateRequ
     const result = await runGenerate342(inputFile, outDir, workDir);
     if (!result.success) {
       const message = result.errors?.join('；') || '3.4.2 委托文书生成失败';
-      if (result.error_kind === 'input') throw new RetainerInputError(message);
+      if (result.error_kind === 'input') {
+        throw new RetainerInputError(message, result.field === 'feeDesc'
+          ? { fieldPaths: [{ field: 'feeDesc', label: '费用描述', message }] } : undefined);
+      }
       throw new Error(message);
     }
-    const files = registerGeneratedDocs(request.caseId, target.targetDirAbs, target.targetRelDir, target.targetInsideCase, result);
-    const outputFiles = files.map((file) => {
-      let sha256: string | undefined;
-      try {
-        const abs = file.relPath ? path.join(row.rootPath, ...file.relPath.split('/')) : path.join(target.targetDirAbs, file.fileName);
-        if (fs.existsSync(abs)) sha256 = crypto.createHash('sha256').update(fs.readFileSync(abs)).digest('hex');
-      } catch {
-        sha256 = undefined;
-      }
-      return { ...file, sha256 };
-    });
+    const files = registerGeneratedDocs(target, result);
+    const outputFiles = files;
     const templateSnapshot: RetainerTemplateSnapshot[] = [
       ...selectedCore.map((entry) => ({ key: `342/${entry.relativePath}`, profile: group, fileName: entry.fileName, kind: entry.kind, role: entry.role, version: entry.version, sha256: entry.sha256 })),
       ...proceduralEntries.map((entry) => ({ key: `342/procedural/${entry.id}`, profile: entry.category, fileName: entry.fileName, kind: 'procedural', role: entry.role, version: entry.version, sha256: entry.sha256 }))
@@ -338,7 +335,7 @@ export async function generateRetainer342Documents(request: RetainerGenerateRequ
       success: true,
       batchDirRelPath: target.targetInsideCase ? target.targetRelDir : target.targetDirAbs,
       files,
-      pendingItems: result.pending_items || [],
+      pendingItems: retainerPendingItems(result.pending_items, files, caseNo, row.profile.caseNumber),
       errors: [],
       templateRegistryVersion: REGISTRY_VERSION,
       templateSnapshot,

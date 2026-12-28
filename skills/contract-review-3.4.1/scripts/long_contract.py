@@ -151,6 +151,25 @@ def validate_segment_result(segment, result, blocks):
         errors.append('segment_summary 必须是非空字符串')
     allowed = set(segment.get('block_ids') or [])
     block_by_id = {b['block_id']: b for b in blocks}
+
+    def check_quote(bids, block_path, quote, quote_path, required=True):
+        texts = []
+        for bid in bids:
+            if not isinstance(bid, str) or bid not in allowed or bid not in block_by_id:
+                errors.append('%s: 只能引用本段 block_id，不得引用其他段或不存在块：%s' % (block_path, bid))
+            else:
+                texts.append(block_by_id[bid]['text'])
+        if not required and quote in (None, ''):
+            return
+        if not isinstance(quote, str) or not quote.strip():
+            errors.append('%s: 必须是非空原文字符串' % quote_path)
+            return
+        count = _hits(texts, quote)
+        if count == 0:
+            errors.append('%s: 不是本段指定块的逐字摘录（不得跨段伪造引文）' % quote_path)
+        elif count > 1:
+            errors.append('%s: 在本段所列块中出现 %d 次，无法唯一定位' % (quote_path, count))
+
     prefix = segment.get('id_prefix') or ('S%02d-' % int(segment.get('index') or 0))
     findings = result.get('findings')
     if findings is None:
@@ -180,17 +199,19 @@ def validate_segment_result(segment, result, blocks):
         if not isinstance(bids, list):
             errors.append('%s.block_ids 必须是数组' % path)
             bids = []
-        for bid in bids:
-            if bid not in allowed:
-                errors.append('%s.block_ids: 只能引用本段 block_id，不得引用其他段或不存在块：%s' % (path, bid))
-        quote = finding.get('quote') or ''
-        if quote:
-            texts = [block_by_id[bid]['text'] for bid in bids if bid in allowed and bid in block_by_id]
-            count = _hits(texts, quote)
-            if count == 0:
-                errors.append('%s.quote: 不是本段 block_ids 所指原文的逐字摘录（不得跨段伪造引文）' % path)
-            elif count > 1:
-                errors.append('%s.quote: 在本段所列块中出现 %d 次，无法唯一定位' % (path, count))
+        check_quote(bids, path + '.block_ids', finding.get('quote'), path + '.quote', required=False)
+        related = finding.get('related_quotes')
+        if related is None:
+            continue
+        if not isinstance(related, list):
+            errors.append('%s.related_quotes 必须是数组' % path)
+            continue
+        for j, item in enumerate(related):
+            ref = '%s.related_quotes[%d]' % (path, j)
+            if not isinstance(item, dict):
+                errors.append('%s 必须是对象' % ref)
+                continue
+            check_quote([item.get('block_id')], ref + '.block_id', item.get('quote'), ref + '.quote')
     edits = result.get('edits')
     if edits is None:
         edits = []
@@ -202,8 +223,12 @@ def validate_segment_result(segment, result, blocks):
             errors.append('edits[%d] 必须是对象' % i)
             continue
         fid = edit.get('finding_id')
-        if fid not in local_ids:
+        if not isinstance(fid, str) or fid not in local_ids:
             errors.append('edits[%d].finding_id 必须引用本段 findings 中的 id' % i)
+        range_edit = edit.get('action') in ('replace', 'delete')
+        if range_edit or edit.get('target_quote') or edit.get('block_id'):
+            check_quote([edit.get('block_id')], 'edits[%d].block_id' % i,
+                        edit.get('target_quote'), 'edits[%d].target_quote' % i, required=range_edit)
     questions = result.get('questions')
     if questions is not None and not isinstance(questions, list):
         errors.append('questions 必须是数组')

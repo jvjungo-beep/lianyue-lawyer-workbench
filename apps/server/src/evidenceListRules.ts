@@ -87,9 +87,13 @@ export interface EvidenceListEntryInput {
   source?: string;
   sourceForm?: string;
   pageCount?: number | string;
+  /** 仅手工覆盖登记件页数时传入，取自上一次 409 中的 currentRegistration.version。 */
+  pageCountOverrideFor?: string;
   purpose?: string;
   relPath?: string;
   docId?: string;
+  /** 兼容直接请求中的登记标识别名。 */
+  documentId?: string;
 }
 
 /** 构建入口只需要材料的登记元数据，不需要读取原件内容。 */
@@ -127,6 +131,11 @@ function normalizeSlashes(value: string): string {
   return String(value || '').replace(/\\/g, '/');
 }
 
+export function isEvidenceFolderOrChild(folderPath: string, root: string): boolean {
+  const folder = normalizeSlashes(folderPath);
+  return folder === root || folder.startsWith(root + '/');
+}
+
 function extensionOf(doc: EvidenceSourceDoc): string {
   const declared = String(doc.ext || '').trim().toLowerCase();
   if (declared.startsWith('.')) return declared;
@@ -152,8 +161,8 @@ export function classifyEvidenceStage(doc: EvidenceSourceDoc): { key: string; or
 /** 按案卷目录与当事人角色判定来源，目录优先（避免归档时 partyRole 漏标导致来源错误）。 */
 export function evidencePartySource(doc: EvidenceSourceDoc): EvidencePartySource {
   const folder = normalizeSlashes(doc.folderPath || '');
-  if (folder.startsWith('02_我方提交材料')) return '我方';
-  if (folder.startsWith('03_对方提交材料')) return '对方';
+  if (isEvidenceFolderOrChild(folder, '02_我方提交材料')) return '我方';
+  if (isEvidenceFolderOrChild(folder, '03_对方提交材料')) return '对方';
   if (/(^|\/)(04_法院程序文件|法院文件)(\/|$)/.test(folder)) return '法院';
   switch (doc.partyRole) {
     case 'ours':
@@ -196,10 +205,13 @@ export function evidencePageCount(doc: EvidenceSourceDoc): number {
   return normalizePageCount(doc.pageCount);
 }
 
+export function explicitPageCount(value: unknown): number | undefined {
+  const parsed = typeof value === 'string' ? Number(value) : value;
+  return typeof parsed === 'number' && Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
+
 function normalizePageCount(value: number | string | undefined): number {
-  const parsed = typeof value === 'number' ? value : Number(value);
-  if (!Number.isFinite(parsed) || parsed <= 0) return 1;
-  return Math.max(1, Math.floor(parsed));
+  return explicitPageCount(value) ?? 1;
 }
 
 /** 证明目的归一：合法摘要直接用，机械文案或空值给出明确的律师占位。 */
@@ -254,7 +266,7 @@ export function normalizeEvidenceListEntry(entry: EvidenceListEntryInput, positi
     pageCount: normalizePageCount(entry.pageCount),
     purpose: normalizePurposeText(entry.purpose, name),
     relPath: normalizeSlashes(entry.relPath || ''),
-    ...(entry.docId ? { docId: entry.docId } : {})
+    ...((entry.docId ?? entry.documentId) ? { docId: entry.docId ?? entry.documentId } : {})
   };
 }
 

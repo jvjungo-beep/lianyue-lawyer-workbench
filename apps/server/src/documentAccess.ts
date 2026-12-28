@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import type { CaseDocument } from '@litigation/shared';
 import { getCaseRow, getDocument, saveDocumentPages, upsertDocument, withDocumentTransaction } from './db.js';
+import { confirmedRetainerEdit, withRetainerDownloadEvidence } from './retainerDownload.js';
+import { RetainerEditIndexError } from './retainerEditRecovery.js';
 import { caseEvents } from './caseManager.js';
 import {
   DocumentConflictError,
@@ -101,7 +103,11 @@ export async function resolveWordDocument(docId: string): Promise<{
 export function storeParsedDocumentResult(
   doc: CaseDocument,
   parsed: ParsedDocumentResult,
-  options: { eventType: 'doc_created' | 'doc_updated'; overrides?: Partial<CaseDocument> }
+  options: {
+    eventType: 'doc_created' | 'doc_updated';
+    overrides?: Partial<CaseDocument>;
+    wordBackup?: { path: string; sourceSha: string };
+  }
 ): CaseDocument {
   const updated: CaseDocument = {
     ...doc,
@@ -113,10 +119,17 @@ export function storeParsedDocumentResult(
     ...(options.overrides || {}),
     updatedAt: new Date().toISOString()
   };
-  withDocumentTransaction(() => {
-    upsertDocument(updated);
-    saveDocumentPages(doc.caseId, doc.id, parsed.pages);
-  });
+  try {
+    withDocumentTransaction(() => {
+      upsertDocument(updated);
+      saveDocumentPages(doc.caseId, doc.id, parsed.pages);
+    });
+  } catch (error) {
+    if (options.wordBackup && confirmedRetainerEdit(updated, options.wordBackup)) {
+      throw new RetainerEditIndexError(doc, updated, parsed, error);
+    }
+    throw error;
+  }
   caseEvents.emit('case_update', { caseId: doc.caseId, type: options.eventType, docId: doc.id, fileName: doc.fileName });
   return updated;
 }
@@ -147,8 +160,12 @@ export function commitDocumentBuffer(options: CommitDocumentBufferOptions): {
   const original = readSafeCaseFile(options.rootPath, options.targetRel);
   if (original.sourceSha !== expected) throw new DocumentConflictError(options.conflictMessage);
   const backupRel = `.litigation_index/${options.backupFolder}/${options.docId}-${Date.now()}-${process.pid}-${crypto.randomUUID().slice(0, 6)}${options.backupExt}`;
-  atomicWriteCaseFile(options.rootPath, backupRel, original.buffer);
-  const data = options.normalize ? options.normalize(options.buffer) : options.buffer;
-  const { sourceSha } = atomicWriteCaseFile(options.rootPath, options.targetRel, data, expected);
-  return { sourceSha, backupPath: path.join(options.rootPath, ...backupRel.split('/')) };
+  const editingWord = options.backupFolder === 'word-backups' && (options.normalize || !options.buffer.equals(original.buffer));
+  const doc = editingWord ? getDocument(options.docId) : null;
+  return withRetainerDownloadEvidence(doc?.relPath === options.targetRel ? doc : null, options.rootPath, () => {
+    atomicWriteCaseFile(options.rootPath, backupRel, original.buffer);
+    const data = options.normalize ? options.normalize(options.buffer) : options.buffer;
+    const { sourceSha } = atomicWriteCaseFile(options.rootPath, options.targetRel, data, expected);
+    return { sourceSha, backupPath: path.join(options.rootPath, ...backupRel.split('/')) };
+  });
 }

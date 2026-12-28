@@ -11,6 +11,7 @@ import type {
   RetainerTemplateSnapshot
 } from '@litigation/shared';
 import { getDb } from './db.js';
+import { isIgnoredSyncNoiseFile, isNutstoreConflictFileName } from './nutstoreGuard.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_ROOT = path.resolve(__dirname, '..');
@@ -146,56 +147,197 @@ export function templateGenerationRecordsDir(caseRootPath: string): string {
   return path.join(caseRootPath, '.litigation_index', TEMPLATE_GENERATIONS_DIRNAME);
 }
 
+type Output = RetainerTemplateGenerationRecord['outputFiles'][number];
+type CheckedRecord = { record: RetainerTemplateGenerationRecord; partial: boolean };
+// 仅向已核目录的取件出口提供损坏明细的归属线索，不把坏摘要回填成可下载的历史记录。
+export type UnverifiedLegacyLink = { caseId: string; batchId: string; relPath: string; downloadUrl: string };
+
+function readableOutput(item: unknown): Output | undefined {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return;
+  const { relPath, sha256, fileName, kind, role } = item as Record<string, unknown>;
+  if (typeof relPath !== 'string' || (sha256 !== undefined &&
+    (typeof sha256 !== 'string' || !/^[a-f\d]{64}$/i.test(sha256)))) return;
+  const parts = relPath.split(/[\\/]/);
+  if (relPath && (/^[a-z]:/i.test(relPath) || parts.some((part) =>
+    !part.trim() || part === '..' || part === '.' || part.includes('\0') || isIgnoredSyncNoiseFile(part)))) return;
+  // 兼容早期仅记录相对路径与摘要的索引。案外记录没有路径，必须有明确的文件名。
+  if (relPath && sha256 && fileName === undefined && kind === undefined && role === undefined) {
+    return { relPath, sha256: String(sha256), fileName: parts.at(-1)!, kind: 'other', role: '委托手续' };
+  }
+  if (typeof fileName !== 'string' || !fileName.trim() || /[\\/\0]/.test(fileName) ||
+      isIgnoredSyncNoiseFile(fileName) || (relPath && parts.at(-1)!.normalize('NFC') !== fileName.normalize('NFC')) ||
+      typeof kind !== 'string' || !kind.trim() || typeof role !== 'string' || !role.trim()) return;
+  return item as Output;
+}
+
+function outputDownloadUrl(file: Output): string | undefined {
+  const value = (file as Output & { downloadUrl?: unknown }).downloadUrl;
+  return typeof value === 'string' ? value : undefined;
+}
+
+function outputConflictKey(file: Output): string {
+  return (file.relPath.replaceAll('\\', '/') || '/' + file.fileName).normalize('NFC') + '\0' + (outputDownloadUrl(file) ?? '');
+}
+
+function mergeOutputs(first: CheckedRecord | undefined, next: CheckedRecord): CheckedRecord {
+  if (!first) return next;
+  const files = first.record.outputFiles;
+  const incomplete = first.partial || !files.length || files.some((file) => file.relPath && !file.sha256);
+  if (!incomplete) return first;
+  // 旧版允许空清单和缺摘要。保留本机条目及已登记的新稿，仅在同案、同批、同一路径上补确切摘要。
+  const key = (file: Output) => (file.relPath.replaceAll('\\', '/') || '/' + file.fileName).normalize('NFC');
+  const existing = new Set(files.map(key));
+  const complete = new Set(files.filter((file) => file.sha256).map(key));
+  const fallback = new Map<string, string | undefined>();
+  for (const file of next.record.outputFiles) {
+    if (!file.relPath || !file.sha256) continue;
+    const pathKey = key(file);
+    // 同一旧批的两个摘要互相冲突，不能任选一个填入缺项。
+    if (!fallback.has(pathKey)) fallback.set(pathKey, file.sha256);
+    else if (fallback.get(pathKey)?.toLowerCase() !== file.sha256.toLowerCase()) fallback.set(pathKey, undefined);
+  }
+  const outputFiles = files.map((file) => {
+    const digest = file.relPath && !complete.has(key(file)) && fallback.get(key(file));
+    return digest ? { ...file, sha256: digest } : file;
+  });
+  outputFiles.push(...next.record.outputFiles.filter((file) => !existing.has(key(file))));
+  return { partial: first.partial || next.partial, record: { ...first.record, outputFiles } };
+}
+
+/** 两种来源都先核对必要结构再按 ID 去重，不限制旧时间格式或快照内部字段。 */
+function readableTemplateRecord(record: Record<string, unknown>, links?: UnverifiedLegacyLink[]): CheckedRecord | null {
+  const { id, caseId, templateSnapshot, inputsSnapshot, outputFiles, createdAt } = record;
+  if (typeof id !== 'string' || !id.trim() || typeof caseId !== 'string' ||
+      typeof createdAt !== 'string' || !createdAt.trim() ||
+      !Array.isArray(templateSnapshot) || !Array.isArray(outputFiles) ||
+      !inputsSnapshot || typeof inputsSnapshot !== 'object' || Array.isArray(inputsSnapshot)) return null;
+  const files: Output[] = [];
+  for (const item of outputFiles) {
+    const file = readableOutput(item);
+    if (file) files.push(file);
+    if (links && (!file || !('downloadUrl' in file)) && typeof item?.downloadUrl === 'string' &&
+        typeof item.relPath === 'string' && item.relPath) {
+      links.push({ caseId, batchId: id, relPath: item.relPath, downloadUrl: item.downloadUrl });
+    }
+  }
+  if (outputFiles.length && !files.length) return null;
+  return {
+    partial: files.length !== outputFiles.length,
+    record: {
+      id, caseId, registryVersion: String(record.registryVersion || ''),
+      templateSnapshot, inputsSnapshot: inputsSnapshot as Record<string, unknown>, outputFiles: files,
+      batchDirRelPath: String(record.batchDirRelPath || ''), createdAt
+    }
+  };
+}
+
 /**
  * 旧版留痕只读扫描：用于无损回填 SQLite 与 SQLite 不可用时的只读兼容。
  * 损坏的单个 JSON 不阻断其余记录；不删除、不改写旧文件。
  */
-function readLegacyTemplateGenerationRecords(caseId: string, caseRootPath: string): RetainerTemplateGenerationRecord[] {
+export function readLegacyTemplateGenerationRecords(
+  caseId: string, caseRootPath: string, warnings: string[], options?: { separate?: boolean; unverifiedLinks?: UnverifiedLegacyLink[] }
+): RetainerTemplateGenerationRecord[] {
   const dir = templateGenerationRecordsDir(caseRootPath);
-  if (!fs.existsSync(dir)) return [];
-  const records: RetainerTemplateGenerationRecord[] = [];
-  for (const name of fs.readdirSync(dir)) {
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || !fs.existsSync(caseRootPath)) {
+      warnings.push('旧版留痕目录不可读，当前仅展示可用的本机记录');
+    }
+    return [];
+  }
+  const records = new Map<string, CheckedRecord>();
+  const collected: CheckedRecord[] = [];
+  const separate: RetainerTemplateGenerationRecord[] = [];
+  let conflicts = 0;
+  let unreadable = 0;
+  for (const name of names) {
+    if (isIgnoredSyncNoiseFile(name)) {
+      if (isNutstoreConflictFileName(name)) conflicts++;
+      continue;
+    }
     if (!name.endsWith('.json')) continue;
     try {
-      const record = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf-8')) as RetainerTemplateGenerationRecord;
-      if (record && record.caseId === caseId && typeof record.id === 'string') records.push(record);
+      const record = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf-8')) as Partial<RetainerTemplateGenerationRecord> | null;
+      if (record?.caseId !== caseId) continue;
+      const valid = readableTemplateRecord(record, options?.unverifiedLinks);
+      if (!valid) {
+        unreadable++;
+        continue;
+      }
+      if (valid.partial) warnings.push('旧版留痕中部分输出明细损坏，已保留可读明细和旧文件');
+      // 下载需逐条核对同批次的不同有效版本，不能被展示合并顺序遮住。
+      if (options?.separate) separate.push(valid.record);
+      else collected.push(valid);
     } catch {
-      // 损坏的留痕文件不阻断其余记录读取；不做静默删除。
+      unreadable++;
     }
   }
-  return records;
+  if (conflicts) warnings.push(`已跳过 ${conflicts} 份旧版留痕冲突副本，原文件已保留，请核对`);
+  if (unreadable) warnings.push(`有 ${unreadable} 份旧版留痕读取失败，原文件已保留`);
+  if (options?.separate) return separate;
+
+  // 同案同下载地址同路径若存在多个有效摘要，不能按文件名顺序任选其一作为版本。
+  const digests = new Map<string, Set<string>>();
+  for (const { record } of collected) {
+    for (const file of record.outputFiles) {
+      if (!file.relPath || typeof file.sha256 !== 'string') continue;
+      const key = outputConflictKey(file);
+      const values = digests.get(key) ?? new Set<string>();
+      values.add(file.sha256.toLowerCase());
+      digests.set(key, values);
+    }
+  }
+  const ambiguousKeys = new Set<string>();
+  for (const [key, values] of digests) if (values.size > 1) ambiguousKeys.add(key);
+  let ambiguous = false;
+  const conflictLinks = new Set<string>();
+  for (const valid of collected) {
+    let conflicted = false;
+    const files: Output[] = [];
+    for (const file of valid.record.outputFiles) {
+      if (file.relPath && typeof file.sha256 === 'string' && ambiguousKeys.has(outputConflictKey(file))) {
+        conflicted = true;
+        const downloadUrl = outputDownloadUrl(file);
+        if (options?.unverifiedLinks && file.relPath && downloadUrl) {
+          const linkKey = [valid.record.caseId, valid.record.id, file.relPath, downloadUrl].join('\0');
+          if (!conflictLinks.has(linkKey)) {
+            conflictLinks.add(linkKey);
+            options.unverifiedLinks.push({
+              caseId: valid.record.caseId, batchId: valid.record.id, relPath: file.relPath, downloadUrl
+            });
+          }
+        }
+        continue;
+      }
+      files.push(file);
+    }
+    if (conflicted) ambiguous = true;
+    if (conflicted && !files.length) continue;
+    const kept = conflicted
+      ? { partial: valid.partial || files.length !== valid.record.outputFiles.length, record: { ...valid.record, outputFiles: files } }
+      : valid;
+    records.set(kept.record.id, mergeOutputs(records.get(kept.record.id), kept));
+  }
+  if (ambiguous) warnings.push('旧版留痕中同号旧记录摘要互相冲突，已保留归属但未认定版本');
+  return [...records.values()].map(({ record }) => record);
 }
 
 function sortTemplateGenerationRecords(records: RetainerTemplateGenerationRecord[]): RetainerTemplateGenerationRecord[] {
   return [...records].sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)));
 }
 
-function mapTemplateGenerationRow(row: Record<string, unknown>): RetainerTemplateGenerationRecord | null {
+function mapTemplateGenerationRow(row: Record<string, unknown>): CheckedRecord | null {
   try {
-    const templateSnapshot = JSON.parse(String(row.template_snapshot_json || '[]'));
-    const inputsSnapshot = JSON.parse(String(row.inputs_snapshot_json || '{}'));
-    const outputFiles = JSON.parse(String(row.output_files_json || '[]'));
-    if (
-      typeof row.id !== 'string' ||
-      typeof row.case_id !== 'string' ||
-      typeof row.created_at !== 'string' ||
-      !Array.isArray(templateSnapshot) ||
-      !inputsSnapshot ||
-      typeof inputsSnapshot !== 'object' ||
-      !Array.isArray(outputFiles)
-    ) {
-      return null;
-    }
-    return {
-      id: row.id,
-      caseId: row.case_id,
-      registryVersion: String(row.registry_version || ''),
-      templateSnapshot,
-      inputsSnapshot,
-      outputFiles,
-      batchDirRelPath: String(row.batch_dir_rel_path || ''),
-      createdAt: row.created_at
-    };
+    return readableTemplateRecord({
+      id: row.id, caseId: row.case_id, registryVersion: row.registry_version,
+      templateSnapshot: JSON.parse(String(row.template_snapshot_json)),
+      inputsSnapshot: JSON.parse(String(row.inputs_snapshot_json)),
+      outputFiles: JSON.parse(String(row.output_files_json)),
+      batchDirRelPath: row.batch_dir_rel_path, createdAt: row.created_at
+    });
   } catch {
     return null;
   }
@@ -208,8 +350,15 @@ function mapTemplateGenerationRow(row: Record<string, unknown>): RetainerTemplat
 export function importLegacyTemplateGenerationRecords(
   caseId: string,
   caseRootPath: string
-): { imported: number; totalLegacy: number } {
-  const legacy = readLegacyTemplateGenerationRecords(caseId, caseRootPath);
+): { imported: number; totalLegacy: number; warnings?: string[] } {
+  const warnings: string[] = [];
+  const legacy = readLegacyTemplateGenerationRecords(caseId, caseRootPath, warnings);
+  const imported = backfillLegacyRecords(caseId, legacy);
+  return { imported, totalLegacy: legacy.length, ...(warnings.length ? { warnings } : {}) };
+}
+
+function backfillLegacyRecords(caseId: string, legacy: RetainerTemplateGenerationRecord[]): number {
+  if (!legacy.length) return 0;
   const db = getDb();
   const insert = db.prepare(
     `INSERT OR IGNORE INTO template_generation_records (
@@ -224,12 +373,12 @@ export function importLegacyTemplateGenerationRecords(
       const result = insert.run(
         record.id,
         caseId,
-        String(record.registryVersion || ''),
-        JSON.stringify(Array.isArray(record.templateSnapshot) ? record.templateSnapshot : []),
-        JSON.stringify(record.inputsSnapshot && typeof record.inputsSnapshot === 'object' ? record.inputsSnapshot : {}),
-        JSON.stringify(Array.isArray(record.outputFiles) ? record.outputFiles : []),
-        String(record.batchDirRelPath || ''),
-        String(record.createdAt || new Date().toISOString())
+        record.registryVersion,
+        JSON.stringify(record.templateSnapshot),
+        JSON.stringify(record.inputsSnapshot),
+        JSON.stringify(record.outputFiles),
+        record.batchDirRelPath,
+        record.createdAt
       );
       if (Number(result.changes) > 0) imported += 1;
     }
@@ -238,13 +387,18 @@ export function importLegacyTemplateGenerationRecords(
     try { db.exec('ROLLBACK'); } catch { /* ignore */ }
     throw error;
   }
-  return { imported, totalLegacy: legacy.length };
+  return imported;
 }
 
-export function listTemplateGenerationRecords(caseId: string, caseRootPath: string): RetainerTemplateGenerationRecord[] {
-  const legacy = readLegacyTemplateGenerationRecords(caseId, caseRootPath);
+export function listTemplateGenerationRecords(
+  caseId: string,
+  caseRootPath: string,
+  warnings: string[] = [],
+  options: { backfill?: boolean; localOnly?: boolean; unverifiedLinks?: UnverifiedLegacyLink[] } = {}
+): RetainerTemplateGenerationRecord[] {
+  const legacy = options.localOnly ? [] : readLegacyTemplateGenerationRecords(caseId, caseRootPath, warnings, options);
+  let local: RetainerTemplateGenerationRecord[];
   try {
-    importLegacyTemplateGenerationRecords(caseId, caseRootPath);
     const rows = getDb()
       .prepare(
         `SELECT id, case_id, registry_version, template_snapshot_json, inputs_snapshot_json,
@@ -252,16 +406,28 @@ export function listTemplateGenerationRecords(caseId: string, caseRootPath: stri
            FROM template_generation_records WHERE case_id = ? ORDER BY created_at DESC`
       )
       .all(caseId) as Array<Record<string, unknown>>;
-    const mapped = rows.map(mapTemplateGenerationRow).filter((item): item is RetainerTemplateGenerationRecord => item !== null);
-    // 旧 JSON 未被回填（例如读写竞态）时仍展示，不丢记录。
-    const seen = new Set(mapped.map((item) => item.id));
-    return sortTemplateGenerationRecords([
-      ...mapped,
-      ...legacy.filter((item) => !seen.has(item.id))
-    ]);
+    const fallback = new Map(legacy.map((record) => [record.id, record]));
+    const checked = rows.map(mapTemplateGenerationRow).filter((item): item is CheckedRecord => !!item);
+    local = checked.map((item) => {
+      const old = fallback.get(item.record.id);
+      return old ? mergeOutputs(item, { record: old, partial: false }).record : item.record;
+    });
+    if (local.length !== rows.length || checked.some((item) => item.partial)) warnings.push('部分本机留痕无法解析，已跳过并保留原记录');
   } catch {
+    warnings.push('本机留痕读取失败，当前仅展示可用的旧版记录');
     return sortTemplateGenerationRecords(legacy);
   }
+  // 先确定可读结果，再尝试回填。只读数据库或写入失败均不影响当前展示。
+  const seen = new Set(local.map((item) => item.id));
+  const pending = legacy.filter((item) => !seen.has(item.id));
+  if (options.backfill !== false) {
+    try {
+      backfillLegacyRecords(caseId, pending);
+    } catch {
+      warnings.push('旧版留痕回填失败，当前已合并展示可读的本机与旧版记录');
+    }
+  }
+  return sortTemplateGenerationRecords([...local, ...pending]);
 }
 
 /**
