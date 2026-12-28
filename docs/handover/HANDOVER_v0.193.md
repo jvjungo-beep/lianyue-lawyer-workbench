@@ -39,7 +39,7 @@
 
 ## 已实测项
 
-- `pnpm build`：exit 0（shared / legal-mcp / collab-server / server / web 五包通过；首页资源 `assets/index-CIaJZiXa.js`、`assets/index-hXkeP9jp.css`）。
+- `pnpm build`：exit 0（shared / legal-mcp / collab-server / server / web 五包通过；主工作树最终首页资源 `assets/index-CwP95WrV.js`、`assets/index-hXkeP9jp.css`）。
 - `pnpm test:all`：exit 0；服务端 **1068/1068**、前端 **475/475**（新增 2 条 `deadlineActions.test.ts`）、协作服务 **69/69**、法律 MCP **5/5**、委托生成器 **143/143**、执行计算 **1/1**、module7 **PASS**。
 - 隔离浏览器实测（临时数据根 + 独立 4831 端口 + 独立 Chrome Profile，未触碰真实案卷/3090 数据）：合成案件创建 3 条待办并验证：
   - 首页每行 6 个 `data-deadline-action` 顺序为 `log/complete/reschedule/more/edit/delete`；
@@ -49,7 +49,7 @@
   - 点「记为日志」打开「记为日志确认」弹窗；
   - 进入案件「待办事项」页签后，卡片同样为 6 个统一图标，点击删除首次仅显示确认条且不发送删除请求；控制台零 `pageerror`。
   - 截图目检首页待办行与案件待办卡图标栏布局/对齐正常，无横向溢出（`/tmp/lh-home-check.png`、`/tmp/lh-case-check.png`，未入库）。
-- 本机 3090 重启与核对见交付记录（health 与首页资源）。
+- **本机 3090 重启与核对**：旧进程优雅退出超时后强制终止并释放旧锁；从主工作树用最新构建重启成功。`GET /api/health` 返回 `{"ok":true,"storageRoot":"/Volumes/external 4t/自研harness","engine":"dsh","model":"Qwen4-35B-A3B-uncensored-NVFP4"}`；首页 200 并加载 `assets/index-CwP95WrV.js`（静态资源 200）；启动日志保存在私有 `~/.litigation-harness/logs/3090-v0193.log`（`0600`，未输出启动票据）。
 
 ## 未测项与遗留风险
 
