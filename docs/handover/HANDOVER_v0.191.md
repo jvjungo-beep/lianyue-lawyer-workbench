@@ -65,9 +65,14 @@
 - 红线保持：SuperDoc `telemetry:{enabled:false}`、Kinglex 默认关闭 503、`dsh` 删除 `DEEPSEEK_BASE_URL`、右栏 `previewOnly:true`、合同审查归 `retainer`、PRO 4000 OCR 队列与协议。
 - 本轮未执行 `git push --force`；未删除/改写原 PR 分支；未触碰真实案卷/主库/坚果云/外置硬盘/真实模型/OCR/金助理。
 
+## 本机服务启动核对
+
+- 本机没有外置硬盘 `/Volumes/external 4t`；按本机设置文件解析，`caseStorageRoot` 指向本机目录 `/Users/jujun/LitigationHarnessLocal`（含本机案件库与配置），不依赖外置盘。
+- 已在主工作树通过 `启动工作台.command` 启动本地 3090 服务；`GET /api/health` 返回 `{"ok":true,"storageRoot":"/Users/jujun/LitigationHarnessLocal","engine":"dsh","model":"qwen3.8-flash"}`；首页 `GET /` 返回 200，加载 `assets/index-BLa_j3YP.js` 且静态资源 200；启动日志保存在本机私有日志目录，未输出一次性启动票据。
+
 ## 未测项与遗留风险
 
-- **未重启本地 3090**：检查 `/api/health` 无响应，且外置数据卷 `/Volumes/external 4t` 当前未挂载；按 v0.190 既定口径避免启动回退到旧本地库的进程。待外置盘接入后运行 `启动工作台.command` 并核对 `storageRoot=/Volumes/external 4t/自研harness` 与首页资源。
+- 未触碰真实业务案卷的批量操作、真实坚果云双机同步、真实模型/OCR/金助理；已在本地实际案卷根上启动服务并完成健康检查，未执行会改写业务数据的页面人工验收。
 - 未运行 GitHub Actions Linux CI；未做真实双机/坚果云/外置卷/Windows 实机/真实桌面人工目检。
 - `contractReviewLlm.test.ts`、`profileCandidatePipeline.test.ts` 的 PR 新增扩展用例未纳入，待对应 `contractReviewService`/`templateRegistry` 解耦 PR 补回。
 - `profileSource.ts` 为兼容 main 只读合并留痕 JSON 的实现覆盖面需后续复核（损坏/冲突留痕边界）。
