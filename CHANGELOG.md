@@ -6,6 +6,10 @@
 
 ---
 
+## v0.193（2026-12-29）— 首页与案件待办统一图标操作并外露删除入口（二次确认）
+
+针对用户反馈「删除待办必须先进编辑弹窗再点左下角删除」以及「首页待办与点进去的待办操作逻辑不一致」：新增 `apps/web/src/components/DeadlineItemActions.tsx`（共享 `useDeadlineItemActions` Hook）与 `apps/web/src/deadlineActions.ts`，首页 `TodayDashboard` 的 `DashboardDeadlineRow` 与案件 `DeadlinesPanel` 的 `DeadlineCard` 共用同一组图标按钮——`记为日志`（ArrowRight）、`办结`（Check，主色实心）、`改期`（CalendarClock，内联日期/时间表单）、`更多`（ChevronDown：办理备注/派生下一节点/取消节点/保存并办结）、`编辑`（Pencil）、`删除`（Trash2，直接外露，不再藏在编辑弹窗）。删除首次点击仅展开确认条（普通待办说明案卷文件不会被删除，共享待办说明仅在工作台隐藏且源文件不修改），必须再点「确认删除」才发送 `DELETE`，`DeadlineEditorModal` 同步移除删除按钮与 `onDeleted`；共享台账改期图标禁用；首页「记为日志」实时读取案件日志判断已转状态后打开统一 `ToLogConfirmDialog`；409/404 冲突提示与刷新策略统一。旧首页文字按钮「完成/延期/删除案件待办」与旧“延期打开编辑弹窗”逻辑移除；同步更新 `toLogFlow.test.ts`、新增 `deadlineActions.test.ts` 及隔离脚本按钮标签。验证：`pnpm build` 通过（首页 `assets/index-CIaJZiXa.js`）；`pnpm test:all` 服务端 1068/1068、前端 475/475、协作 69/69、MCP 5/5、vendor 143/143、执行计算 1/1、module7 PASS；隔离 Chrome 实测首页/案件卡片 6 图标、编辑弹窗无删除、改期、删除二次确认（首次不发 DELETE、确认后仅 1 次）与记为日志弹窗均通过，截图目检布局正常；重启 3090 并核对 health/首页。见[交接](docs/handover/HANDOVER_v0.193.md)。
+
 ## v0.192（2026-12-29）— 律所默认模型切换为 `Qwen4-35B-A3B-uncensored-NVFP4` 并调整思考档位
 
 依据《律所模型调用配置（2026-12-28，Qwen4-35B-A3B NVFP4 版）》：律所内外网预设与后台默认模型更新为 `Qwen4-35B-A3B-uncensored-NVFP4`，最大输出 `65536`，默认思考档位 `high`；`QwenReasoningEffort` 改为 `off | low | high | xhigh`（`off` 在请求层映射 `none`，移除 `medium`），旧持久化 `medium` 自动迁移 `high`。服务端直连（`modelProvider.ts`）、`dsh` cordis patch（`dshBridge.ts`）、视觉 `/responses`（`docParser.ts`）与设置页（`SettingsModal.tsx`）全链路对齐 Qwen4 协议，旧别名 `hy4.1-flash` / `Hy4.1-flash-NVFP4` / `qwen38-27b` 不再发送会返回 400 的 `no_think`。验证：真实网关 `/v1/models` 与 high/low/none 对话实测 HTTP 200（high 返回「连接成功」，`reasoning_tokens: 77`）；`pnpm build` 通过（首页 `assets/index-DpaqHFSX.js`）；`pnpm test:all` 服务端 1068/1068、前端 473/473（新增设置页回归后 474/474）、协作 69/69、MCP 5/5、vendor 143/143、执行计算 1/1、module7 PASS；本机设置已切换为外网 Qwen4 + `high`（备份 `.litigation-harness-settings.json.bak-20261229`）并重启 3090 核对 health/settings/首页。见[交接](docs/handover/HANDOVER_v0.192.md)。
