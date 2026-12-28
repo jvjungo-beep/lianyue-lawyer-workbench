@@ -3,16 +3,26 @@ import { getCaseRow } from './db.js';
 import { ensureCaseIdentityBinding } from './caseIdentity.js';
 import { mergePortableProfile, portableIdFromProfile, readPortableCaseMetadata } from './casePortableMetadata.js';
 import { persistCaseProfile, updateCaseProfile } from './caseManager.js';
-import { resolveInheritedFolderStatus } from './caseFolderMarkers.js';
+import { isFormallyArchivedProfile, resolveInheritedFolderStatus } from './caseFolderMarkers.js';
 
 // 结案与归档是两个独立动作。真实归档尚未上线，结案仅写案件文件夹中的
 // case_profile.json；严禁移动目录、整理 PDF 或把结案当作已归档。
 const VALID_WORK_STATUSES: readonly CaseWorkStatus[] = ['preparing', 'active', 'pending_archive'];
 const BULK_STATUS_LIMIT = 1000;
+const ARCHIVED_STATUS_LOCKED_MESSAGE = '案件已正式归档，旧状态入口不能改写；请通过正式归档记录办理重开';
+
+function archivedStatusLockedError(archiveNo: string): Error {
+  return Object.assign(new Error(`${ARCHIVED_STATUS_LOCKED_MESSAGE}（归档编号：${archiveNo}）`), {
+    statusCode: 409,
+    code: 'CASE_ARCHIVED_USE_REOPEN'
+  });
+}
 
 export function updateCaseWorkStatus(caseId: string, workStatus: CaseWorkStatus): { profile: CaseProfile; rootPath: string } {
   const row = getCaseRow(caseId);
   if (!row) throw new Error('案件不存在');
+  // 正式归档案件只能经 formal-archive/reopen 二次确认/操作号/理由重开，旧状态入口零写入拒绝。
+  if (isFormallyArchivedProfile(row.profile)) throw archivedStatusLockedError(row.profile.archiveNo || '');
   if (workStatus === 'archived') throw new Error('归档功能尚未上线，请先只做结案处理');
   if (!VALID_WORK_STATUSES.includes(workStatus)) throw new Error('不支持的案件状态');
   const inherited = resolveInheritedFolderStatus(row.profile, row.rootPath);
@@ -79,6 +89,13 @@ export function bulkUpdateCaseWorkStatus(
     const existing = getCaseRow(caseId);
     if (!existing) {
       result.skipped.push({ caseId, reason: '案件不存在（可能已移出）' });
+      continue;
+    }
+    if (isFormallyArchivedProfile(existing.profile)) {
+      result.skipped.push({
+        caseId,
+        reason: `${ARCHIVED_STATUS_LOCKED_MESSAGE}（归档编号：${existing.profile.archiveNo || ''}）`
+      });
       continue;
     }
     try {

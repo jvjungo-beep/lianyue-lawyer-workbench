@@ -364,10 +364,16 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
     return { profile: updated };
   });
 
-  app.patch<{ Params: { caseId: string }; Body: { workStatus?: CaseWorkStatus } }>('/api/cases/:caseId/status', async (req) => {
-    const updated = updateCaseWorkStatus(req.params.caseId, req.body?.workStatus as CaseWorkStatus);
-    if (updated.profile.workStatus !== 'pending_archive') syncLedgerFiles();
-    return updated;
+  app.patch<{ Params: { caseId: string }; Body: { workStatus?: CaseWorkStatus } }>('/api/cases/:caseId/status', async (req, reply) => {
+    try {
+      const updated = updateCaseWorkStatus(req.params.caseId, req.body?.workStatus as CaseWorkStatus);
+      if (updated.profile.workStatus !== 'pending_archive') syncLedgerFiles();
+      return updated;
+    } catch (error) {
+      const { statusCode, code } = error as { statusCode?: number; code?: string };
+      if (!statusCode) throw error;
+      return reply.code(statusCode).send({ error: error instanceof Error ? error.message : String(error), ...(code ? { code } : {}) });
+    }
   });
   // R21：正式归档只读清单 → 预览 → 二次确认 → 按号重开；旧快照只读。
   app.get<{ Params: { caseId: string } }>('/api/cases/:caseId/formal-archive', async (req, reply) => {
