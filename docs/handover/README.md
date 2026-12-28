@@ -327,6 +327,9 @@
 
 ## 本地集成记录（未发布）
 
+> 命名说明：远端官方 v0.190 交接占用 `HANDOVER_v0.190.md`（顶部正式发布摘要）；B 原本地 v0.190 交接逐字节另存为 [HANDOVER_LOCAL_B_v0.190.md](HANDOVER_LOCAL_B_v0.190.md)（sha256 `138a9e6c8e9e80825ac8a11b689008873108e17d8ab197637aee89f2a7fb9928`）并在下表登记。本轮 B 侧新的本地集成交付版本为 v0.191（未发布/未打标签）。
+
 | 版本 | 日期 | 摘要 | 文档链接 |
 | :--- | :--- | :--- | :--- |
-| **本地集成 v0.190**（未发布/未打标签） | 2026-12-28 | B 侧对接远端 v0.189：merge `a3527875`（双亲 `fb5c96e3` + `88aa4419`）及 I2 三提交 `6e280fb9` / `4097c0be` / `be291b5d`；19 冲突与 20 自动合并重叠文件复核，语义适配（a–e），`pnpm build`、`pnpm test:all`（server 1335、web 494、collab 69、mcp 5、vendor 143+1、module7 PASS）、Python/工作台/reader/净额、随机端口真实构建服务 smoke 与独立探针 A–F 全部通过。仅本机隔离与本地集成，未推送/未合主线/未打标签/未发布。 | [HANDOVER_v0.190.md](HANDOVER_v0.190.md) |
+| **本地集成 v0.191**（未发布/未打标签） | 2026-12-28 | B 侧对接远端官方 v0.190 案件物理文件夹协作：merge `e4f25b3f`（双亲 `09b5d8c6` + `06c5d37e`）与补测 `fe9ad826`（最终代码点）；3 冲突（`nutstoreGuard.ts` 双向保留 B 目录实体复核/清理隔离与远端 `createParents`/中文标点/原生路径，`CHANGELOG.md`、`HANDOVER_v0.190.md` add/add 另存 LOCAL_B）与 4 自动合并复核；folderCollab 与 B `syncFileCleanup`/`caseDirectoryGuard`/旧目录无行为冲突；`pnpm build`、`pnpm test:all`（server 1357、web 502、collab 69、mcp 5、vendor 143+1、module7 PASS，合计 2,077 项）、定向 server 130、web 37、nutstoreGuard 22、隔离 Chrome `smoke-folder-collab.mjs` 22/22 均通过。仅本机隔离与本地集成，未推送/未合主线/未打标签/未发布/未重启 3090。 | [HANDOVER_v0.191.md](HANDOVER_v0.191.md) |
+| **本地集成 v0.190**（未发布/未打标签） | 2026-12-28 | B 侧对接远端 v0.189：merge `a3527875`（双亲 `fb5c96e3` + `88aa4419`）及 I2 三提交 `6e280fb9` / `4097c0be` / `be291b5d`；19 冲突与 20 自动合并重叠文件复核，语义适配（a–e），`pnpm build`、`pnpm test:all`（server 1335、web 494、collab 69、mcp 5、vendor 143+1、module7 PASS）、Python/工作台/reader/净额、随机端口真实构建服务 smoke 与独立探针 A–F 全部通过。仅本机隔离与本地集成，未推送/未合主线/未打标签/未发布。 | [HANDOVER_LOCAL_B_v0.190.md](HANDOVER_LOCAL_B_v0.190.md) |
