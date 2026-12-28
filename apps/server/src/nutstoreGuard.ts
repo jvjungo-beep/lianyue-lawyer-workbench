@@ -32,7 +32,7 @@ class LocalPathPattern extends RegExp {
  * 保守边界：中文紧邻只接受可判定的 POSIX 系统根目录；中文首段 + ASCII 子目录
  * 与相对路径无法无歧义区分，不按绝对路径处理。其他 POSIX 路径须有明确分隔符。
  */
-export const localPath = new LocalPathPattern(/(?:(?<![a-z])[a-z]:[\\/]|\\\\[^\\]+\\|file:\/\/|~(?:[a-z0-9._-]+)?[\\/]|\/\/[^/\s]+[\\/]|\p{Script=Han}\/(?:Users|Volumes|tmp|var|etc|opt|usr|home|private|root|Applications|System|bin|mnt|media|srv)(?:[\\/]|$)|(?:^|[\s"'（(：:=)\]])\/(?:[^/\s]+\/)+)/iu);
+export const localPath = new LocalPathPattern(/(?:(?<![a-z])[a-z]:[\\/]|\\\\[^\\]+\\|file:\/\/|~(?:[a-z0-9._-]+)?[\\/]|\/\/[^/\s]+[\\/]|\p{Script=Han}\/(?:Users|Volumes|tmp|var|etc|opt|usr|home|private|root|Applications|System|bin|mnt|media|srv)(?:[\\/]|$)|(?:^|[\s"',;（(：:=)\]\u201c\u201d\u2018\u2019\u300c\u300d\u300e\u300f\u3010\u3011\u300a\u300b\u3008\u3009\uff0c\u3002\uff1b\uff1a\uff01\uff1f\u3001\u2026\u2014\uff08\uff09\uff3b\uff3d])\/(?:[^/\s]+\/)+)/iu);
 
 /** 跨机路径与名称统一转 NFC，避免 macOS NFD 与 Windows NFC 哈希/比对不一致。 */
 export function normalizeSyncPathNFC(targetPath: string): string {
@@ -181,16 +181,42 @@ function fsyncDirBestEffort(dirPath: string): void {
   }
 }
 
+export interface AtomicPublishOptions {
+  /** 默认 true（旧调用保持递归建父目录）；新增按案路径传 false，禁止在已失挂的根下重建目录。 */
+  createParents?: boolean;
+}
+
 /**
  * 坚果云安全的不可变文件排他发布（红线 N4/N5）：
  * 1) 写入同目录隐藏临时文件（.tmp，坚果云及扫描器忽略）；
  * 2) fsync 落盘；
  * 3) 通过硬链接原子发布，目标若已存在直接报 409 拒绝覆盖。
  */
-export function atomicPublishImmutableFile(targetPath: string, data: Buffer | string): void {
-  const resolved = normalizeSyncPathNFC(targetPath);
+export function atomicPublishImmutableFile(
+  targetPath: string,
+  data: Buffer | string,
+  options: AtomicPublishOptions = {}
+): void {
+  // 保留调用方已校验的原生路径，不做 NFC 重写，避免在区分 Unicode 规范形式的文件系统上写错目录。
+  const resolved = path.resolve(targetPath);
   const dir = path.dirname(resolved);
-  fs.mkdirSync(dir, { recursive: true });
+  if (options.createParents !== false) {
+    fs.mkdirSync(dir, { recursive: true });
+  } else {
+    let dirStat: fs.Stats;
+    try {
+      dirStat = fs.lstatSync(dir);
+    } catch {
+      const missing = new Error('不可变同步文件的目标目录不存在') as Error & { statusCode?: number };
+      missing.statusCode = 503;
+      throw missing;
+    }
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      const unsafe = new Error('不可变同步文件的目标目录不是普通目录') as Error & { statusCode?: number };
+      unsafe.statusCode = 409;
+      throw unsafe;
+    }
+  }
   try {
     if (fs.lstatSync(resolved)) {
       const err = new Error(`不可变同步文件已存在，拒绝覆盖：${resolved}`) as Error & { statusCode?: number };

@@ -157,6 +157,7 @@ export function TeamLogControls({
       <span>{state.member ? `${state.member} · ${state.enabled ? state.degraded ? '同步异常' : '本案已开启' : '本案未开启'}` : '尚未配置当前操作人'}</span>
     </summary>
     <div className="mt-2 space-y-2 border-t border-slate-200 pt-2">
+      <p className="rounded border border-slate-200 bg-white px-2 py-1 text-[11px] leading-5 text-slate-500">此控件沿用原开关，写往原共享目录{state.root ? `：${state.root}` : ''}，与本案文件夹协作记录分开。</p>
       {!state.member ? <p>请先在设置 → 团队任务选择目录和当前操作人</p> : <div className="flex flex-wrap items-center justify-end gap-2">
         <button type="button" className={button} disabled={busy} onClick={() => void run(state.degraded ? undefined : { action: 'sync' })}>立即刷新</button>
         {state.enabled && <button type="button" className={button} disabled={busy || state.degraded} onClick={() => void run({ action: 'preview' })}>预览历史日志</button>}

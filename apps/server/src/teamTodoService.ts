@@ -22,6 +22,7 @@ import type {
 } from '@litigation/shared';
 import {
   appendTeamTodoEventRecord,
+  assertNoFolderCollabProtocolMix,
   createTeamTodoItemRecord,
   readTeamTodoConfig,
   normalizeExcludedMemberFolderNames,
@@ -336,7 +337,7 @@ function normalizeBindingRecord(value: unknown, members: TeamPerson[]): Record<s
 export async function updateTeamTodoConfig(patch: TeamTodoConfigPatch): Promise<TeamTodoConfig> {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw teamTodoError('配置补丁必须是对象', 400);
   return withLock(configLockKey(), async () => {
-    const current = readTeamTodoConfig();
+    const current = readTeamTodoConfig({ allowProtocolConflict: true });
     const next: TeamTodoConfig = {
       ...current,
       todoRoot: patch.todoRoot === undefined ? current.todoRoot : normalizeDirectory(patch.todoRoot, 'todoRoot'),
@@ -359,6 +360,9 @@ export async function updateTeamTodoConfig(patch: TeamTodoConfigPatch): Promise<
       next.excludedMemberFolders = [];
       next.currentOperatorPersonKey = null;
     }
+
+    // 旧全局目录不得保存为指向任何案件的文件夹协作协议目录（双向隔离）。
+    assertNoFolderCollabProtocolMix(next);
 
     // 保存目录的同一次调用就完成成员发现，调用方无需再点一次“同步”才能选择记录人。
     const discovery = await discoverMembersForConfig(next);
@@ -622,7 +626,7 @@ function reduceRecord(record: TeamTodoRawRecord, events: TeamTodoEvent[], forced
   return { result: { item, ...(latest ? { statusEventId: latest.eventId } : {}) }, issues };
 }
 
-function materializeStore(snapshot: TeamTodoStoreSnapshot): MaterializedStore {
+export function materializeStore(snapshot: TeamTodoStoreSnapshot): MaterializedStore {
   const issues: TeamTodoIssue[] = [];
   const creationGroups = new Map<string, TeamTodoRawRecord[]>();
   for (const record of snapshot.records) {
@@ -728,6 +732,11 @@ function assertTeamTodoStoreWritable(todoRoot: string, snapshot: TeamTodoStoreSn
   if (!todoRoot) throw teamTodoError('尚未配置团队待办共享目录', 400);
   const unavailable = snapshot.issues.find((issue) => ['todo_root_unavailable', 'items_unavailable', 'events_unavailable'].includes(issue.code));
   if (unavailable) throw teamTodoError(`团队待办目录不可用，禁止写入：${unavailable.message}`, unavailable.message.includes('符号链接') ? 400 : 503);
+}
+
+/** 按目录串行执行（供按案文件夹协作复用同一 withLock，不改变旧 Service 语义）。 */
+export function withTeamTodoDirectoryLock<T>(key: string, operation: () => Promise<T>): Promise<T> {
+  return withLock(key, operation);
 }
 
 export async function createTeamTodo(input: CreateTeamTodoInput | object): Promise<TeamTodoItem> {

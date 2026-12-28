@@ -36,9 +36,14 @@ import type {
   TeamTodoConfig,
   TeamTodoConfigPatch,
   TeamTodoItem,
-  TeamTodoOverview
+  TeamTodoOverview,
+  FolderCollabCreateLogInput,
+  FolderCollabCreateTodoInput,
+  FolderCollabSnapshot,
+  FolderCollabTodoEventInput,
+  FolderCollabWriteResult
 } from '@litigation/shared';
-import { req } from './client';
+import { ensureWorkbenchCsrfToken, req } from './client';
 
 const jsonHeaders = { 'Content-Type': 'application/json' } as const;
 const jsonRequest = (method: string, body: unknown): RequestInit => ({
@@ -399,6 +404,41 @@ export const teamCollabApi = {
     req<TeamTodoConfig>('/api/team-todos/bindings', {
       method: 'POST', headers: { ...jsonHeaders, 'X-Litigation-Workbench': '1' }, body: JSON.stringify(input)
     }),
+
+  // 案件物理文件夹协作（按案目录模式；前端显式携带工作台会话 CSRF）。
+  getFolderCollabSnapshot: async (caseId: string) => {
+    const csrfToken = await ensureWorkbenchCsrfToken();
+    return req<FolderCollabSnapshot>(`/api/cases/${encodeURIComponent(caseId)}/folder-collab`, {
+      headers: { 'X-Litigation-CSRF-Token': csrfToken }
+    });
+  },
+  createFolderCollabLog: async (caseId: string, input: FolderCollabCreateLogInput) => {
+    const csrfToken = await ensureWorkbenchCsrfToken();
+    return req<FolderCollabWriteResult>(`/api/cases/${encodeURIComponent(caseId)}/folder-collab/logs`, {
+      method: 'POST',
+      headers: { ...jsonHeaders, 'X-Litigation-CSRF-Token': csrfToken },
+      body: JSON.stringify(input)
+    });
+  },
+  createFolderCollabTodo: async (caseId: string, input: FolderCollabCreateTodoInput) => {
+    const csrfToken = await ensureWorkbenchCsrfToken();
+    return req<FolderCollabWriteResult>(`/api/cases/${encodeURIComponent(caseId)}/folder-collab/todos`, {
+      method: 'POST',
+      headers: { ...jsonHeaders, 'X-Litigation-CSRF-Token': csrfToken },
+      body: JSON.stringify(input)
+    });
+  },
+  addFolderCollabTodoEvent: async (caseId: string, todoId: string, input: FolderCollabTodoEventInput) => {
+    const csrfToken = await ensureWorkbenchCsrfToken();
+    return req<FolderCollabWriteResult>(
+      `/api/cases/${encodeURIComponent(caseId)}/folder-collab/todos/${encodeURIComponent(todoId)}/events`,
+      {
+        method: 'POST',
+        headers: { ...jsonHeaders, 'X-Litigation-CSRF-Token': csrfToken },
+        body: JSON.stringify(input)
+      }
+    );
+  },
 
   // ─── V2 个人工作日志（仅传 profileId；K、角色、作者由本机服务解析） ──────────
   listWorkLogV2Profiles: () => req<{ profiles: WorkLogProfileInfo[] }>('/api/team-collab/v2/profiles'),

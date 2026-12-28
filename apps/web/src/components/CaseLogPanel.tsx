@@ -30,6 +30,7 @@ import {
 import { DEADLINE_DRAG_MIME } from '../caseWorkspace';
 import { useWorkAuthor } from '../workAuthor';
 import { TeamLogControls } from './TeamLogControls';
+import { FolderCollabPanel } from './FolderCollabPanel';
 import { CaseLogExportControls } from './CaseLogExportControls';
 import { CaseLogHistory, DeletedCaseLogs } from './CaseLogHistory';
 import { PersonalLogV2Panel } from './PersonalLogV2Panel';
@@ -165,6 +166,7 @@ export function CaseLogPanel({
   personalV2
 }: CaseLogPanelProps) {
   const author = useWorkAuthor();
+  useEffect(() => { if (!visible) setFolderCollabOpen(false); }, [visible]);
   const [autoV2Profiles, setAutoV2Profiles] = useState<WorkLogProfileInfo[]>([]);
   const [autoV2ProfileId, setAutoV2ProfileId] = useState('');
   useEffect(() => {
@@ -207,6 +209,17 @@ export function CaseLogPanel({
   const [isDropActive, setIsDropActive] = useState(false);
   const [dropping, setDropping] = useState(false);
   const [composerExpanded, setComposerExpanded] = useState(!timelineSidebar);
+  const [folderCollabOpen, setFolderCollabOpen] = useState(false);
+  const [folderCaseName, setFolderCaseName] = useState('');
+  useEffect(() => {
+    if (!folderCollabOpen) return;
+    let cancelled = false;
+    void api.listCases().then((res) => {
+      const found = res.cases.find((item) => item.id === caseId);
+      if (!cancelled && found) setFolderCaseName(found.name);
+    }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [folderCollabOpen, caseId]);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDate, setEditDate] = useState('');
   const [editContent, setEditContent] = useState('');
@@ -999,6 +1012,7 @@ export function CaseLogPanel({
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2"><h3 className={`${timelineSidebar ? 'text-[13px]' : 'text-sm'} whitespace-nowrap font-semibold text-slate-900`}>办案工作日志</h3>{timelineSidebar && <span className="rounded-full bg-[#e9edf3] px-1.5 text-[10.5px] leading-4 text-slate-600 tabular-nums">{view.totalCount}</span>}</div>
         <div className="flex shrink-0 items-center gap-1.5">
+          {timelineSidebar && <button type="button" onClick={() => setFolderCollabOpen(true)} className="btn-secondary px-2 py-1 text-[11px] cursor-pointer">文件夹协作</button>}
           <button type="button" onClick={() => setDeletedOpen(true)} className="btn-secondary px-2 py-1 text-[11px] cursor-pointer">已删除</button>
           <button type="button" onClick={() => void load()} title="刷新日志" className="rounded border border-slate-200 bg-white p-1.5 text-slate-500 hover:bg-slate-50 cursor-pointer"><RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} /></button>
         </div>
@@ -1085,5 +1099,12 @@ export function CaseLogPanel({
     {timelineSidebar && <footer className="flex h-9 shrink-0 items-center justify-between border-t border-[#edf0f4] bg-[#fafbfc] px-4 text-[11px] text-slate-400"><span>私有记录仅本机 · 中央回执确认才标已同步</span><span className="tabular-nums">共 {view.totalCount} 条</span></footer>}
     {deletedOpen && <DeletedCaseLogs caseId={caseId} scope={scope} onClose={() => setDeletedOpen(false)} onRestore={(version) => { setDeletedOpen(false); setHistoryTarget({ log: { id: version.logId, caseName: version.caseName }, deletedVersion: version }); }} />}
     {historyTarget && <CaseLogHistory caseId={caseId} log={historyTarget.log} scope={scope} deletedVersion={historyTarget.deletedVersion} onClose={() => setHistoryTarget(null)} onRestored={async () => { await load(); setRemoteRevision((value) => value + 1); onDataChanged?.(); }} onNotify={onNotify} />}
+    <FolderCollabPanel
+      open={folderCollabOpen && visible && timelineSidebar}
+      caseId={caseId}
+      caseName={view.timeline[0]?.caseName || initialLogs?.[0]?.caseName || personalV2?.caseName || folderCaseName || caseId}
+      initialTab="logs"
+      onClose={() => setFolderCollabOpen(false)}
+    />
   </section>;
 }

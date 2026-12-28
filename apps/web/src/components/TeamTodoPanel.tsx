@@ -460,7 +460,7 @@ export const TeamTodoPanel: React.FC<TeamTodoPanelProps> = ({
       <section role="dialog" aria-modal="true" aria-labelledby="team-todo-title" className="relative flex h-[92vh] w-full max-w-[1500px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-[#f7f8fa] shadow-2xl">
         <header className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3">
           <div className="min-w-0">
-            <h2 id="team-todo-title" className="flex items-center gap-2 text-sm font-semibold text-slate-900"><ClipboardList className="h-4 w-4 text-[#a61e3c]" />团队任务</h2>
+            <h2 id="team-todo-title" className="flex items-center gap-2 text-sm font-semibold text-slate-900"><ClipboardList className="h-4 w-4 text-[#a61e3c]" />团队任务<span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-normal text-slate-500">共享目录团队任务 · 与本案文件夹分开</span></h2>
             <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-1 text-[11px] text-slate-500">
               <label className="inline-flex items-center gap-1" title="快速切换当前操作人，选中即保存">
                 <span>当前操作人：</span>
