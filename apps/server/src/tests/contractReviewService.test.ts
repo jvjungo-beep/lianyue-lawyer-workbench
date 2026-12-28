@@ -1260,3 +1260,129 @@ test('N13 转正前全批复核：同名异内容整批停止零新写入；源�
   assert.equal(fs.readdirSync(target2Dir).length, 1, '源变化后不得补写第二件');
   assert.equal(sourceChanged.json().conversionPlan.files.some((file: { status: string }) => file.status === 'unverified'), true);
 });
+
+test('M4-37 发布后最终核验失败统一为不确定语义，保留文件并可断点恢复或拒绝覆盖接手稿', async () => {
+  const db = getDb();
+  for (const scenario of ['missing', 'swapped'] as const) {
+    const target = makeCase('发布后核验' + scenario);
+    const contract = await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为合成市。']);
+    const upload = await uploadReview(contract, { role: '甲方' });
+    assert.equal(upload.statusCode, 201, upload.body);
+    const { id, tempProjectId } = upload.json().review;
+    const selections = [
+      { kind: 'original' as const },
+      { kind: 'redline' as const, reviewId: String(id) },
+      { kind: 'clean' as const, reviewId: String(id) }
+    ];
+    const dir = path.join(target.rootPath, '05_办案工作底稿', '04_合同审查', tempProjectId);
+    const originalPath = path.join(dir, '原件_contract.docx');
+    const replacement = Buffer.from('并发接手稿：发布后异内容');
+    const payload = {
+      mode: 'link_case' as const,
+      caseId: target.profile.caseId,
+      confirm: true as const,
+      operationId: `verify-after-publish-${scenario}`,
+      artifacts: selections
+    };
+    const convert = () => app.inject({
+      method: 'POST', url: `/api/temp-projects/${tempProjectId}/convert`, headers: UI_HEADERS, payload
+    });
+    let tampered = false;
+    db.function(`tamper_published_${scenario}`, () => {
+      if (!tampered && fs.existsSync(originalPath)) {
+        tampered = true;
+        if (scenario === 'missing') {
+          fs.unlinkSync(originalPath);
+        } else {
+          const incoming = originalPath + '.incoming';
+          fs.writeFileSync(incoming, replacement);
+          fs.renameSync(incoming, originalPath);
+        }
+      }
+      return 1;
+    });
+    db.exec(`CREATE TEMP TRIGGER tamper_after_publish_${scenario}
+      AFTER UPDATE OF files_json ON contract_review_conversion_plans
+      WHEN NEW.status = 'in_progress' AND NEW.files_json LIKE '%"status":"completed"%'
+      BEGIN SELECT tamper_published_${scenario}(); END`);
+    try {
+      const result = await convert();
+      assert.equal(tampered, true, scenario);
+      assert.equal(result.statusCode, 409, result.body);
+      assert.equal(result.json().code, 'CONTRACT_TRANSFER_VERIFY_REQUIRED');
+      assert.match(result.json().error, /无法确认本批新增内容可安全撤回/);
+      assert.match(result.json().error, /本批随案文件已换主|已有不同内容的同名文件/);
+      const planView = result.json().conversionPlan as {
+        status: string;
+        files: Array<{ kind: string; fileName: string; caseRelPath: string; sourceSha256: string; status: string }>;
+      };
+      assert.equal(planView.status, 'failed');
+      assert.equal(planView.files.length, 3);
+      assert.ok(planView.files.every((file) => file.status === 'completed'));
+      const storedPlan = db.prepare(
+        'SELECT status, files_json FROM contract_review_conversion_plans WHERE temp_project_id=?'
+      ).get(tempProjectId) as { status: string; files_json: string };
+      assert.equal(storedPlan.status, 'failed');
+      assert.ok(JSON.parse(storedPlan.files_json).every((file: { status: string }) => file.status === 'completed'));
+      assert.equal(
+        (db.prepare('SELECT status, converted_case_id FROM temp_projects WHERE id=?').get(tempProjectId) as
+          { status: string; converted_case_id: string | null }).status,
+        'active'
+      );
+      assert.equal(db.prepare('SELECT case_id FROM contract_reviews WHERE id=?').get(id)?.case_id, null);
+
+      const entries = fs.readdirSync(dir).sort();
+      assert.equal(entries.some((name) => name.startsWith('.') || name.endsWith('.tmp')), false, '不得遗留隐藏临时或隔离件');
+      if (scenario === 'missing') {
+        assert.equal(entries.length, 2, '不得误删其余已发布文件');
+        assert.equal(fs.existsSync(originalPath), false);
+      } else {
+        assert.equal(entries.length, 3);
+        assert.deepEqual(fs.readFileSync(originalPath), replacement, '接手稿必须保留不得覆盖或删除');
+      }
+      const publishedOthers = planView.files.filter((file) => file.kind !== 'original');
+      for (const file of publishedOthers) {
+        const abs = path.join(target.rootPath, ...file.caseRelPath.split('/'));
+        assert.equal(fs.existsSync(abs), true, file.fileName);
+        assert.equal(crypto.createHash('sha256').update(fs.readFileSync(abs)).digest('hex'), file.sourceSha256);
+      }
+
+      const retry = await convert();
+      if (scenario === 'missing') {
+        assert.equal(retry.statusCode, 200, retry.body);
+        assert.equal(retry.json().alreadyConverted, false);
+        assert.deepEqual(fs.readFileSync(originalPath), contract, '原计划只补缺失件并恢复原字节');
+        assert.equal(retry.json().conversionPlan.status, 'completed');
+        assert.equal(
+          (db.prepare('SELECT status, converted_case_id FROM temp_projects WHERE id=?').get(tempProjectId) as
+            { status: string; converted_case_id: string | null }).status,
+          'converted'
+        );
+        assert.equal(db.prepare('SELECT case_id FROM contract_reviews WHERE id=?').get(id)?.case_id, target.profile.caseId);
+        for (const file of publishedOthers) {
+          const abs = path.join(target.rootPath, ...file.caseRelPath.split('/'));
+          assert.equal(crypto.createHash('sha256').update(fs.readFileSync(abs)).digest('hex'), file.sourceSha256);
+        }
+      } else {
+        assert.equal(retry.statusCode, 409, retry.body);
+        assert.equal(retry.json().code, 'CONTRACT_CONVERT_CONFLICT');
+        assert.equal(retry.json().conversionPlan.status, 'failed');
+        const retryOriginal = retry.json().conversionPlan.files.find((file: { kind: string }) => file.kind === 'original');
+        assert.equal(retryOriginal?.status, 'unverified');
+        assert.deepEqual(fs.readFileSync(originalPath), replacement, '重试不得覆盖或删除接手稿');
+        assert.equal(
+          (db.prepare('SELECT status FROM temp_projects WHERE id=?').get(tempProjectId) as { status: string }).status,
+          'active'
+        );
+        assert.equal(db.prepare('SELECT case_id FROM contract_reviews WHERE id=?').get(id)?.case_id, null);
+        for (const file of publishedOthers) {
+          const abs = path.join(target.rootPath, ...file.caseRelPath.split('/'));
+          assert.equal(fs.existsSync(abs), true, file.fileName);
+          assert.equal(crypto.createHash('sha256').update(fs.readFileSync(abs)).digest('hex'), file.sourceSha256);
+        }
+      }
+    } finally {
+      db.exec(`DROP TRIGGER IF EXISTS tamper_after_publish_${scenario}`);
+    }
+  }
+});

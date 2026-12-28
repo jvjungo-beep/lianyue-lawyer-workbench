@@ -1359,7 +1359,13 @@ function transferBatch(caseId: string, projectId: string, expected?: string, onP
       });
       uncertain = false;
     }
-    verifyFiles(files);
+    try {
+      verifyFiles(files);
+    } catch (error) {
+      // 发布循环结束后最终核验失败：无法确认本批新增内容可安全撤回，按不确定语义保留待人工核对。
+      uncertain = true;
+      throw error;
+    }
   }
 
   function rollback() {
