@@ -10,7 +10,7 @@ import type {
   CaseWorkStatus
 } from '@litigation/shared';
 import { isUnarchivedFolderPath, isUnmountedMacVolume, runtimeConfig } from '../../config.js';
-import { getCaseRow, getDb, saveCaseRow } from '../../db.js';
+import { getCaseRow, getDb, saveCaseRow, syncCaseDirectoryRegistrationFromPath } from '../../db.js';
 import { applyBusinessCategoryRules } from '../../businessCategoryRules.js';
 import { getPortableId } from '../../caseIdentity.js';
 import {
@@ -516,11 +516,21 @@ function checkExistingRootIdentity(row: CaseRow): { ok: boolean; reason?: string
   const expected = Array.from(new Set([row.id, getPortableId(row.id)].filter((value): value is string => Boolean(value))));
   const marker = readCaseIdentityMarker(row.root_path);
   if (marker.state === 'ok') {
-    if (expected.includes(marker.marker.portableCaseId)) return { ok: true };
-    return {
-      ok: false,
-      reason: `当前目录案件标识属于另一案件（${marker.marker.portableCaseId}），与登记不一致，保留登记并等待人工核对`
-    };
+    if (!expected.includes(marker.marker.portableCaseId)) {
+      return {
+        ok: false,
+        reason: `当前目录案件标识属于另一案件（${marker.marker.portableCaseId}），与登记不一致，保留登记并等待人工核对`
+      };
+    }
+    // 标识已核回本机绑定，但元数据写着另一个有效可移植身份：属于异案旧档污染，不自动覆盖，待人工核对。
+    const diskId = portableIdFromProfile(readPortableCaseMetadata(row.root_path)?.profile);
+    if (diskId && !expected.includes(diskId)) {
+      return {
+        ok: false,
+        reason: `当前目录案件元数据身份属于另一案件（${diskId}），与登记不一致，保留登记并等待人工核对`
+      };
+    }
+    return { ok: true };
   }
   if (marker.state === 'invalid') {
     return { ok: false, reason: `当前目录案件标识损坏（${marker.error}），保留登记并等待人工核对` };
@@ -566,6 +576,8 @@ function updateProfileFromFolderNaming(
     if (Number(updated.changes) !== 1) {
       return { change: null, pendingReason: '案件位置或映射版本已被其他窗口修改，未自动重定位' };
     }
+    // 同卷改名实体不变；跨卷/复制搬迁到新实体后同步本机目录登记，B 目录守卫继续按新实体核对。
+    syncCaseDirectoryRegistrationFromPath(caseId, targetPath);
   }
   const current = getCaseRow(caseId);
   if (!current) return { change: null, pendingReason: '案件登记已不存在，未自动重定位' };

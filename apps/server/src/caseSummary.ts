@@ -37,9 +37,11 @@ export function isClosedCaseName(casePath: string): boolean {
 }
 
 export function resolveWorkStatusForPath(
-  profile: Pick<CaseProfile, 'businessCategory' | 'workStatus' | 'stage' | 'workStatusManuallySet'>,
+  profile: Pick<CaseProfile, 'businessCategory' | 'workStatus' | 'stage' | 'workStatusManuallySet' | 'archiveNo' | 'archivedAt'>,
   rootPath: string
 ): CaseWorkStatus {
+  // 正式归档（编号+时间齐全）不被母文件夹标记或普通结案路径降级。
+  if (profile.workStatus === 'archived' && profile.archiveNo && profile.archivedAt) return 'archived';
   // 母文件夹的明确标记优先于人工状态标记与磁盘旧状态，避免已结案/未收案子文件夹被当作在办。
   if (hasExplicitClosedCaseMarker(rootPath)) return 'pending_archive';
   if (hasExplicitUnacceptedCaseMarker(rootPath)) return 'preparing';
@@ -64,10 +66,11 @@ export function resolveStoredCaseProfile(
   // 母文件夹的明确结案/未收案标记优先于磁盘旧元数据和人工状态：
   // 已结案目录下所有子文件夹阶段为已结案、状态为结案待归档；未收案目录下所有子文件夹为准备立案。
   // 明确否定的「未结案/待结案」及普通案名子串不受影响。
+  const formallyArchived = merged.workStatus === 'archived' && Boolean(merged.archiveNo && merged.archivedAt);
   const inherited = resolveInheritedFolderStatus(merged, rootPath);
   if (inherited.stage) merged.stage = inherited.stage;
-  if (inherited.workStatus) merged.workStatus = inherited.workStatus;
-  if (inherited.source) merged.workStatusManuallySet = false;
+  if (inherited.workStatus && !formallyArchived) merged.workStatus = inherited.workStatus;
+  if (inherited.source && !formallyArchived) merged.workStatusManuallySet = false;
   const resolved = resolveWorkStatusForPath(merged, rootPath);
   // 只有带正式归档编号与时间的记录才保留 archived；旧按钮遗留的误标仍只读恢复为待归档。
   merged.workStatus = resolved === 'archived' && !(merged.archiveNo && merged.archivedAt) ? 'pending_archive' : resolved;

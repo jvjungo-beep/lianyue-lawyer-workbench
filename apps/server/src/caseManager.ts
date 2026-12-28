@@ -327,7 +327,8 @@ const profileLabels = {
   caseId: '案件身份', caseName: '案件名称', caseNumber: '案号', court: '办案机关', causeOfAction: '案由或罪名',
   stage: '阶段', ourPosition: '我方身份', businessCategory: '业务类别', attorney: '承办律师', closedDate: '结案日期',
   ourParties: '委托方', opponentParties: '对方当事人', thirdParties: '第三人', templateKey: '模板',
-  autoArchiveThreshold: '归档阈值', notes: '备注'
+  autoArchiveThreshold: '归档阈值', notes: '备注',
+  workStatus: '工作状态', workStatusManuallySet: '工作状态人工标记', archiveNo: '归档编号', archivedAt: '归档时间'
 } satisfies Partial<Record<keyof CaseProfile, string>>;
 
 function invalidCondition(): never {
@@ -368,7 +369,7 @@ function checkProfileValues(
 function legacyChanges(legacy: Partial<CaseProfile> | undefined, base: Partial<CaseProfile> | undefined) {
   if (!legacy) return;
   const changes = Object.entries(legacy).filter(([key, value]) =>
-    (Object.hasOwn(profileLabels, key) || ['excluded', 'excludedAt', 'workStatus', 'workStatusManuallySet'].includes(key))
+    (Object.hasOwn(profileLabels, key) || ['excluded', 'excludedAt'].includes(key))
     && key !== 'caseId' && !isDeepStrictEqual(value, base?.[key as keyof CaseProfile])
   );
   if (changes.length) return Object.fromEntries(changes) as Partial<CaseProfile>;
@@ -398,6 +399,31 @@ export function assertCheckedProfileExpected(
   checked: ReturnType<typeof verifyCaseDirectory>, expected: Partial<CaseProfile>
 ): void {
   checkPendingProfile(checked, expected, {});
+}
+
+/** 受控写入：先核目录身份，再以目录令牌与原字段值走 B 侧条件保存，避免绕过并发与换主保护。 */
+export function updateCaseProfileGuarded(
+  caseId: string, patch: Partial<CaseProfile>, expectedSnapshot?: Partial<CaseProfile>
+): CaseProfile | null {
+  const checked = verifyCaseDirectory(caseId);
+  const expectedProfile = Object.fromEntries(
+    Object.keys(patch).map((key) => [
+      key,
+      expectedSnapshot && Object.hasOwn(expectedSnapshot, key)
+        ? expectedSnapshot[key as keyof CaseProfile]
+        : checked.profile[key as keyof CaseProfile]
+    ])
+  ) as Partial<CaseProfile>;
+  // 业务规则或母文件夹标记可能把请求值规范成有效值（例如已结案容器下重开回到待归档）；
+  // 条件保存以实际将写入的有效值为准，仍严格绑定写入前的旧值与目录令牌。
+  const planned = patchedProfile(checked.profile, patch, checked.rootPath);
+  const effectivePatch = Object.fromEntries(
+    Object.keys(patch).map((key) => [key, planned[key as keyof CaseProfile]])
+  ) as Partial<CaseProfile>;
+  return updateCaseProfile(caseId, effectivePatch, {
+    expectedDirectory: checked.directoryToken,
+    expectedProfile
+  });
 }
 
 export function updateCaseProfile(

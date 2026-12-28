@@ -63,13 +63,15 @@ export function applyInheritedFolderStatus(
   const closed = hasExplicitClosedCaseMarker(rootPath);
   const unaccepted = !closed && hasExplicitUnacceptedCaseMarker(rootPath);
   if (!closed && !unaccepted) return { changed: false };
+  // 已取得正式归档编号与时间的记录保持已归档，不被母文件夹的待归档标记降级。
+  const formallyArchived = profile.workStatus === 'archived' && Boolean(profile.archiveNo && profile.archivedAt);
   let changed = false;
   if (closed) {
     if (profile.stage !== '已结案') {
       profile.stage = '已结案';
       changed = true;
     }
-    if (profile.workStatus !== 'pending_archive') {
+    if (!formallyArchived && profile.workStatus !== 'pending_archive') {
       profile.workStatus = 'pending_archive';
       changed = true;
     }
@@ -83,7 +85,7 @@ export function applyInheritedFolderStatus(
       changed = true;
     }
   }
-  if (profile.workStatusManuallySet) {
+  if (profile.workStatusManuallySet && !formallyArchived) {
     profile.workStatusManuallySet = false;
     changed = true;
   }

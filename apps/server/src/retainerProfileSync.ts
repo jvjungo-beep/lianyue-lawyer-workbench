@@ -13,7 +13,7 @@ import type {
 import { RETAINER_PROFILE_SYNC_FIELDS } from '@litigation/shared';
 import { getCaseRow } from './db.js';
 import { getDb } from './db.js';
-import { updateCaseProfile } from './caseManager.js';
+import { updateCaseProfileGuarded } from './caseManager.js';
 
 const FIELD_LABELS: Record<RetainerProfileSyncField, string> = {
   ourParties: '我方当事人',
@@ -285,7 +285,15 @@ export async function syncRetainerProfile(caseId: string, rawRequest: unknown): 
       db.exec('COMMIT');
       return result;
     }
-    const updated = updateCaseProfile(caseId, normalizedPatch);
+    let updated;
+    try {
+      updated = updateCaseProfileGuarded(caseId, normalizedPatch, row.profile);
+    } catch (error) {
+      if (error instanceof RetainerProfileSyncError) throw error;
+      const statusCode = (error as { statusCode?: number }).statusCode || 409;
+      const code = (error as { code?: string }).code || 'CASE_DIRECTORY_CONFLICT';
+      throw new RetainerProfileSyncError(error instanceof Error ? error.message : String(error), statusCode, code);
+    }
     if (!updated) throw new RetainerProfileSyncError('案件不存在', 404, 'CASE_NOT_FOUND');
     const result: RetainerProfileSyncResult = {
       ok: true,

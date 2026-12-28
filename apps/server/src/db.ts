@@ -18,7 +18,8 @@ import type {
 import { INBOX_FOLDER_PATH } from '@litigation/shared';
 import { ensureStorageRoot, runtimeConfig } from './config.js';
 import { attorneyFromProfileJson, readConfirmedAttorney } from './caseAttorney.js';
-import { directoryIdentity, readPortableCaseMetadata } from './casePortableMetadata.js';
+import { directoryIdentity, isPortableCaseId, readPortableCaseMetadata } from './casePortableMetadata.js';
+import { readCaseIdentityMarker } from './caseIdentityMarker.js';
 import { normalizeWorkStatus, resolveStoredCaseProfile } from './caseSummary.js';
 import { createConsistentSqliteBackup, runDbMigrations } from './dbMigrations.js';
 import { ensureCollabLocalSchema } from './modules/teamCollab/localStore.js';
@@ -602,7 +603,15 @@ function profileAtRegisteredRoot(row: Record<string, unknown>, listing = false):
   };
   if (!matches()) return base;
   const disk = readPortableCaseMetadata(root);
-  if (row.portable_id && disk?.profile.caseId && row.portable_id !== disk.profile.caseId) return base;
+  if (row.portable_id && disk?.profile.caseId && row.portable_id !== disk.profile.caseId) {
+    // 真正的异案/换主（另一个有效可移植身份）仍拒绝磁盘元数据；
+    // 仅当目录内不可变案件标识已核回本机绑定，且磁盘写的是旧机损坏/非规范旧号时，
+    // 才允许按同案旧元数据读取并在受控路径纠正（例如自动梳理）。
+    const validForeignId = isPortableCaseId(disk.profile.caseId);
+    const marker = validForeignId ? null : readCaseIdentityMarker(root);
+    const sameCaseLegacyId = !validForeignId && marker?.state === 'ok' && marker.marker.portableCaseId === row.portable_id;
+    if (!sameCaseLegacyId) return base;
+  }
   const profile = resolveStoredCaseProfile(base, root, disk);
   if (!profile.attorney?.trim()) {
     profile.attorney = listing ? attorneyFromProfileJson(row.profile_json, root) : readConfirmedAttorney(root);
@@ -724,9 +733,23 @@ export function saveCaseRow(profile: CaseProfile, rootPath: string, isNew = fals
   }
 }
 
+/** 把本机目录登记同步到已确认的根路径目录实体；目录不可读时保留旧登记交由守卫拦截。 */
+export function syncCaseDirectoryRegistrationFromPath(caseId: string, rootPath: string): boolean {
+  try {
+    const identity = directoryIdentity(rootPath);
+    getDb().prepare(`INSERT INTO case_directory_registration(case_id, directory_id) VALUES (?, ?)
+      ON CONFLICT(case_id) DO UPDATE SET directory_id=excluded.directory_id`).run(caseId, identity);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function updateCaseRootPath(caseId: string, rootPath: string): void {
   const db = getDb();
   db.prepare('UPDATE cases SET root_path = ?, updated_at = ? WHERE id = ?').run(rootPath, new Date().toISOString(), caseId);
+  // 同卷改名/移动实体不变；跨卷复制的新目录在经核重定位后同步新登记，守卫继续按新实体核对。
+  syncCaseDirectoryRegistrationFromPath(caseId, rootPath);
 }
 
 export function deleteCaseRow(caseId: string): void {
