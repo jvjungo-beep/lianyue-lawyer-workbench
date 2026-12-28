@@ -152,7 +152,7 @@ export const TeamTodoSettings: React.FC<TeamTodoSettingsProps> = ({ onNotify, on
     <div className="space-y-4">
       <section className="rounded-lg border border-slate-200 bg-white p-4">
         <div className="flex items-start justify-between gap-3">
-          <div><h4 className="flex items-center gap-2 text-sm font-semibold text-slate-900"><FolderOpen className="h-4 w-4 text-[#a61e3c]" />团队任务同步目录</h4><p className="mt-1 text-[11px] leading-5 text-slate-500">两台电脑请选择同一组坚果云共享文件夹，各自保存本人的当前操作人身份。到案件的「待办与日志」开启本案同步。共享前请核对目录访问权限。</p></div>
+          <div><h4 className="flex items-center gap-2 text-sm font-semibold text-slate-900"><FolderOpen className="h-4 w-4 text-[#a61e3c]" />团队任务同步目录<span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-normal text-slate-500">共享目录团队任务 · 与本案文件夹分开</span></h4><p className="mt-1 text-[11px] leading-5 text-slate-500">两台电脑请选择同一组坚果云共享文件夹，各自保存本人的当前操作人身份。到案件的「待办与日志」开启本案同步。共享前请核对目录访问权限。</p></div>
           <button type="button" title="重新读取配置并重新发现工作日志目录中的成员" onClick={() => void load()} disabled={loading || saving} className="btn-secondary flex h-8 shrink-0 items-center gap-1 px-2.5 text-xs cursor-pointer disabled:opacity-40"><RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />刷新</button>
         </div>
 

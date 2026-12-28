@@ -43,7 +43,11 @@ export function checkChange(c: LogChange, member: TeamPerson) {
 }
 
 function directory(dir: string, create = false) {
-  if (create && !fs.existsSync(dir)) fs.mkdirSync(dir);
+  if (create && !fs.existsSync(dir)) {
+    const parent = fs.lstatSync(path.dirname(dir), { throwIfNoEntry: false });
+    if (!parent || parent.isSymbolicLink() || !parent.isDirectory()) throw new Error('日志父目录不可用');
+    fs.mkdirSync(dir);
+  }
   const stat = fs.lstatSync(dir, { throwIfNoEntry: false });
   if (stat && (!stat.isDirectory() || stat.isSymbolicLink())) throw new Error('日志路径不是普通目录');
   return !!stat;
@@ -68,14 +72,15 @@ function readFile(file: string) {
   } finally { fs.closeSync(fd); }
 }
 
-export function publishChange(c: LogChange, member: TeamPerson) {
+export function publishChange(c: LogChange, member: TeamPerson, options: { createParents?: boolean } = {}) {
   checkChange(c, member);
   if (!member.available || readMemberUuid(member.workLogFolder) !== c.memberUuid) throw new Error('成员身份未确认');
   const [kind, bucket, name] = location(c);
+  const createParents = options.createParents !== false;
   const folder = path.join(member.workLogFolder, kind);
-  directory(folder, true);
+  if (!directory(folder, createParents)) throw new Error('日志目录不存在');
   const dir = path.join(folder, bucket);
-  directory(dir, true);
+  if (!directory(dir, createParents)) throw new Error('日志目录不存在');
   const file = path.join(dir, name);
   const { content, ...meta } = c;
   const data = c.kind === 'create' ? writeMarkdownFrontmatter(meta, content) : JSON.stringify(c);
@@ -83,7 +88,7 @@ export function publishChange(c: LogChange, member: TeamPerson) {
     if (readFile(file) !== data) throw new Error('已有不同内容，拒绝覆盖共享日志');
     return;
   }
-  atomicPublishImmutableFile(file, data);
+  atomicPublishImmutableFile(file, data, { createParents });
 }
 
 // 只复用本进程见过、文件标识与时间戳均未变化的不可变记录，避免每次轮询重读全部正文。

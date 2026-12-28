@@ -9,6 +9,7 @@ import { useWorkAuthor } from '../workAuthor';
 import { AiThinkingIndicator } from './AiThinkingIndicator';
 import { DeadlinesPanel } from './DeadlinesPanel';
 import { ToLogConfirmDialog } from './ToLogConfirmDialog';
+import { FolderCollabPanel } from './FolderCollabPanel';
 
 const QUICK_TODO_PROMPTS = [
   { id: 'audit-case-todos', label: '核对材料补全待办', prompt: '核对本案已有案卷材料与当前待办列表，列出漏记的重要时间节点或需要补充的待办事项；如日期明确可直接批量补充。' },
@@ -57,6 +58,7 @@ export const CaseTodosView: React.FC<CaseTodosViewProps> = ({
   const [streamingError, setStreamingError] = useState<string | null>(null);
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
   const [approvalStates, setApprovalStates] = useState<Record<string, 'approving' | 'approved' | 'rejecting' | 'rejected'>>({});
+  const [collabOpen, setCollabOpen] = useState(false);
 
   const activeCaseRef = useRef(caseId);
   const requestSeqRef = useRef(0);
@@ -102,12 +104,14 @@ export const CaseTodosView: React.FC<CaseTodosViewProps> = ({
     });
     setDrawerOpen(false);
     setQuickOpen(false);
+    setCollabOpen(false);
     setInput('');
     setStreamingError(null);
     setApprovalStates({});
   }, [caseId, visible]);
 
   useEffect(() => {
+    if (!visible) setCollabOpen(false);
     if (visible) void loadMeta();
   }, [caseId, visible, refreshKey, localRefresh, loadMeta]);
 
@@ -372,12 +376,22 @@ export const CaseTodosView: React.FC<CaseTodosViewProps> = ({
             }}
             onNotify={onNotify}
           />
-          <footer className="flex items-center justify-between border-t border-[#edf0f4] bg-[#fafbfc] px-4 py-2 text-[11px] text-slate-400">
+          <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-[#edf0f4] bg-[#fafbfc] px-4 py-2 text-[11px] text-slate-400">
             <span>这里仅展示当前案件待办；跨案总览请点顶部「工作台」</span>
-            <span>点击「记为日志」先确认内容与是否同时办结，再记入本案工作日志</span>
+            <span className="flex flex-wrap items-center gap-2">
+              <span>点击「记为日志」先确认内容与是否同时办结，再记入本案工作日志</span>
+              <button type="button" onClick={() => setCollabOpen(true)} className="btn-secondary px-2 py-1 text-[11px] cursor-pointer">文件夹协作</button>
+            </span>
           </footer>
         </div>
       </div>
+      <FolderCollabPanel
+        open={collabOpen && visible}
+        caseId={caseId}
+        caseName={caseName}
+        initialTab="todos"
+        onClose={() => setCollabOpen(false)}
+      />
       {toLogTarget && (
         <ToLogConfirmDialog
           caseId={caseId}

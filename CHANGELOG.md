@@ -6,6 +6,10 @@
 
 ---
 
+## v0.190（2026-12-28）— 案件物理文件夹协作（单案任务与日志按文件夹共享）
+
+负责人最终确定“案件物理文件夹作为唯一连接点，同步到坚果云文件夹者默认拥有同等读写权利，人跟着案件走”的极简模型；Codex 复核撰写 `docs/architecture/PHYSICAL_FOLDER_COLLAB_SPEC_v0.2.md`，ZCode（DeepSeek V4.1 Flash 1214 / max）实施，Codex 独立审计发现 9 项 P1 后全部修复补测。新增 `apps/server/src/modules/teamCollab/folderCollab.ts`、`folderCollabStore.ts`：按案目录 `<案根>/协作记录/工作台/v1/data` 落盘 `authors/<uuid>` 双标记与 Markdown 日志、`tasks/items` 与不可变事件，复用 `logFiles`/`teamTodoStore`/`teamTodoService` 的校验、排他发布与归并；逐层路径链/符号链接/越界拒绝、身份证据冲突停读、`rootRevision` 移动后旧页 409、本机署名映射（私有文件）与首次署名快照、绝对路径中文标点边界补全、NFC 仅比较保留原生写入路径、冲突副本保留、离线/损坏只读降级、新旧全局目录配置双向拒绝混用、V2 接管按 `portableCaseId` 复核。新增 `/api/cases/:caseId/folder-collab` 四接口（GET 快照、POST 日志/任务/办结重开事件）及会话/CSRF/直连用户/本地模式校验；前端新增 `FolderCollabPanel.tsx`，在「本案待办」与日志 `timelineSidebar` 挂入口，任务新建/指定负责人/办结/重开与日志追加，无编辑删除按钮，草稿绑定目录版本换根隔离，署名显示“姓名 · UUID 短码”；旧全局目录面板/设置仅加旁注，旧接口/远程/V2/首页/案管扫描/导出/OCR/模型等不变，不建中央账号/团队 ACL、不改 `db.ts` 与 `collab-server`。验证：`pnpm build` 通过（首页 `assets/index-BeNHdB10.js`）；`pnpm test:all` 服务端 982、前端 363、协作 69、MCP 5、vendor 141、执行计算 1 全通过（1,561 项），module7 PASS；新增隔离冒烟 `scripts/smoke-folder-collab.mjs` 22/22，既有成员文件夹冒烟 46/46、任务安排冒烟 22/22；真实双机/真实坚果云/真实桌面人工目检列未测项，未触碰真实 3090 数据。见[交接](docs/handover/HANDOVER_v0.190.md)。
+
 ## 本地模块 7 v0.181（2026-12-26）— 模块 7 虚拟来源核对与本机版本
 
 模块 7 新增九种虚拟来源核对、显式保存、历史原稿下载和重放。1,461 项测试及模块 7 回归通过。仅本地交付。 预览不写盘，原稿不覆盖，未核验的事实不得用于生成。当前整合远端至 v0.177，暂未合入其后六个自动整理相关提交。见[交接](docs/handover/HANDOVER_LOCAL_B_v0.181.md)及[验收记录](docs/acceptance/2026-12-26/module7-element-complaint-virtual-test/REHEARSAL.md)。

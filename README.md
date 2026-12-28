@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.189`**（团队任务成员文件夹排除/白名单：设置页按文件夹勾选「作为团队成员」，排除 Obsidian 库非成员目录不再误识别为成员，可恢复且历史归属保留） · 累计迭代：**189 个版本**（`v0.1` → `v0.189`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.190`**（案件物理文件夹协作：案件页新增「文件夹协作」面板，按案件文件夹读写任务与日志，同步坚果云该文件夹者同等读写；不引入账号/团队 ACL/中央服务，旧共享目录模式保留） · 累计迭代：**190 个版本**（`v0.1` → `v0.190`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.190` | 2026-12-28 | 案件物理文件夹协作：案件页新增单案「文件夹协作」面板（任务/日志按案写入 `协作记录/工作台/v1/data`，同步坚果云案件文件夹者默认同等读写）；不建账号/团队/案件 ACL/中央服务，不改 `db.ts`/`collab-server`；复用旧日志 Markdown 与任务 `items/events` 协议，新增 `/api/cases/:caseId/folder-collab` 四接口，路径链/符号链接/中文标点绝对路径/NFC 原生路径/署名快照/冲突副本/离线只读降级/V2 接管/新旧配置混用拒绝；Codex 独立审计 9 项 P1 已修复补测；服务端 982、前端 363、协作 69、MCP 5、vendor 141、执行计算 1 全通过（1,561 项），module7 PASS，新冒烟 22/22；旧模式默认不变、不迁移旧数据。 | [HANDOVER_v0.190.md](docs/handover/HANDOVER_v0.190.md) |
 | `v0.189` | 2026-12-28 | 团队任务成员文件夹排除/白名单：本机私有 `excludedMemberFolders` + 候选 `memberFolderCandidates`，服务端校验/持久化/换根清空，成员发现跳过排除目录，历史被排除成员保留身份可恢复且历史待办给出 `excluded_member` issue 不改派，设置页「作为团队成员」复选/恢复/空态与同目录非阻塞提示，保存广播刷新面板与排期；隔离 Chrome 冒烟 46/46 + 既有 22/22；服务端 966、前端 355、协作 69、MCP 5、vendor 141、执行计算 1 全通过（1,537 项），module7 PASS。 | [HANDOVER_v0.189.md](docs/handover/HANDOVER_v0.189.md) |
 | `v0.188` | 2026-12-27 | 修复 v0.187 APPROVE 复审 3 个非阻塞 P2：排期页订阅设置变更事件自动刷新操作人并防重入、新增任务弹窗内联错误保留草稿重试、启动器 mktemp/open/后台清理 fd 防御守卫；隔离 Chrome 冒烟 22/22；服务端 960、前端 352、协作 69、MCP 5、vendor 141、执行计算 1 全通过（1,528 项），module7 PASS。 | [HANDOVER_v0.188.md](docs/handover/HANDOVER_v0.188.md) |
 | `v0.187` | 2026-12-27 | 最终复审整改：启动器改为 0700 临时目录 + 0600 `bootstrap.html` 修复 macOS 打不开浏览器，10 秒延迟清理；快速切换操作人广播设置事件；失败提示精确映射与改派弹窗内错误显示；TeamLogControls 术语统一与未分配卡片显式改派；隔离 Chrome 冒烟 20/20；服务端 957、前端 350、协作 69、MCP 5、vendor 141、执行计算 1 全通过（1,523 项），module7 PASS。 | [HANDOVER_v0.187.md](docs/handover/HANDOVER_v0.187.md) |

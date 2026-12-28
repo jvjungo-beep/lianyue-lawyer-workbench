@@ -1456,6 +1456,78 @@ export interface TeamTodoConfig {
 export type TeamTodoConfigPatch = Partial<Pick<TeamTodoConfig,
   'todoRoot' | 'workLogRoot' | 'memberFolders' | 'excludedMemberFolders' | 'currentOperatorPersonKey' | 'wechatBindings'>>;
 
+// ─── 案件物理文件夹协作（按案目录模式，与旧全局团队目录并存） ───────────────
+
+/** 诊断只含错误码、相对位置和简短说明，不返回任何本机绝对路径。 */
+export interface FolderCollabIssue {
+  code: string;
+  /** 相对案件根目录的位置（POSIX 分隔），仅诊断使用。 */
+  path?: string;
+  message: string;
+}
+
+export interface FolderCollabAuthor {
+  /** person_ + 无连字符 memberUuid。 */
+  personKey: string;
+  memberUuid: string;
+  /** 本案署名快照；缺失普通标记时服务端回退为 UUID 短码。 */
+  name: string;
+}
+
+export type FolderCollabTodo = TeamTodoItem;
+
+export interface FolderCollabLog {
+  logId: string;
+  /** 日志首次署名快照。 */
+  author: string;
+  memberUuid: string;
+  date: string;
+  createdAt: string;
+  content: string;
+}
+
+export interface FolderCollabSnapshot {
+  caseId: string;
+  /** 目录不可用/离线快照时为空字符串。 */
+  rootRevision: string;
+  readAt: string;
+  degraded: boolean;
+  issues: FolderCollabIssue[];
+  authors: FolderCollabAuthor[];
+  todos: FolderCollabTodo[];
+  logs: FolderCollabLog[];
+}
+
+export interface FolderCollabWriteBase {
+  rootRevision: string;
+  authorId: string;
+  operationId: string;
+}
+
+export interface FolderCollabCreateLogInput extends FolderCollabWriteBase {
+  date: string;
+  content: string;
+}
+
+export interface FolderCollabCreateTodoInput extends FolderCollabWriteBase {
+  content: string;
+  assigneePersonKey?: string;
+  dueAt?: string;
+}
+
+export type FolderCollabTodoEventType = 'completed' | 'reopened';
+
+export interface FolderCollabTodoEventInput extends FolderCollabWriteBase {
+  type: FolderCollabTodoEventType;
+  requireCurrentBase: true;
+  baseStatusEventId: string | null;
+}
+
+export interface FolderCollabWriteResult {
+  operationId: string;
+  id: string;
+}
+
 export interface TeamTodoOverview {
   configured: boolean;
   members: TeamPerson[];
