@@ -6,6 +6,10 @@
 
 ---
 
+## v0.192（2026-12-29）— 律所默认模型切换为 `Qwen4-35B-A3B-uncensored-NVFP4` 并调整思考档位
+
+依据《律所模型调用配置（2026-12-28，Qwen4-35B-A3B NVFP4 版）》：律所内外网预设与后台默认模型更新为 `Qwen4-35B-A3B-uncensored-NVFP4`，最大输出 `65536`，默认思考档位 `high`；`QwenReasoningEffort` 改为 `off | low | high | xhigh`（`off` 在请求层映射 `none`，移除 `medium`），旧持久化 `medium` 自动迁移 `high`。服务端直连（`modelProvider.ts`）、`dsh` cordis patch（`dshBridge.ts`）、视觉 `/responses`（`docParser.ts`）与设置页（`SettingsModal.tsx`）全链路对齐 Qwen4 协议，旧别名 `hy4.1-flash` / `Hy4.1-flash-NVFP4` / `qwen38-27b` 不再发送会返回 400 的 `no_think`。验证：真实网关 `/v1/models` 与 high/low/none 对话实测 HTTP 200（high 返回「连接成功」，`reasoning_tokens: 77`）；`pnpm build` 通过（首页 `assets/index-DpaqHFSX.js`）；`pnpm test:all` 服务端 1068/1068、前端 473/473（新增设置页回归后 474/474）、协作 69/69、MCP 5/5、vendor 143/143、执行计算 1/1、module7 PASS；本机设置已切换为外网 Qwen4 + `high`（备份 `.litigation-harness-settings.json.bak-20261229`）并重启 3090 核对 health/settings/首页。见[交接](docs/handover/HANDOVER_v0.192.md)。
+
 ## v0.191（2026-12-28）— 选择性合入 PR #12 无风险修复
 
 对同事 PR #12（`fix/b-systematic-1227-v190`，263 文件 / +37,381 -3,006）做 Antigravity 独立复审与 ZCode 选择性执行：以 `main` `06c5d37` 为基底仅合入 128 个文件（4 个本地提交 `8287719`/`e62087b`/`55f585a`/`aa574e2`），覆盖模块 6 案卷分析/OCR 人工稿保护/时间线/证据清单与 Python 技能、模块 4 合同审查技能与 LLM 审查、模块 5 独立校验与委托生成器、模块 7 既有起草/模板中心修复、重复案件重绑身份核验与启动器测试加固，以及按 SPEC 补修后的正式归档状态锁（`caseStatus` 409 `CASE_ARCHIVED_USE_REOPEN`、未收案/已结案母文件夹与 `stage` 不降级正式归档、新增 2 条回归）。明确拒绝合入：`AGENTS.md`/`AI_WORK_DISCIPLINE.md` 推送规则改写、`caseDirectoryGuard.ts` 与 `case_directory_registration` 旧案 409 门禁、`syncFileCleanup.ts`/`windowsProtectedFiles.ts` 跨包 koffi/ACL/NTFS 与 `caseProfileWrite.ts` Python ctypes/`ctimeNs` 底座、外层事务写盘链路、`HANDOVER_v0.177.md` 等历史/版本表改写、模块 7 民间借贷虚拟试填整套子系统与过程文件。兼容性回退 2 个依赖被拒服务的测试文件并调整 `WordCopy.tsx` 等。验证：`pnpm build`（5 包，首页 `assets/index-BLa_j3YP.js`）通过；服务端定向 24 文件 250/250、前端 473/473；全量服务端 1056/1068（12 项 `logRealCentralV2` 为 embedded-postgres 缺 `libicudata` 环境问题）；禁止文件/符号检查 0 命中；本机无外置盘，已按本机设置使用本地数据根 `/Users/jujun/LitigationHarnessLocal` 启动 3090 并核对 `/api/health` 与首页资源（`assets/index-BLa_j3YP.js`）。拒绝回复正文保存在本机 `/tmp/pr12-rejection-message.md`。见[交接](docs/handover/HANDOVER_v0.191.md)。

@@ -2,7 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
-import { LAW_FIRM_MODEL_PRESETS, getLawFirmModelPreset } from '@litigation/shared';
+import {
+  DEFAULT_LAW_FIRM_MODEL,
+  DEFAULT_QWEN_REASONING_EFFORT,
+  LAW_FIRM_MODEL_PRESETS,
+  getLawFirmModelPreset
+} from '@litigation/shared';
 import {
   getEffectiveChatApiKey,
   getEffectiveMineruApiKey,
@@ -28,7 +33,7 @@ function modelConfig(provider: ResolvedModelConfig['provider'], model?: string):
   return {
     channel: 'chat',
     provider,
-    model: model ?? (provider.startsWith('law-firm') ? 'hy4.1-flash' : 'deepseek-flash'),
+    model: model ?? (provider.startsWith('law-firm') ? DEFAULT_LAW_FIRM_MODEL : 'deepseek-flash'),
     baseUrl: provider === 'law-firm-intranet' ? 'http://192.168.8.77:8000/v1' : 'https://api.deepseek.com',
     apiKey: 'test-only',
     isLocal: provider === 'law-firm-intranet',
@@ -36,59 +41,62 @@ function modelConfig(provider: ResolvedModelConfig['provider'], model?: string):
   };
 }
 
-test('律所内外网预设保留指定 OpenAI 与 Anthropic 地址，默认模型为 hy4.1-flash 且关闭思考', () => {
+test('律所内外网预设保留指定 OpenAI 与 Anthropic 地址，默认模型为 Qwen4 且默认高档思考', () => {
   assert.equal(LAW_FIRM_MODEL_PRESETS.length, 2);
+  assert.equal(DEFAULT_LAW_FIRM_MODEL, 'Qwen4-35B-A3B-uncensored-NVFP4');
+  assert.equal(DEFAULT_QWEN_REASONING_EFFORT, 'high');
   assert.deepEqual(getLawFirmModelPreset('law-firm-intranet'), {
     provider: 'law-firm-intranet',
     label: '律所模型－内网',
-    model: 'hy4.1-flash',
+    model: 'Qwen4-35B-A3B-uncensored-NVFP4',
     openAIBaseUrl: 'http://192.168.8.77:8000/v1',
     anthropicBaseUrl: 'http://192.168.8.77:8000',
     contextWindowTokens: 262144,
-    maxOutputTokens: 16384,
-    defaultReasoningEffort: 'off'
+    maxOutputTokens: 65536,
+    defaultReasoningEffort: 'high'
   });
   assert.deepEqual(getLawFirmModelPreset('law-firm-extranet'), {
     provider: 'law-firm-extranet',
     label: '律所模型－外网',
-    model: 'hy4.1-flash',
+    model: 'Qwen4-35B-A3B-uncensored-NVFP4',
     openAIBaseUrl: 'https://47.107.140.75:9443/v1',
     anthropicBaseUrl: 'https://47.107.140.75:9443',
     contextWindowTokens: 262144,
-    maxOutputTokens: 16384,
-    defaultReasoningEffort: 'off'
+    maxOutputTokens: 65536,
+    defaultReasoningEffort: 'high'
   });
 });
 
-test('律所 HY4.1 flash 默认关闭思考（no_think），高档走 high；旧 Qwen 仍兼容 low/medium/high 与 off', () => {
+test('律所 Qwen4 默认 high，off 映射 none，支持 low/high/xhigh 且不再发送 no_think/medium', () => {
   for (const provider of ['law-firm-intranet', 'law-firm-extranet'] as const) {
     assert.deepEqual(getModelRequestDefaults(modelConfig(provider)), {
-      model: 'hy4.1-flash',
-      max_tokens: 16384,
-      chat_template_kwargs: { reasoning_effort: 'no_think' }
+      model: 'Qwen4-35B-A3B-uncensored-NVFP4',
+      max_tokens: 65536,
+      reasoning_effort: 'high'
     });
-    for (const reasoningEffort of ['off', 'low', 'medium'] as const) {
+    for (const [reasoningEffort, wire] of [
+      ['off', 'none'],
+      ['low', 'low'],
+      ['high', 'high'],
+      ['xhigh', 'xhigh']
+    ] as const) {
       assert.deepEqual(getModelRequestDefaults({ ...modelConfig(provider), reasoningEffort }), {
-        model: 'hy4.1-flash',
-        max_tokens: 16384,
-        chat_template_kwargs: { reasoning_effort: 'no_think' }
+        model: 'Qwen4-35B-A3B-uncensored-NVFP4',
+        max_tokens: 65536,
+        reasoning_effort: wire
       });
     }
-    assert.deepEqual(getModelRequestDefaults({ ...modelConfig(provider), reasoningEffort: 'high' }), {
-      model: 'hy4.1-flash',
-      max_tokens: 16384,
-      chat_template_kwargs: { reasoning_effort: 'high' }
-    });
-    assert.deepEqual(getModelRequestDefaults({ ...modelConfig(provider, 'qwen3.8-flash'), reasoningEffort: 'off' }), {
-      model: 'qwen3.8-flash',
-      max_tokens: 16384,
-      chat_template_kwargs: { enable_thinking: false }
-    });
-    for (const reasoningEffort of ['low', 'medium', 'high'] as const) {
-      assert.deepEqual(getModelRequestDefaults({ ...modelConfig(provider, 'qwen3.8-flash'), reasoningEffort }), {
-        model: 'qwen3.8-flash',
-        max_tokens: 16384,
-        reasoning_effort: reasoningEffort
+    // 网关旧别名也指向 Qwen4：不得再发送已返回 400 的 no_think。
+    for (const legacyModel of ['hy4.1-flash', 'Hy4.1-flash-NVFP4', 'qwen38-27b']) {
+      assert.deepEqual(getModelRequestDefaults({ ...modelConfig(provider, legacyModel), reasoningEffort: 'off' }), {
+        model: legacyModel,
+        max_tokens: 65536,
+        reasoning_effort: 'none'
+      });
+      assert.deepEqual(getModelRequestDefaults({ ...modelConfig(provider, legacyModel), reasoningEffort: 'high' }), {
+        model: legacyModel,
+        max_tokens: 65536,
+        reasoning_effort: 'high'
       });
     }
   }
@@ -131,7 +139,7 @@ test('DeepSeek 思考档位来自工作台设置，单次请求覆盖映射为�
     });
     assert.equal(resolveChatModel('off').deepseekReasoningEffort, 'off');
     assert.equal(resolveChatModel('low').deepseekReasoningEffort, 'low');
-    assert.equal(resolveChatModel('medium').deepseekReasoningEffort, 'high');
+    assert.equal(resolveChatModel('xhigh').deepseekReasoningEffort, 'high');
     assert.equal(resolveChatModel('high').deepseekReasoningEffort, 'high');
     assert.equal(resolveDshRoutePlan().deepseekReasoningEffort, 'max');
     assert.equal(resolveDshRoutePlan('off').deepseekReasoningEffort, 'off');
@@ -233,21 +241,22 @@ test('本地与内网模型映射为 dsh 的 litigation-local 路由并声明真
 
     runtimeConfig.chatProvider = 'law-firm-intranet';
     runtimeConfig.chatBaseUrl = 'http://192.168.8.77:8000/v1';
-    runtimeConfig.chatModel = 'qwen3.8-flash';
+    runtimeConfig.chatModel = DEFAULT_LAW_FIRM_MODEL;
     runtimeConfig.chatContextWindow = 262144;
-    runtimeConfig.qwenReasoningEffort = 'medium';
+    runtimeConfig.qwenReasoningEffort = 'xhigh';
     assert.deepEqual(resolveDshRoutePlan(), {
       provider: DSH_LOCAL_PROVIDER_ROUTE,
-      model: 'qwen3.8-flash',
-      maxTokens: 16384,
+      model: DEFAULT_LAW_FIRM_MODEL,
+      maxTokens: 65536,
       localRoute: {
         baseURL: 'http://192.168.8.77:8000/v1',
         api: 'openai-completions',
         input: ['text'],
         apiKeyEnv: DSH_LOCAL_KEY_ENV,
         contextWindow: 262144,
-        maxTokens: 16384,
-        reasoningEffort: 'medium'
+        maxTokens: 65536,
+        reasoningEffort: 'xhigh',
+        qwenReasoning: true
       }
     });
 
@@ -267,17 +276,17 @@ test('本地与内网模型映射为 dsh 的 litigation-local 路由并声明真
     runtimeConfig.qwenReasoningEffort = 'off';
     assert.deepEqual(resolveDshRoutePlan(), {
       provider: DSH_LOCAL_PROVIDER_ROUTE,
-      model: 'hy4.1-flash',
-      maxTokens: 16384,
+      model: DEFAULT_LAW_FIRM_MODEL,
+      maxTokens: 65536,
       localRoute: {
         baseURL: external.openAIBaseUrl,
         api: 'openai-completions',
         input: ['text'],
         apiKeyEnv: DSH_LOCAL_KEY_ENV,
         contextWindow: 131072,
-        maxTokens: 16384,
+        maxTokens: 65536,
         reasoningEffort: 'off',
-        chatTemplateReasoning: { off: 'no_think', high: 'high' }
+        qwenReasoning: true
       }
     });
 
@@ -347,15 +356,20 @@ test('所有长任务超时统一放宽为 30 分钟，且单次思考档位覆�
     runtimeConfig.allowCloudModels = true;
     runtimeConfig.chatProvider = 'law-firm-extranet';
     runtimeConfig.chatBaseUrl = 'https://47.107.140.75:9443/v1';
-    runtimeConfig.chatModel = 'hy4.1-flash';
+    runtimeConfig.chatModel = DEFAULT_LAW_FIRM_MODEL;
     runtimeConfig.qwenReasoningEffort = 'off';
 
     assert.equal(resolveChatModel().reasoningEffort, 'off');
     assert.equal(resolveChatModel('high').reasoningEffort, 'high');
     assert.deepEqual(getModelRequestDefaults(resolveChatModel('high')), {
-      model: 'hy4.1-flash',
-      max_tokens: 16384,
-      chat_template_kwargs: { reasoning_effort: 'high' }
+      model: DEFAULT_LAW_FIRM_MODEL,
+      max_tokens: 65536,
+      reasoning_effort: 'high'
+    });
+    assert.deepEqual(getModelRequestDefaults(resolveChatModel('off')), {
+      model: DEFAULT_LAW_FIRM_MODEL,
+      max_tokens: 65536,
+      reasoning_effort: 'none'
     });
     assert.equal(resolveDshRoutePlan('high').localRoute?.reasoningEffort, 'high');
     assert.equal(runtimeConfig.qwenReasoningEffort, 'off');
@@ -372,7 +386,7 @@ test('律所预设不会被 DeepSeek 环境变量拼接成错误通道，显式�
     fallbackModel: 'deepseek-flash',
     fallbackBaseUrl: 'https://api.deepseek.com'
   }), {
-    model: 'hy4.1-flash',
+    model: DEFAULT_LAW_FIRM_MODEL,
     baseUrl: 'https://47.107.140.75:9443/v1'
   });
   assert.deepEqual(resolveInitialModelConnection({

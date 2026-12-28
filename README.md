@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.191`**（选择性合入 PR #12 无风险修复：模块 4/5/6/7 业务修复与测试、补修后的正式归档状态锁；拒绝推送规则改写、旧案 409 目录守卫、koffi/ACL/Python ctypes 底座、模块 7 虚拟试填与历史版本文档改写） · 累计迭代：**191 个版本**（`v0.1` → `v0.191`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.192`**（律所默认模型切换为 `Qwen4-35B-A3B-uncensored-NVFP4`：默认思考档位 `high`，支持 `off(none)/low/high/xhigh`，最大输出 `65536`，移除 `medium`/`no_think`；本机设置已更新并重启 3090） · 累计迭代：**192 个版本**（`v0.1` → `v0.192`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.192` | 2026-12-29 | 律所默认模型切换为 `Qwen4-35B-A3B-uncensored-NVFP4`：共享预设、直连、视觉 `/responses`、dsh cordis patch 与设置页统一按 Qwen4 `reasoning_effort = none/low/high/xhigh` 协议下发（`off`→`none`，默认 `high`，移除 `medium`/`no_think`），最大输出 `65536`，旧持久化 `medium` 迁移 `high`；真实网关 high/low/none 实测 HTTP 200；`pnpm build` 通过，服务端 1068/1068、前端 474/474、协作 69/69、MCP 5/5、vendor 143/143、执行计算 1/1、module7 PASS；本机设置已切换并重启 3090 核对 health/settings/首页。 | [HANDOVER_v0.192.md](docs/handover/HANDOVER_v0.192.md) |
 | `v0.191` | 2026-12-28 | 选择性合入 PR #12 无风险修复（Antigravity 独立复审、ZCode 执行）：模块 6 案卷分析/OCR 人工稿/时间线/证据清单、模块 4 合同审查技能与 LLM 审查、模块 5 独立校验与 Python 生成器、模块 7 既有起草/模板中心修复、重复案件重绑身份核验、补修后的正式归档状态锁；拒绝推送规则改写、存量旧案 409 目录守卫、跨包 koffi/ACL/Python ctypes 底座、DB/磁盘事务风险链路、模块 7 虚拟试填与历史版本文档改写。服务端定向 250/250、前端 473/473、`pnpm build` 通过；全量服务端 1056/1068（12 项 embedded-postgres 环境失败）；本机无外置盘，已用本地数据根 `/Users/jujun/LitigationHarnessLocal` 启动 3090 并核对 health 与首页资源。 | [HANDOVER_v0.191.md](docs/handover/HANDOVER_v0.191.md) |
 | `v0.190` | 2026-12-28 | 案件物理文件夹协作：案件页新增单案「文件夹协作」面板（任务/日志按案写入 `协作记录/工作台/v1/data`，同步坚果云案件文件夹者默认同等读写）；不建账号/团队/案件 ACL/中央服务，不改 `db.ts`/`collab-server`；复用旧日志 Markdown 与任务 `items/events` 协议，新增 `/api/cases/:caseId/folder-collab` 四接口，路径链/符号链接/中文标点绝对路径/NFC 原生路径/署名快照/冲突副本/离线只读降级/V2 接管/新旧配置混用拒绝；Codex 独立审计 9 项 P1 已修复补测；服务端 982、前端 363、协作 69、MCP 5、vendor 141、执行计算 1 全通过（1,561 项），module7 PASS，新冒烟 22/22；旧模式默认不变、不迁移旧数据。 | [HANDOVER_v0.190.md](docs/handover/HANDOVER_v0.190.md) |
 | `v0.189` | 2026-12-28 | 团队任务成员文件夹排除/白名单：本机私有 `excludedMemberFolders` + 候选 `memberFolderCandidates`，服务端校验/持久化/换根清空，成员发现跳过排除目录，历史被排除成员保留身份可恢复且历史待办给出 `excluded_member` issue 不改派，设置页「作为团队成员」复选/恢复/空态与同目录非阻塞提示，保存广播刷新面板与排期；隔离 Chrome 冒烟 46/46 + 既有 22/22；服务端 966、前端 355、协作 69、MCP 5、vendor 141、执行计算 1 全通过（1,537 项），module7 PASS。 | [HANDOVER_v0.189.md](docs/handover/HANDOVER_v0.189.md) |
@@ -247,7 +248,7 @@ pnpm test
 
 - 文本与推理模型：DeepSeek 官方 API、OpenAI 兼容接口，或律所 Qwen 内网／外网预设。
 - DeepSeek 官方：默认接口 `https://api.deepseek.com`，提供 `deepseek-flash`（默认）/ `deepseek-v4-pro` 模型选择、专属 DeepSeek API Key 输入框与关闭思考（默认）/ 低 / 高 / 最高四档思考等级；Key 仅保存在本机 `0600` 设置文件，不写入坚果云。
-- 律所预设自动使用 `hy4.1-flash` 与对应接口；独立个人 Key 不覆盖旧模型 Key。
+- 律所预设自动使用 `Qwen4-35B-A3B-uncensored-NVFP4` 与对应接口，支持 `off(none)` / `low` / `high`（默认） / `xhigh` 四档思考等级，最大输出 `65536`；独立个人 Key 不覆盖旧模型 Key。
 - 非 DeepSeek 文本提供商自动使用通用工具运行时；DSH 仅承担 DeepSeek 官方模型路径。
 - 扫描件 OCR：Pro 4000 MinerU 是独立远程 OCR 通道，不是本地视觉模型。
 - 律所 Qwen 图片识别使用已实测通过的 OpenAI Responses `input_image` 通道，并显式携带 `detail: auto`；其他视觉提供商仍使用 Chat Completions。

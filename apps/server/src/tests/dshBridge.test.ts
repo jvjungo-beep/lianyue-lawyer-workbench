@@ -148,7 +148,7 @@ test('hearing preparation loads its skill and reads actual evidence with a read-
     Object.assign(runtimeConfig, {
       allowCloudModels: true, agentEngine: 'dsh', chatProvider: 'law-firm-intranet',
       chatBaseUrl: `http://127.0.0.1:${address.port}/v1`, lawFirmApiKey: 'synthetic-key',
-      chatModel: 'qwen3.8-flash', qwenReasoningEffort: 'medium'
+      chatModel: 'Qwen4-35B-A3B-uncensored-NVFP4', qwenReasoningEffort: 'high'
     });
     const result = await runAgentTurn({
       caseId, skillId: 'hearing-preparation',
@@ -157,8 +157,8 @@ test('hearing preparation loads its skill and reads actual evidence with a read-
     assert.equal(result.engineUsed, 'direct');
     assert.equal(result.finalText, draft);
     assert.equal(requests.length, 2);
-    assert.equal(requests[0].reasoning_effort, 'medium');
-    assert.equal(requests[0].max_tokens, 16384);
+    assert.equal(requests[0].reasoning_effort, 'high');
+    assert.equal(requests[0].max_tokens, 65536);
     assert.deepEqual(requests[0].tools.map((tool) => tool.function.name), [
       'get_case_profile', 'list_case_tree', 'search_case_evidence', 'read_document_pages'
     ]);
@@ -171,19 +171,20 @@ test('hearing preparation loads its skill and reads actual evidence with a read-
   }
 });
 
-test('buildLegalPatchYaml 为 Qwen 声明思考档位、真实上下文窗口及 insert 路由，DeepSeek 官方不声明', () => {
+test('buildLegalPatchYaml 为 Qwen4 声明 none/low/high/xhigh 映射、真实上下文窗口及 insert 路由，DeepSeek 官方不声明', () => {
   const localPlan = {
     provider: 'litigation-local',
-    model: 'qwen3.8-flash',
-    maxTokens: 16384,
+    model: 'Qwen4-35B-A3B-uncensored-NVFP4',
+    maxTokens: 65536,
     localRoute: {
       baseURL: 'http://192.168.8.77:8000/v1',
       api: 'openai-completions',
       input: ['text'],
       apiKeyEnv: 'LITIGATION_LOCAL_MODEL_API_KEY',
       contextWindow: 262144,
-      maxTokens: 16384,
-      reasoningEffort: 'high'
+      maxTokens: 65536,
+      reasoningEffort: 'high',
+      qwenReasoning: true
     }
   } as const;
   const localYaml = buildLegalPatchYaml(caseId, localPlan);
@@ -193,39 +194,38 @@ test('buildLegalPatchYaml 为 Qwen 声明思考档位、真实上下文窗口及
   assert.match(localYaml, /api: openai-completions/);
   assert.match(localYaml, /apiKeyEnv: "LITIGATION_LOCAL_MODEL_API_KEY"/);
   assert.match(localYaml, /contextWindow: 262144/);
-  assert.match(localYaml, /maxTokens: 16384/);
+  assert.match(localYaml, /maxTokens: 65536/);
   assert.match(localYaml, /reasoning: high/);
-  assert.match(localYaml, /reasoningEfforts:\n\s+low: low\n\s+medium: medium\n\s+high: high/);
-  assert.doesNotMatch(localYaml, /off:/);
+  assert.match(localYaml, /reasoningEfforts:\n\s+off: none\n\s+low: low\n\s+high: high\n\s+xhigh: xhigh/);
+  assert.doesNotMatch(localYaml, /medium|no_think/);
 
   const minimalYaml = buildLegalPatchYaml(caseId, localPlan, true);
   assert.match(minimalYaml, /- insert:\n\s+- id: llm-pi-ai/);
   assert.match(minimalYaml, /name: "@deepseek-ai\/dsh-llm-pi-ai"/);
   assert.match(minimalYaml, /reasoning: high/);
-  assert.match(minimalYaml, /reasoningEfforts:\n\s+low: low\n\s+medium: medium\n\s+high: high/);
+  assert.match(minimalYaml, /reasoningEfforts:\n\s+off: none\n\s+low: low\n\s+high: high\n\s+xhigh: xhigh/);
 
-  // HY4.1 flash 关闭思考：通过 chat-template 下发 reasoning_effort=no_think
-  const hyPlan = {
+  // 网关旧别名 hy4.1-flash 已指向 Qwen4 后端：关闭思考同样发 none，不再发 no_think。
+  const legacyPlan = {
     provider: 'litigation-local',
     model: 'hy4.1-flash',
-    maxTokens: 16384,
+    maxTokens: 65536,
     localRoute: {
       baseURL: 'https://47.107.140.75:9443/v1',
       api: 'openai-completions',
       input: ['text'],
       apiKeyEnv: 'LITIGATION_LOCAL_MODEL_API_KEY',
       contextWindow: 262144,
-      maxTokens: 16384,
+      maxTokens: 65536,
       reasoningEffort: 'off',
-      chatTemplateReasoning: { off: 'no_think', high: 'high' }
+      qwenReasoning: true
     }
   } as const;
-  const hyYaml = buildLegalPatchYaml(caseId, hyPlan);
-  assert.match(hyYaml, /id: "hy4\.1-flash"/);
-  assert.match(hyYaml, /reasoning: off/);
-  assert.match(hyYaml, /thinkingFormat: chat-template/);
-  assert.match(hyYaml, /chatTemplateKwargs:\n\s+reasoning_effort:\n\s+\$var: thinking\.effort/);
-  assert.match(hyYaml, /reasoningEfforts:\n\s+off: no_think\n\s+high: high/);
+  const legacyYaml = buildLegalPatchYaml(caseId, legacyPlan);
+  assert.match(legacyYaml, /id: "hy4\.1-flash"/);
+  assert.match(legacyYaml, /reasoning: off/);
+  assert.match(legacyYaml, /reasoningEfforts:\n\s+off: none\n\s+low: low\n\s+high: high\n\s+xhigh: xhigh/);
+  assert.doesNotMatch(legacyYaml, /no_think|medium|thinkingFormat: chat-template/);
 
   // MCP 注入与人设补丁不受本地路由影响
   assert.match(localYaml, /litigation-legal-mcp/);
@@ -238,7 +238,7 @@ test('buildLegalPatchYaml 为 Qwen 声明思考档位、真实上下文窗口及
     deepseekReasoningEffort: 'off'
   });
   assert.doesNotMatch(deepseekYaml, /llm-pi-ai/);
-  assert.doesNotMatch(deepseekYaml, /reasoningEfforts|reasoning: (?:low|medium|high)/);
+  assert.doesNotMatch(deepseekYaml, /reasoningEfforts|reasoning: (?:low|high|xhigh)/);
   assert.match(deepseekYaml, /- id: llm-deepseek\n  config:\n    reasoningEffort: off/);
   assert.match(deepseekYaml, /litigation-legal-mcp/);
 

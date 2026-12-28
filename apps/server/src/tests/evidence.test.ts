@@ -110,7 +110,7 @@ test('律所视觉 Responses 请求携带工作台选定的思考档位', async 
       allowCloudModels: true,
       visionProvider: 'law-firm-extranet',
       visionBaseUrl: `http://127.0.0.1:${address.port}/v1`,
-      visionModel: 'qwen3.8-flash',
+      visionModel: 'Qwen4-35B-A3B-uncensored-NVFP4',
       lawFirmApiKey: 'synthetic-key',
       qwenReasoningEffort: 'high',
       mineruApiKey: ''
@@ -121,7 +121,7 @@ test('律所视觉 Responses 请求携带工作台选定的思考档位', async 
     assert.equal(parsed.pages[0].text, '合成图片文字');
     assert.equal(requests.length, 1);
     assert.deepEqual(requests[0].reasoning, { effort: 'high' });
-    assert.equal(requests[0].max_output_tokens, 16384);
+    assert.equal(requests[0].max_output_tokens, 65536);
 
     runtimeConfig.visionModel = 'hy4.1-flash';
     runtimeConfig.qwenReasoningEffort = 'off';
@@ -131,7 +131,7 @@ test('律所视觉 Responses 请求携带工作台选定的思考档位', async 
     assert.equal(hyParsed.pages[0].text, '合成图片文字');
     assert.equal(requests.length, 2);
     assert.equal(requests[1].reasoning, undefined);
-    assert.deepEqual(requests[1].chat_template_kwargs, { reasoning_effort: 'no_think' });
+    assert.deepEqual(requests[1].chat_template_kwargs, { enable_thinking: false });
   } finally {
     Object.assign(runtimeConfig, snapshot);
     fs.rmSync(testDir, { recursive: true, force: true });

@@ -1,7 +1,6 @@
 import OpenAI from 'openai';
 import {
   getLawFirmModelPreset,
-  isHy41FlashModel,
   isLawFirmModelProvider,
   type DeepSeekReasoningEffort,
   type ModelProviderKind,
@@ -29,7 +28,7 @@ export interface ResolvedModelConfig {
   deepseekReasoningEffort?: DeepSeekReasoningEffort;
 }
 
-/** 把界面的两档/四档覆盖映射到 DeepSeek 官方档位（medium 兼容映射为 high）。 */
+/** 把界面的思考档位覆盖映射到 DeepSeek 官方档位（low/off 保留，high/xhigh 统一映射为 high）。 */
 export function mapReasoningEffortToDeepSeek(effort: QwenReasoningEffort | undefined): DeepSeekReasoningEffort {
   if (!effort) return runtimeConfig.deepseekReasoningEffort;
   if (effort === 'off') return 'off';
@@ -117,43 +116,27 @@ export function createModelClient(config: ResolvedModelConfig): OpenAI {
 export function getModelRequestDefaults(config: ResolvedModelConfig): {
   model: string;
   max_tokens?: number;
-  reasoning_effort?: Exclude<QwenReasoningEffort, 'off'>;
-  chat_template_kwargs?: { reasoning_effort?: 'no_think' | 'high'; enable_thinking?: boolean };
+  // OpenAI SDK 4.x 的 ReasoningEffort 尚未包含 none/xhigh/max；运行时按原字符串序列化发送。
+  reasoning_effort?: Exclude<QwenReasoningEffort, 'off' | 'xhigh'>;
 } {
   const preset = getLawFirmModelPreset(config.provider);
   if (!preset) {
     if (config.provider === 'deepseek') {
       const effort = config.deepseekReasoningEffort ?? 'off';
-      // DeepSeek 官方 API 接受 none/low/high/max；OpenAI SDK 4.x 类型定义尚未包含 none/max，
-      // 这里按 SDK 兼容类型声明，运行时按原字符串序列化发送。
       return {
         model: config.model,
-        reasoning_effort: (effort === 'off' ? 'none' : effort) as unknown as Exclude<QwenReasoningEffort, 'off'>
+        reasoning_effort: (effort === 'off' ? 'none' : effort) as unknown as Exclude<QwenReasoningEffort, 'off' | 'xhigh'>
       };
     }
     return { model: config.model };
   }
   const effort = config.reasoningEffort ?? preset.defaultReasoningEffort;
-  if (isHy41FlashModel(config.model)) {
-    return {
-      model: config.model,
-      max_tokens: preset.maxOutputTokens,
-      chat_template_kwargs: {
-        reasoning_effort: effort === 'high' ? 'high' : 'no_think'
-      }
-    };
-  }
-  if (effort === 'off') {
-    return {
-      model: config.model,
-      max_tokens: preset.maxOutputTokens,
-      chat_template_kwargs: { enable_thinking: false }
-    };
-  }
+  // 律所网关（含旧 hy4.1-flash/qwen38-27b 兼容别名）已统一到 Qwen4 后端：
+  // 只接受 reasoning_effort = none/low/high/xhigh；关闭写 none，禁止发送 medium/no_think/off。
   return {
     model: config.model,
     max_tokens: preset.maxOutputTokens,
-    reasoning_effort: effort
+    reasoning_effort: (effort === 'off' ? 'none' : effort) as unknown as Exclude<QwenReasoningEffort, 'off' | 'xhigh'>
   };
 }
 
@@ -175,7 +158,7 @@ export interface DshRoutePlan {
   /** 传给 dsh SDK 的 provider 路由：deepseek-official 或 litigation-local。 */
   provider: string;
   model: string;
-  /** 每次请求的输出上限（律所预设 16384，DeepSeek 官方 65536，其余 8192）。 */
+  /** 每次请求的输出上限（律所预设 65536，DeepSeek 官方 65536，其余 8192）。 */
   maxTokens: number;
   /** DeepSeek 官方路由的思考档位（写入 dsh llm-deepseek.reasoningEffort）。 */
   deepseekReasoningEffort?: DeepSeekReasoningEffort;
@@ -191,8 +174,8 @@ export interface DshRoutePlan {
     reasoningEffort?: QwenReasoningEffort;
     /** DeepSeek 兼容端点思考档位（pi-ai compat.thinkingFormat=deepseek + reasoningEfforts）。 */
     deepseekReasoning?: DeepSeekReasoningEffort;
-    /** HY4.1 flash 等模板控制思考的模型，通过 chat_template_kwargs.reasoning_effort 下发。 */
-    chatTemplateReasoning?: { off: string; high: string };
+    /** 律所网关 Qwen4 路由：声明 off→none 与 low/high/xhigh 原生 reasoning_effort 映射。 */
+    qwenReasoning?: boolean;
   };
 }
 
@@ -251,26 +234,7 @@ export function resolveDshRoutePlan(effortOverride?: QwenReasoningEffort): DshRo
       }
     };
   }
-  const hy41 = isHy41FlashModel(chat.model);
-  if (hy41) {
-    const hyEffort: QwenReasoningEffort = chat.reasoningEffort === 'high' ? 'high' : 'off';
-    return {
-      provider: DSH_LOCAL_PROVIDER_ROUTE,
-      model: chat.model,
-      maxTokens,
-      localRoute: {
-        baseURL: chat.baseUrl,
-        api: 'openai-completions',
-        input: ['text'],
-        apiKeyEnv: DSH_LOCAL_KEY_ENV,
-        contextWindow: runtimeConfig.chatContextWindow,
-        maxTokens,
-        reasoningEffort: hyEffort,
-        chatTemplateReasoning: { off: 'no_think', high: 'high' }
-      }
-    };
-  }
-  // 兼容旧千问外网网关：Responses 支持原图输入；但当显式关闭思考时需走 completions 的模板开关。
+  // 兼容旧千问外网网关：Responses 支持原图输入；但当显式关闭思考时需走 completions 的开关。
   const supportsResponsesImages = preset?.provider === 'law-firm-extranet'
     && chat.baseUrl === preset.openAIBaseUrl
     && chat.model === 'qwen3.8-flash'
@@ -286,7 +250,8 @@ export function resolveDshRoutePlan(effortOverride?: QwenReasoningEffort): DshRo
       apiKeyEnv: DSH_LOCAL_KEY_ENV,
       contextWindow: runtimeConfig.chatContextWindow,
       maxTokens,
-      ...(chat.reasoningEffort ? { reasoningEffort: chat.reasoningEffort } : {})
+      ...(chat.reasoningEffort ? { reasoningEffort: chat.reasoningEffort } : {}),
+      ...(preset ? { qwenReasoning: true } : {})
     }
   };
 }

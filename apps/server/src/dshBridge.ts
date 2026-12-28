@@ -165,15 +165,15 @@ export function resolveDshLaunch(workspaceRoot: string = WORKSPACE_ROOT): { comm
  * 1) 把编码 Agent 人设替换为中文诉讼律师助手
  * 2) 注入诉讼法律 stdio MCP 服务
  * 3) 本地/内网模型时，向内置（休眠态）的 dsh-llm-pi-ai 适配器声明 litigation-local 路由，
- *    并显式声明 contextWindow，让内核的自动压缩按真实窗口计算阈值；律所 Qwen 同时声明
- *    当前 reasoning 档位与 low/medium/high 映射，确保自定义模型真正发送推理参数
+ *    并显式声明 contextWindow，让内核的自动压缩按真实窗口计算阈值；律所网关 Qwen4 同时声明
+ *    off→none 与 low/high/xhigh 原生 reasoning_effort 映射，确保真正发送合法推理参数
  */
 function buildLocalRouteSection(plan: DshRoutePlan, insert = false): string {
   if (!plan.localRoute) return '';
   const declaration = insert ? '  name: "@deepseek-ai/dsh-llm-pi-ai"\n' : '';
   const effort = plan.localRoute.reasoningEffort;
   const deepseekReasoning = plan.localRoute.deepseekReasoning;
-  const chatTemplate = plan.localRoute.chatTemplateReasoning;
+  const qwenReasoning = plan.localRoute.qwenReasoning;
   const reasoningProfile = deepseekReasoning
     ? `        reasoning: ${deepseekReasoning}\n`
     : effort
@@ -181,19 +181,9 @@ function buildLocalRouteSection(plan: DshRoutePlan, insert = false): string {
       : '';
   let compatSection = '';
   let reasoningModel = '';
-  if (chatTemplate) {
-    compatSection = [
-      '        compat:',
-      '          thinkingFormat: chat-template',
-      '          chatTemplateKwargs:',
-      '            reasoning_effort:',
-      '              $var: thinking.effort'
-    ].join('\n') + '\n';
-    reasoningModel = [
-      '            reasoningEfforts:',
-      `              off: ${chatTemplate.off}`,
-      `              high: ${chatTemplate.high}`
-    ].join('\n') + '\n';
+  if (qwenReasoning) {
+    // 律所网关 Qwen4：reasoning_effort 接受 none/low/high/xhigh（关闭写 none，禁止 medium/no_think/off）。
+    reasoningModel = `            reasoningEfforts:\n              off: none\n${QWEN_REASONING_EFFORTS.filter((item) => item !== 'off').map((item) => `              ${item}: ${item}`).join('\n')}\n`;
   } else if (deepseekReasoning) {
     // DeepSeek V4 默认思考；pi-ai 的 deepseek 兼容格式让 off 发送 thinking.type=disabled，
     // 其余档位在 reasoning_effort 之外附带 thinking.type=enabled。
@@ -368,7 +358,7 @@ function dshRouteKey(plan: DshRoutePlan, apiKey: string): string {
     plan.localRoute?.reasoningEffort ?? '',
     plan.localRoute?.deepseekReasoning ?? '',
     plan.deepseekReasoningEffort ?? '',
-    plan.localRoute?.chatTemplateReasoning ? `${plan.localRoute.chatTemplateReasoning.off}:${plan.localRoute.chatTemplateReasoning.high}` : '',
+    plan.localRoute?.qwenReasoning ? 'qwen4' : '',
     apiKey
   ].join('|');
 }

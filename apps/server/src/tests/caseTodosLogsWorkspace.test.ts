@@ -343,16 +343,17 @@ test('todos_logs 与 assistant 对话通道完全隔离，patch 禁用本地 she
 
   const yaml = buildTodosLogsPatchYaml(caseAId, {
     provider: 'litigation-local',
-    model: 'qwen3.8-flash',
-    maxTokens: 16384,
+    model: 'Qwen4-35B-A3B-uncensored-NVFP4',
+    maxTokens: 65536,
     localRoute: {
       baseURL: 'http://127.0.0.1:8000/v1',
       api: 'openai-completions',
       input: ['text'],
       apiKeyEnv: 'LITIGATION_LOCAL_MODEL_API_KEY',
       contextWindow: 262144,
-      maxTokens: 16384,
-      reasoningEffort: 'low'
+      maxTokens: 65536,
+      reasoningEffort: 'low',
+      qwenReasoning: true
     }
   });
   assert.match(yaml, /- id: persistent-bash\n\s+disabled: true/);

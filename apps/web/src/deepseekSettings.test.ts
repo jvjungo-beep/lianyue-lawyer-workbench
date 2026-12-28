@@ -23,6 +23,19 @@ test('设置页支持 DeepSeek 官方模型选择、专属 API Key 与四档思�
   assert.match(settings, /deepseekReasoningEffort,/);
 });
 
+test('设置页律所 Qwen4 默认高压思考，支持 off/low/high/xhigh 且不提供 medium', () => {
+  const settings = readSource('./components/SettingsModal.tsx');
+  assert.match(settings, /DEFAULT_QWEN_REASONING_EFFORT/);
+  assert.match(settings, /DEFAULT_LAW_FIRM_MODEL/);
+  assert.match(settings, /aria-label="模型思考档位"/);
+  assert.match(settings, /<option value="off">关闭思考/);
+  assert.match(settings, /<option value="low">低/);
+  assert.match(settings, /<option value="high">高/);
+  assert.match(settings, /<option value="xhigh">最高/);
+  assert.doesNotMatch(settings, /value="medium"/);
+  assert.match(settings, /reasoning_effort=none/);
+});
+
 test('设置页文本与视觉模型合并为一个模型选择，Key 随模型来源切换', () => {
   const settings = readSource('./components/SettingsModal.tsx');
   assert.match(settings, /模型与 API Key/);

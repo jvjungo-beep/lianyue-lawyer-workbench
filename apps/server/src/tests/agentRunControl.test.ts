@@ -349,7 +349,7 @@ test('仅 Qwen 思考档位变更也会关闭旧内核并串行启动新内核',
   Object.assign(runtimeConfig, {
     chatProvider: 'law-firm-intranet',
     chatBaseUrl: directBaseUrl,
-    chatModel: 'qwen3.8-flash',
+    chatModel: 'Qwen4-35B-A3B-uncensored-NVFP4',
     lawFirmApiKey: 'synthetic-qwen-key',
     qwenReasoningEffort: 'low'
   });

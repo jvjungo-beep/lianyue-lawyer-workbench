@@ -318,7 +318,8 @@ export interface ChatMessageRecord {
 }
 
 export type ModelProviderKind = 'deepseek' | 'openai-compatible' | 'law-firm-intranet' | 'law-firm-extranet';
-export type QwenReasoningEffort = 'off' | 'low' | 'medium' | 'high';
+/** 律所 Qwen4 思考档位：off 在请求层映射为 none，另支持 low/high/xhigh；不支持 medium。 */
+export type QwenReasoningEffort = 'off' | 'low' | 'high' | 'xhigh';
 /** DeepSeek 官方模型思考档位：off 关闭思考，low/high/max 为思考强度。 */
 export type DeepSeekReasoningEffort = 'off' | 'low' | 'high' | 'max';
 

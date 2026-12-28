@@ -6,6 +6,8 @@ import {
   DEFAULT_DEEPSEEK_CONTEXT_WINDOW,
   DEFAULT_DEEPSEEK_MODEL,
   DEFAULT_DEEPSEEK_REASONING_EFFORT,
+  DEFAULT_LAW_FIRM_MODEL,
+  DEFAULT_QWEN_REASONING_EFFORT,
   LAW_FIRM_MODEL_PRESETS,
   getDeepSeekModelPreset,
   getLawFirmModelPreset,
@@ -50,7 +52,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
   const [chatModel, setChatModel] = useState('');
   const [chatBaseUrl, setChatBaseUrl] = useState('');
   const [chatContextWindow, setChatContextWindow] = useState('262144');
-  const [qwenReasoningEffort, setQwenReasoningEffort] = useState<QwenReasoningEffort>('off');
+  const [qwenReasoningEffort, setQwenReasoningEffort] = useState<QwenReasoningEffort>(DEFAULT_QWEN_REASONING_EFFORT);
   const [deepseekReasoningEffort, setDeepseekReasoningEffort] = useState<DeepSeekReasoningEffort>(DEFAULT_DEEPSEEK_REASONING_EFFORT);
   const [chatKey, setChatKey] = useState('');
   const [lawFirmKey, setLawFirmKey] = useState('');
@@ -75,10 +77,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
     prevRequestedSectionRef.current = requestedSection;
     setSection(requestedSection || 'models');
     setChatProvider(settings?.chatProvider || 'law-firm-extranet');
-    setChatModel(settings?.chatModel || 'hy4.1-flash');
+    setChatModel(settings?.chatModel || DEFAULT_LAW_FIRM_MODEL);
     setChatBaseUrl(settings?.chatBaseUrl || 'https://47.107.140.75:9443/v1');
     setChatContextWindow(String(settings?.chatContextWindow || 262144));
-    setQwenReasoningEffort(settings?.qwenReasoningEffort || 'off');
+    setQwenReasoningEffort(settings?.qwenReasoningEffort || DEFAULT_QWEN_REASONING_EFFORT);
     setDeepseekReasoningEffort(settings?.deepseekReasoningEffort || DEFAULT_DEEPSEEK_REASONING_EFFORT);
     setAllowCloud(settings?.allowCloudModels ?? true);
     setUnarchivedFolder(settings?.unarchivedFolderPath || '');
@@ -97,6 +99,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
       setChatModel(preset.model);
       setChatBaseUrl(preset.openAIBaseUrl);
       setChatContextWindow(String(preset.contextWindowTokens));
+      setQwenReasoningEffort(preset.defaultReasoningEffort);
       return;
     }
     if (provider === 'deepseek') {
@@ -375,13 +378,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
                         onChange={(e) => setQwenReasoningEffort(e.target.value as QwenReasoningEffort)}
                         className="mt-1.5 w-full rounded border border-slate-200 bg-white p-2 text-xs"
                       >
-                        <option value="off">关闭思考（HY4.1 flash 默认，推荐）</option>
-                        <option value="low">低（日常事务）</option>
-                        <option value="medium">中（多步核对）</option>
-                        <option value="high">高（深度思考，较慢）</option>
+                        <option value="off">关闭思考（none，直接输出）</option>
+                        <option value="low">低（日常高频事务）</option>
+                        <option value="high">高（模型默认，推荐）</option>
+                        <option value="xhigh">最高（复杂推演，较慢）</option>
                       </select>
                       <span className="mt-1.5 block text-[11px] leading-5 text-slate-500">
-                        HY4.1 flash 默认关闭思考（no_think），响应更快；复杂任务可切到高档开启深度思考。切换后后续任务自动使用新档位。
+                        Qwen4 默认开启思考（high）；支持 none/low/high/xhigh，关闭档会发送 reasoning_effort=none，不再发送 medium 或 no_think。切换后后续任务自动使用新档位。
                       </span>
                     </label>
                   )}
@@ -413,7 +416,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
                       {chatUsesDeepSeek
                         ? `默认官方地址 ${DEEPSEEK_OFFICIAL_BASE_URL}，一般无需修改；仅使用自定义代理时才改动。`
                         : chatUsesLawFirm
-                          ? `当前律所预设模型 ${chatModel || 'hy4.1-flash'}；接口地址由预设自动带出，一般无需修改。`
+                          ? `当前律所预设模型 ${chatModel || DEFAULT_LAW_FIRM_MODEL}；接口地址由预设自动带出，一般无需修改。`
                           : '本地或第三方 OpenAI 兼容接口请填写实际地址。'}
                     </p>
                   </details>

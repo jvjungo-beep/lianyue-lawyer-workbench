@@ -143,25 +143,27 @@ test('微信 patch 开放原生工具与仓库全量 skills 目录，不包含�
   assert.match(patch, /不代表微信已送达/);
 });
 
-test('微信 Qwen patch 同步当前思考档位和三档映射', () => {
+test('微信 Qwen4 patch 同步当前思考档位和四档映射', () => {
   const patch = buildWechatPatchYaml('wechat-qwen-reasoning', {
     provider: 'litigation-local',
-    model: 'qwen3.8-flash',
-    maxTokens: 16384,
+    model: 'Qwen4-35B-A3B-uncensored-NVFP4',
+    maxTokens: 65536,
     localRoute: {
       baseURL: 'https://47.107.140.75:9443/v1',
       api: 'openai-responses',
       input: ['text', 'image'],
       apiKeyEnv: 'LITIGATION_LOCAL_MODEL_API_KEY',
       contextWindow: 262144,
-      maxTokens: 16384,
-      reasoningEffort: 'low'
+      maxTokens: 65536,
+      reasoningEffort: 'low',
+      qwenReasoning: true
     }
   });
   assert.match(patch, /api: openai-responses/);
+  assert.match(patch, /maxTokens: 65536/);
   assert.match(patch, /reasoning: low/);
-  assert.match(patch, /reasoningEfforts:\n\s+low: low\n\s+medium: medium\n\s+high: high/);
-  assert.doesNotMatch(patch, /off:/);
+  assert.match(patch, /reasoningEfforts:\n\s+off: none\n\s+low: low\n\s+high: high\n\s+xhigh: xhigh/);
+  assert.doesNotMatch(patch, /medium|no_think/);
 });
 
 test('用户消息直接进入 dsh 全权限提示，不再生成自研工具清单', () => {

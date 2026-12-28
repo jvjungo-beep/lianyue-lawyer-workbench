@@ -10,6 +10,7 @@ import {
   DEEPSEEK_REASONING_EFFORTS,
   DEFAULT_DEEPSEEK_MODEL,
   DEFAULT_DEEPSEEK_REASONING_EFFORT,
+  DEFAULT_QWEN_REASONING_EFFORT,
   getLawFirmModelPreset,
   isLawFirmModelProvider,
   QWEN_REASONING_EFFORTS,
@@ -229,6 +230,8 @@ const initialChatContextWindow =
   262144;
 
 function normalizeQwenReasoningEffort(value: unknown): QwenReasoningEffort | undefined {
+  // 旧版保存的 medium 已在新 Qwen4 网关返回 HTTP 400；平滑迁移到默认高档。
+  if (value === 'medium') return 'high';
   return QWEN_REASONING_EFFORTS.includes(value as QwenReasoningEffort)
     ? value as QwenReasoningEffort
     : undefined;
@@ -236,7 +239,7 @@ function normalizeQwenReasoningEffort(value: unknown): QwenReasoningEffort | und
 const initialQwenReasoningEffort =
   normalizeQwenReasoningEffort(overrides.qwenReasoningEffort) ??
   normalizeQwenReasoningEffort(process.env.QWEN_REASONING_EFFORT) ??
-  'off';
+  DEFAULT_QWEN_REASONING_EFFORT;
 
 function normalizeDeepSeekReasoningEffort(value: unknown): DeepSeekReasoningEffort | undefined {
   return DEEPSEEK_REASONING_EFFORTS.includes(value as DeepSeekReasoningEffort)
