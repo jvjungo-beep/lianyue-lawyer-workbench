@@ -3,6 +3,7 @@ import argparse
 import json
 import re
 import sys
+from datetime import date
 from pathlib import Path
 
 TEMPLATE = Path(__file__).resolve().parents[1] / "assets" / "tables.md"
@@ -59,6 +60,52 @@ def validate_report_text(text):
     return sizes
 
 
+_DATE_WIDTH = str.maketrans("０１２３４５６７８９－／．：Ｔｔ—–‐‑−", "0123456789-/.:Tt-----")
+_NUMERIC_DAY = re.compile(r"(\d{4})\s*([-./])\s*(\d{1,2})\s*\2\s*(\d{1,2})")
+_NUMERIC_DATE = re.compile(r"(\d{4})\s*([-./])\s*(\d{1,2})(?:\s*\2\s*(\d{1,2})(?!\d))?")
+# 只有两侧都是日期时，短横线才不属于编号。也允许单侧空格、年月或带时刻的端点。
+_DATE_ENDPOINT = r"\d{4}\s*(?:年(?:\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?)?|[-./]\s*\d{1,2}(?:\s*[-./]\s*\d{1,2})?)"
+_DAY_PERIOD = r"(?:凌晨|清晨|早晨|早上|早间|早|上午|中午|午后|下午|傍晚|晚上|晚间|晚|夜间|夜里|夜)"
+_DATE_TIME = (
+    r"(?:[Tt]?\d{1,2}\s*:\s*\d{2}(?:\s*:\s*\d{2}(?:\.\d+)?)?|"
+    r"[\d零〇一二两三四五六七八九十]{1,3}\s*[时点]"
+    r"(?:\s*[\d零〇一二三四五六七八九十半刻分秒]){0,12})"
+)
+_DATE_PAIR = re.compile(
+    rf"({_DATE_ENDPOINT}(?:\s*(?:{_DAY_PERIOD}|当天|当日))?(?:\s*{_DATE_TIME})?)"
+    rf"\s*-\s*(?={_DATE_ENDPOINT}(?!\d))"
+)
+
+
+def _calendar_day(year, month, day):
+    try:
+        return date(int(year), int(month), int(day))
+    except ValueError:
+        return None
+
+
+def _explicit_years(text):
+    # 只折算日期检测副本。原文命中仍须逐字相同，不把材料名、定位或编号当依据。
+    text = _DATE_PAIR.sub(r"\1至", text.translate(_DATE_WIDTH))
+    yield from re.findall(r"(?<!\d)(\d{4})\s*年", text)
+    for match in _NUMERIC_DATE.finditer(text):
+        before, after = text[:match.start()], text[match.end():]
+        if re.search(r"(?:[A-Za-z0-9_./-]|(?:编号|案号|单号|文号|序号|流水号)\s*:?\s*)$", before):
+            continue
+        if re.match(r"(?![Tt]\d{1,2}\s*:)(?:[A-Za-z0-9_]|[-./]\d)", after):
+            continue
+        year, _, month, day = match.groups()
+        if not day and (re.search(r"[￥¥$]\s*$", before) or re.match(r"\s*(?:[万亿]?[元圆]|%|％)", after)):
+            continue
+        if _calendar_day(year, month, day or 1):
+            yield year
+
+
+def _missing_event_year(time_text, records):
+    cited = {year for record in records for year in _explicit_years(record["quote"])}
+    return next((year for year in _explicit_years(time_text) if year not in cited), None)
+
+
 def render_records(data, text=None):
     sources, people, events = (data[k] for k in ("sources", "people", "events"))
     require(isinstance(sources, dict) and isinstance(people, dict) and isinstance(events, list)
@@ -92,10 +139,9 @@ def render_records(data, text=None):
     erows, prows = [], []
     for e in events:
         keys = refs(e)
-        for year in re.findall(r"(?<![0-9])([0-9]{4})年", field(e["time"])):
-            records = [r for k in keys for r in (sources[k] if isinstance(sources[k], list) else [sources[k]])]
-            require(any(re.search(r"(?<![0-9])"+year+r"(?:年|[-/.])", r["quote"]+" "+r["locator"])
-                        for r in records), f"{e['title']} 所引材料缺少 {year} 年依据，请核原文或保留月日")
+        records = [r for k in keys for r in (sources[k] if isinstance(sources[k], list) else [sources[k]])]
+        year = _missing_event_year(field(e["time"]), records)
+        require(not year, f"{e['title']} 所引材料缺少 {year} 年依据，请核原文或保留月日")
         require(isinstance(e["actions"], dict) and e["actions"], "事件缺少参与者")
         for k, action in e["actions"].items():
             require(k in people, f"未知参与者 {k}")

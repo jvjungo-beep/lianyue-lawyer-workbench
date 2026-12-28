@@ -4,10 +4,10 @@ import type {
   CaseDocument,
   CaseProfile,
   DocKind,
+  DocumentPage,
   PartyInfo,
   PartyPosition,
   ProfileCandidate,
-  ProfileConflict,
   ProfileExtractionField,
   ProfileExtractionReport,
   RejectedProfileCandidate
@@ -20,29 +20,31 @@ import {
   parseCaseNumber,
   validateCaseNumberWithCourt
 } from '@litigation/shared';
-import { getCaseRow, getDocumentPages, listDocuments } from './db.js';
+import { getCaseRow, getDb, getDocument, getDocumentPages, listDocuments } from './db.js';
+import { readSafeCaseFile } from './caseFiles.js';
+import { OCR_LOG_REL, OCR_OUTPUT_DIR } from './caseOcrService.js';
+import { CRIMINAL_REVIEW_ROOT } from './criminalReviewExporter.js';
+import { candidateBasis, fileStamp, ocrRecoveryHint, profileGeneratedFiles, MAX_PROFILE_DISK_BYTES, partyGrouping, profileSourceVersion, type ProfileSourceVersion } from './modules/caseAnalysis/profileSource.js';
+import { isIgnoredSyncNoiseFile } from './nutstoreGuard.js';
 import { updateCaseProfile } from './caseManager.js';
 import { parseDocumentForUse } from './documentAccess.js';
 import { createModelClient, getModelRequestDefaults, resolveChatModel } from './modelProvider.js';
 import { selectKeyPages, type ExtractionPage } from './extraction/keyPages.js';
-import { planFieldWindows } from './extraction/fieldWindows.js';
-import { verifyQuotes, type VerifiedQuote } from './extraction/quoteVerify.js';
+import { planFieldWindows, type FieldWindow } from './extraction/fieldWindows.js';
+import { verifyQuotes, type RejectedQuote, type VerifiedQuote } from './extraction/quoteVerify.js';
 import { clusterByCaseNumber, detectConflicts, type CaseNumberClustering, type ClusterMaterial } from './extraction/conflicts.js';
 import {
   isProfileExtractionField,
   listRejectedCandidateValues,
   normalizeCandidateValue,
-  toProfileCandidateView,
-  upsertProfileCandidates,
-  type StoredProfileCandidate,
-  type StoredProfileCandidateView
+  listProfileCandidateViews,
+  upsertProfileCandidates
 } from './profileCandidates.js';
 import { readProfileFieldManualEdits, type ProfileFieldManualEdits } from './profileManualEdits.js';
 
 const MAX_MATERIALS = 8;
 const MAX_MODEL_MATERIALS = 4;
 const MIN_CONFIDENCE = 0.55;
-const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const SUPPORTED_EXTENSIONS = new Set(['.txt', '.md', '.csv', '.json', '.docx', '.doc', '.wps', '.rtf', '.pdf', '.png', '.jpg', '.jpeg', '.webp']);
 const SKIP_FILE_NAMES = new Set(['case_profile.json', '_案件摘要.md', '_案件元数据.json', '_案件标识.md', '_并非案件项目.md']);
 const INFORMATIVE_FILE_PATTERN = /起诉状|答辩状|上诉状|合同|协议|传票|受理通知|应诉通知|判决书|裁定书|委托书|尽职调查|法律意见|章程|结算|催款|担保|借款|运输|租赁|买卖/i;
@@ -75,6 +77,8 @@ export type CaseProfileClassifier = (params: {
   materials: string;
 }) => Promise<CaseProfileExtraction>;
 
+type ProfilePage = DocumentPage & { originalText?: string };
+
 interface ExtractionMaterial {
   key: string;
   docId: string;
@@ -82,8 +86,9 @@ interface ExtractionMaterial {
   fileName: string;
   docType?: string;
   kind: DocKind;
-  pages: ExtractionPage[];
+  pages: ProfilePage[];
   fromDisk: boolean;
+  version?: ProfileSourceVersion;
   sourceKind: 'document_text' | 'disk_preview';
 }
 
@@ -98,6 +103,9 @@ interface CandidateSeed {
   quote: string;
   sourceKind: string;
   locatorType: string;
+  startLine?: number;
+  endLine?: number;
+  supportIssue?: string;
   note?: string;
 }
 
@@ -174,23 +182,98 @@ function prioritizeDocuments(documents: CaseDocument[]): CaseDocument[] {
   });
 }
 
-function collectDiskCandidates(rootPath: string): Array<{ name: string; absPath: string }> {
+function materialPathKey(relPath: string): string {
+  return relPath.replace(/\\/g, '/').normalize('NFC');
+}
+
+function convertedReviewOutputs(caseId: string): Set<string> {
+  const paths = new Set<string>();
+  const rows = getDb().prepare(
+    "SELECT converted_artifacts_json FROM temp_projects WHERE converted_case_id = ? AND status = 'converted'"
+  ).all(caseId);
+  for (const row of rows) {
+    let artifacts: unknown;
+    try { artifacts = JSON.parse(String(row.converted_artifacts_json)); } catch { continue; }
+    if (!Array.isArray(artifacts)) continue;
+    for (const item of artifacts) {
+      if (typeof item?.caseRelPath === 'string' && ['redline', 'clean', 'report'].includes(item.kind)) {
+        paths.add(materialPathKey(item.caseRelPath));
+      }
+    }
+  }
+  return paths;
+}
+
+/** 按候选所在批次读取，覆盖已结束的旧批次，不能仅凭文件名或所在目录判断。 */
+function reviewOutputs(caseId: string, rootPath: string, dir: string): Set<string> {
+  const paths = new Set<string>();
+  const state = `${dir}/_run.json`;
+  try {
+    const run = JSON.parse(readSafeCaseFile(rootPath, state).buffer.toString('utf8'));
+    if (run?.caseId !== caseId || run.schemaVersion !== 1 || typeof run.outputDir !== 'string' ||
+        materialPathKey(run.outputDir) !== dir || !run.runId) return paths;
+    paths.add(state);
+    paths.add(`${dir}/scope.json`);
+    paths.add(`${dir}/source-sha.json`);
+    for (const rel of [...Object.values(run.generatedFilePaths ?? {}), ...Object.keys(run.generatedSha256 ?? {})]) {
+      if (typeof rel === 'string' && path.posix.dirname(materialPathKey(rel)) === dir) paths.add(materialPathKey(rel));
+    }
+  } catch { /* 无有效批次索引时仍按实际登记标记处理。 */ }
+  return paths;
+}
+
+/** 取材只读本案可用的两种留痕，不回填旧记录。 */
+function profileOutputFilter(caseId: string, rootPath: string, documents: CaseDocument[], warnings: string[]) {
+  const excluded = convertedReviewOutputs(caseId);
+  const batches = new Map<string, Set<string>>();
+  for (const doc of documents) {
+    if (doc.docType === '刑事阅卷工作底稿' && doc.archiveReason === '刑事阅卷受控 direct 服务生成') {
+      excluded.add(materialPathKey(doc.relPath));
+    }
+  }
+  const outputs = profileGeneratedFiles(caseId, rootPath, warnings);
+  return (source: string, registeredSha?: string): boolean => {
+    const key = materialPathKey(source);
+    if (excluded.has(key)) return true;
+    if (key === OCR_LOG_REL) {
+      try {
+        const log = readSafeCaseFile(rootPath, source).buffer.toString('utf8');
+        if (/^# .+ · PDF OCR 识别日志\r?\n/.test(log) && log.includes('## 识别批次记录')) {
+          excluded.add(key);
+          return true;
+        }
+      } catch { /* 由原件校验处理不可用的登记件。 */ }
+    }
+    if (key.startsWith(`${CRIMINAL_REVIEW_ROOT}/`)) {
+      const dir = path.posix.dirname(key);
+      if (!batches.has(dir)) batches.set(dir, reviewOutputs(caseId, rootPath, dir));
+      if (batches.get(dir)?.has(key)) return true;
+    }
+    const digests = outputs.get(key);
+    if (!digests) return false;
+    // 登记页对应登记时的版本。补读同一路径时按当前文件判断，允许独立新稿。
+    const sha = registeredSha ?? profileSourceVersion(caseId, rootPath, source)?.sha;
+    return !!sha && digests.has(sha.toLowerCase());
+  };
+}
+
+function collectDiskCandidates(rootPath: string, isOutput: (source: string) => boolean): Array<{ name: string; absPath: string }> {
   const candidates: Array<{ name: string; absPath: string; informative: boolean }> = [];
   const walk = (directory: string, depth: number) => {
     if (depth > 5 || candidates.length >= 80) return;
     let entries: fs.Dirent[];
     try { entries = fs.readdirSync(directory, { withFileTypes: true }); } catch { return; }
     for (const entry of entries) {
-      if (entry.isSymbolicLink() || entry.name.startsWith('.')) continue;
+      if (entry.isSymbolicLink() || isIgnoredSyncNoiseFile(entry.name)) continue;
       if (candidates.length >= 80) break;
       const absPath = path.join(directory, entry.name);
       if (entry.isDirectory()) {
         walk(absPath, depth + 1);
       } else if (entry.isFile() && !SKIP_FILE_NAMES.has(entry.name) && SUPPORTED_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) {
+        const name = path.relative(rootPath, absPath).split(path.sep).join('/');
         try {
           const stat = fs.statSync(absPath);
-          if (stat.size > 0 && stat.size <= MAX_FILE_BYTES) {
-            const name = path.relative(rootPath, absPath).split(path.sep).join('/');
+          if (stat.size > 0 && stat.size <= MAX_PROFILE_DISK_BYTES && !isOutput(name)) {
             candidates.push({ name, absPath, informative: INFORMATIVE_FILE_PATTERN.test(name) });
           }
         } catch { /* Skip unreadable files. */ }
@@ -204,14 +287,30 @@ function collectDiskCandidates(rootPath: string): Array<{ name: string; absPath:
     .map(({ name, absPath }) => ({ name, absPath }));
 }
 
-function toExtractionPages(pages: ReadonlyArray<{ pageNumber?: number; text?: string }> | undefined | null): ExtractionPage[] {
+function profileBody(source: string, page: DocumentPage): ProfilePage {
+  if (page.pageNumber !== 1 || !source.startsWith(`${OCR_OUTPUT_DIR}/`) || !/\.md$/i.test(source)) return page;
+  const header = /^<!-- OCR_SOURCE: .+\.pdf \| SHA256: [a-f0-9]{64} \| PAGES: \d+ \| OCR_AT: [^\r\n]+ -->(?:(?:\r?\n)+|$)/i.exec(page.text);
+  if (!header) return page;
+  const offset = header[0].split('\n').length - 1;
+  return { ...page, originalText: page.text, text: page.text.slice(header[0].length),
+    startLine: page.startLine && page.startLine + offset };
+}
+
+function toExtractionPages(source: string, pages: ReadonlyArray<DocumentPage> | undefined | null): ProfilePage[] {
   return (pages || [])
-    .map((page) => ({
+    .map((page) => profileBody(source, {
+      ...page,
       pageNumber: Math.max(1, Math.trunc(Number(page?.pageNumber)) || 1),
       text: String(page?.text ?? '')
     }))
     .filter((page) => page.text.trim().length > 0)
     .sort((left, right) => left.pageNumber - right.pageNumber);
+}
+
+function candidateLocator(material: ExtractionMaterial | undefined, pageNumber: number) {
+  const page = material?.pages.find(item => item.pageNumber === pageNumber);
+  const locatorType = page?.locatorType || (/\.pdf$/i.test(material?.source || '') ? 'physical_page' : 'unknown');
+  return { locatorType, startLine: page?.startLine, endLine: page?.endLine };
 }
 
 function kindPriority(kind: DocKind): number {
@@ -226,7 +325,11 @@ async function gatherMaterials(
   rootPath: string,
   warnings: string[]
 ): Promise<{ materials: ExtractionMaterial[]; truncated: boolean }> {
-  const docs = prioritizeDocuments(listDocuments(caseId));
+  const documents = listDocuments(caseId);
+  const isOutput = profileOutputFilter(caseId, rootPath, documents, warnings);
+  const docs = prioritizeDocuments(documents.filter((doc) =>
+    !doc.relPath.split(/[\\/]/).some(isIgnoredSyncNoiseFile) && !isOutput(doc.relPath, doc.sha256)
+  ));
   const docByRel = new Map<string, CaseDocument>();
   for (const doc of docs) docByRel.set(doc.relPath.replace(/\\/g, '/'), doc);
   const materials: ExtractionMaterial[] = [];
@@ -240,7 +343,7 @@ async function gatherMaterials(
     }
     const source = doc.relPath.replace(/\\/g, '/');
     if (seenSources.has(source)) continue;
-    const pages = toExtractionPages(getDocumentPages(doc.id));
+    const pages = toExtractionPages(source, getDocumentPages(doc.id));
     if (!pages.length) {
       if (doc.parseStatus === 'ready') warnings.push(`材料「${source}」未读到可用文本页，已跳过`);
       continue;
@@ -253,6 +356,7 @@ async function gatherMaterials(
     materials.push({
       key: doc.id,
       docId: doc.id,
+      version: doc.parseStatus === 'ready' ? profileSourceVersion(caseId, rootPath, source, doc) : undefined,
       source,
       fileName: doc.originalFileName || doc.fileName,
       docType: doc.docType,
@@ -265,11 +369,13 @@ async function gatherMaterials(
   }
 
   if (materials.length < MAX_MATERIALS) {
-    for (const candidate of collectDiskCandidates(rootPath)) {
+    for (const candidate of collectDiskCandidates(rootPath, isOutput)) {
       if (materials.length >= MAX_MATERIALS) { truncated = true; break; }
       const source = candidate.name.replace(/\\/g, '/');
       if (seenSources.has(source)) continue;
       try {
+        const matchedDoc = docByRel.get(source);
+        const before = fileStamp(fs.statSync(candidate.absPath));
         const parsed = await parseDocumentForUse('preview', {
           absPath: candidate.absPath,
           fileName: path.basename(candidate.absPath),
@@ -281,12 +387,13 @@ async function gatherMaterials(
           warnings.push(`材料「${source}」本地读取失败，已跳过（未调用 OCR/视觉）`);
           continue;
         }
-        const pages = toExtractionPages(parsed.pages);
+        const pages = toExtractionPages(source, parsed.pages);
         if (!pages.length) {
           warnings.push(`材料「${source}」未读到本地文本层，已跳过（未调用 OCR/视觉）`);
           continue;
         }
-        const matchedDoc = docByRel.get(source);
+        const version = profileSourceVersion(caseId, rootPath, source, matchedDoc);
+        if (version && isOutput(source, version.sha)) continue;
         const kind = classifyDocumentKind({
           docType: matchedDoc?.docType,
           fileName: path.basename(candidate.absPath),
@@ -295,6 +402,7 @@ async function gatherMaterials(
         materials.push({
           key: matchedDoc?.id ?? source,
           docId: matchedDoc?.id ?? '',
+          version: version?.stamp === before ? version : undefined,
           source,
           fileName: path.basename(candidate.absPath),
           docType: matchedDoc?.docType,
@@ -312,6 +420,24 @@ async function gatherMaterials(
 
   if (truncated) warnings.push(`材料较多，仅读取前 ${MAX_MATERIALS} 份`);
   return { materials, truncated };
+}
+
+function sourceStillCurrent(caseId: string, rootPath: string, material: ExtractionMaterial): boolean {
+  if (!material.version) return false;
+  const doc = material.docId ? getDocument(material.docId) : undefined;
+  if (material.docId && doc?.caseId !== caseId) return false;
+  const version = profileSourceVersion(caseId, rootPath, material.source, doc ?? undefined, material.version);
+  if (version?.sha !== material.version.sha) return false;
+  material.version = version;
+  if (material.fromDisk) return true;
+  if (doc?.parseStatus !== 'ready') return false;
+  // 登记页允许人工校对，原件摘要不变时页文本也可能变化。
+  const pages = toExtractionPages(material.source, getDocumentPages(material.docId));
+  return pages.length === material.pages.length && pages.every((page, index) => {
+    const original = material.pages[index];
+    return page.pageNumber === original.pageNumber && page.text === original.text && page.originalText === original.originalText &&
+      page.locatorType === original.locatorType && page.startLine === original.startLine && page.endLine === original.endLine;
+  });
 }
 
 function prioritizeModelMaterials(materials: ExtractionMaterial[]): ExtractionMaterial[] {
@@ -436,6 +562,47 @@ function sameScalarValue(left: string, right: string): boolean {
   return normalizeCaseNumber(left) === normalizeCaseNumber(right);
 }
 
+interface ExtractedValue {
+  field: ProfileExtractionField;
+  sourceField?: ProfileExtractionField;
+  value: string;
+}
+
+/** 只用当前材料窗口的原文，不把提示标题、材料名或同字段的另一取值当作依据。 */
+function valueSupport(
+  { field, sourceField = field, value }: ExtractedValue, values: ExtractedValue[], windows: readonly FieldWindow[],
+  quotes: VerifiedQuote[], rejected: RejectedQuote[]
+) {
+  const normalize = field === 'caseNumber' ? normalizeCaseNumber : normalizeCandidateValue;
+  const target = normalize(value);
+  const window = windows.find(item => normalize(item.text).includes(target));
+  const supports = (quote: VerifiedQuote, candidate: string) =>
+    (!quote.value?.trim() || normalize(quote.value) === candidate) && normalize(quote.quote).includes(candidate);
+  // 角色改分只改变写入位置。按原数组核对引文，仍兼容只在目标字段给引文的提取结果。
+  const evidenceField = quotes.some(quote => quote.field === sourceField) ? sourceField : field;
+  const fieldQuotes = quotes.filter(quote => quote.field === evidenceField);
+  const verified = fieldQuotes.find(quote => supports(quote, target));
+  const rejectedAtSource = sourceField !== field && rejected.some(quote =>
+    quote.field === sourceField && (!quote.value?.trim() || normalize(quote.value) === target));
+  // 同组其他当事人的引文只归属于对应成员。未单列引文时，仍允许原窗明确支持的值。
+  const mismatch = !verified && fieldQuotes.some(quote => {
+    const declared = normalize(quote.value ?? '');
+    return !values.some(other => {
+      const sameGroup = other.sourceField === evidenceField || (evidenceField === field && other.field === field);
+      if (!sameGroup || normalize(other.value) === target) return false;
+      return declared ? declared === normalize(other.value) : supports(quote, normalize(other.value));
+    });
+  });
+  const supportIssue = !window ? '原文窗口未包含该候选值，需人工确认'
+    : rejectedAtSource ? '引文未逐字命中原文，需人工确认'
+    : mismatch ? '已给引文与该候选值不对应，需人工确认' : undefined;
+  return {
+    supportIssue,
+    page: verified?.pageNumber ?? window?.pageNumber ?? 0,
+    quote: verified && !supportIssue ? cleanText(verified.quote, 400) : ''
+  };
+}
+
 function pickBestSeed(list: readonly CandidateSeed[]): CandidateSeed | undefined {
   return [...list].sort((a, b) =>
     b.confidence - a.confidence ||
@@ -515,16 +682,25 @@ export async function extractCaseProfileFromMaterials(
     const warnings: string[] = [];
     const rejected: RejectedProfileCandidate[] = [];
     let truncated = false;
-    const { materials, truncated: materialsTruncated } = await gatherMaterials(caseId, row.rootPath, warnings);
+    const { materials: gathered, truncated: materialsTruncated } = await gatherMaterials(caseId, row.rootPath, warnings);
+    const invalidSources = new Set<string>();
+    const skipSource = (material: ExtractionMaterial) => {
+      invalidSources.add(material.source);
+      warnings.push(`材料「${material.source}」原件或登记页已变更或不可用，已跳过，请核对登记后重新提取${ocrRecoveryHint(material.source)}`);
+      return false;
+    };
+    const checkSource = (material: ExtractionMaterial) => !invalidSources.has(material.source) &&
+      (sourceStillCurrent(caseId, row.rootPath, material) || skipSource(material));
+    const materials = gathered.filter(material => material.version || skipSource(material));
     truncated = truncated || materialsTruncated;
     if (!materials.length) {
       return {
-        profile: row.profile,
+        profile: getCaseRow(caseId)?.profile ?? row.profile,
         updatedFields: [],
         sourceDocumentCount: 0,
         diskReadCount: 0,
         sources: [],
-        message: '暂未找到可读取的案卷正文，请先上传材料或检查原文件',
+        message: invalidSources.size ? '材料已变更或不可用，请核对登记后重新提取' : '暂未找到可读取的案卷正文，请先上传材料或检查原文件',
         conflicts: [],
         candidates: [],
         rejected,
@@ -567,7 +743,10 @@ export async function extractCaseProfileFromMaterials(
     }
     const planBySource = new Map(plan.plans.map((item) => [item.source, item]));
 
-    const extractionContexts: Array<{ material: ExtractionMaterial; extraction: CaseProfileExtraction; verifiedByField: Map<ProfileExtractionField, VerifiedQuote> }> = [];
+    const extractionContexts: Array<{
+      material: ExtractionMaterial; extraction: CaseProfileExtraction; windows: FieldWindow[];
+      verified: VerifiedQuote[]; rejectedQuotes: RejectedQuote[]
+    }> = [];
     const unverifiedFields = new Set<ProfileExtractionField>();
     let seedCounter = 0;
     const seeds: CandidateSeed[] = [];
@@ -580,6 +759,7 @@ export async function extractCaseProfileFromMaterials(
         warnings.push(`材料「${material.source}」未定位到字段窗口，已跳过`);
         continue;
       }
+      if (!checkSource(material)) continue;
       const contextText = `【材料：${material.source}】\n${materialPlan.text}`;
       let extraction: CaseProfileExtraction;
       try {
@@ -601,18 +781,13 @@ export async function extractCaseProfileFromMaterials(
           value: typeof item.value === 'string' ? item.value : undefined
         }));
       const verification = verifyQuotes(evidenceInputs, materialPlan.windows);
-      const verifiedByField = new Map<ProfileExtractionField, VerifiedQuote>();
-      for (const verified of [...verification.verified].sort((a, b) => Number(b.inFieldWindow) - Number(a.inFieldWindow))) {
-        if (!isProfileExtractionField(verified.field)) continue;
-        if (!verifiedByField.has(verified.field)) verifiedByField.set(verified.field, verified);
-      }
+      const verified = verification.verified.sort((a, b) => Number(b.inFieldWindow) - Number(a.inFieldWindow));
       for (const rejectedQuote of verification.rejected) {
         if (!isProfileExtractionField(rejectedQuote.field)) {
           if (rejectedQuote.field) warnings.push(`模型给出了未知字段的引文（${rejectedQuote.field}），已忽略`);
           continue;
         }
         const field = rejectedQuote.field;
-        unverifiedFields.add(field);
         const scalarValue = SCALAR_FIELD_SET.has(field)
           ? cleanText((extraction as Record<string, unknown>)[field], 240)
           : cleanParties((extraction as Record<string, unknown>)[field]).map((party) => party.name).join('、');
@@ -623,71 +798,42 @@ export async function extractCaseProfileFromMaterials(
           reason: rejectedQuote.reason
         });
       }
-      for (const input of evidenceInputs) {
-        if (isProfileExtractionField(input.field) && !verifiedByField.has(input.field)) unverifiedFields.add(input.field);
-      }
-      extractionContexts.push({ material, extraction, verifiedByField });
+      extractionContexts.push({ material, extraction, windows: materialPlan.windows, verified, rejectedQuotes: verification.rejected });
     }
 
-    const businessCategory = row.profile.businessCategory || '';
+    // 所有异步分类结束后重新读取，后续分组、直写和入库之间不再等待模型。
+    const latest = getCaseRow(caseId);
+    if (!latest || latest.rootPath !== row.rootPath) throw new Error('案件目录已变化，请重新打开案件后提取');
+    // 分类等待期间，旧留痕可能恢复可读。此时既不能直写，也不能生成新候选。
+    const generated = profileGeneratedFiles(caseId, latest.rootPath);
+    const currentMaterials = materials.filter(material => checkSource(material) &&
+      (!generated.get(materialPathKey(material.source))?.has(material.version!.sha) || skipSource(material)));
+    const positionChanged = latest.profile.ourPosition !== row.profile.ourPosition;
+    if (positionChanged) warnings.push('我方诉讼地位已变更，已跳过受影响的当事人分组，请重新提取');
+    const businessCategory = latest.profile.businessCategory || '';
     const blockCaseNumber = BUSINESS_CATEGORY_CASE_NUMBER_BLOCK.has(businessCategory);
-    const position = validOurPosition(row.profile.ourPosition);
+    const position = validOurPosition(latest.profile.ourPosition);
 
-    const pushScalarSeed = (material: ExtractionMaterial, extraction: CaseProfileExtraction, field: 'caseNumber' | 'court' | 'causeOfAction', verifiedByField: Map<ProfileExtractionField, VerifiedQuote>) => {
-      if (field === 'caseNumber' && blockCaseNumber) return;
-      const value = cleanText(extraction[field], 240);
-      if (!value) return;
-      const verified = verifiedByField.get(field);
-      const confidence = cleanConfidence(extraction.confidence);
-      const seed: CandidateSeed = {
-        tempId: nextTempId(),
-        field,
-        value,
-        confidence,
-        source: material.source,
-        docId: material.docId,
-        page: verified?.pageNumber ?? 0,
-        quote: verified ? cleanText(verified.quote, 400) : '',
-        sourceKind: material.sourceKind,
-        locatorType: 'physical_page'
-      };
-      seeds.push(seed);
-    };
-
-    const pushPartySeed = (
-      material: ExtractionMaterial,
-      extraction: CaseProfileExtraction,
-      field: ProfileExtractionField,
-      rawName: string,
-      verifiedByField: Map<ProfileExtractionField, VerifiedQuote>
-    ) => {
-      const name = cleanText(rawName, 80);
-      if (!name) return;
-      if (isPartyAliasBlacklisted(name)) {
-        rejected.push({ field, value: name, source: material.source, reason: '当事人名称为代称（如“上述被告/第三人”），不能作为候选' });
-        return;
+    for (const { material, extraction, windows, verified, rejectedQuotes } of extractionContexts) {
+      if (invalidSources.has(material.source)) continue;
+      for (const quote of rejectedQuotes) {
+        if (isProfileExtractionField(quote.field)) unverifiedFields.add(quote.field);
       }
-      const verified = verifiedByField.get(field);
-      const confidence = cleanConfidence(extraction.confidence);
-      seeds.push({
-        tempId: nextTempId(),
-        field,
-        value: name,
-        confidence,
-        source: material.source,
-        docId: material.docId,
-        page: verified?.pageNumber ?? 0,
-        quote: verified ? cleanText(verified.quote, 400) : '',
-        sourceKind: material.sourceKind,
-        locatorType: 'physical_page'
-      });
-    };
-
-    for (const entry of extractionContexts) {
-      const { material, extraction, verifiedByField } = entry;
-      pushScalarSeed(material, extraction, 'caseNumber', verifiedByField);
-      pushScalarSeed(material, extraction, 'court', verifiedByField);
-      pushScalarSeed(material, extraction, 'causeOfAction', verifiedByField);
+      const values: ExtractedValue[] = [];
+      for (const field of ['caseNumber', 'court', 'causeOfAction'] as const) {
+        if (field === 'caseNumber' && blockCaseNumber) continue;
+        const value = cleanText(extraction[field], 240);
+        if (value) values.push({ field, value });
+      }
+      const pushPartySeed = (field: ProfileExtractionField, rawName: string, sourceField = field) => {
+        const name = cleanText(rawName, 80);
+        if (!name) return;
+        if (isPartyAliasBlacklisted(name)) {
+          rejected.push({ field, value: name, source: material.source, reason: '当事人名称为代称（如“上述被告/第三人”），不能作为候选' });
+          return;
+        }
+        values.push({ field, sourceField, value: name });
+      };
 
       const roleEntries = buildPartyRoleEntries(extraction.partyRoles);
       const roleByName = new Map<string, string>();
@@ -721,9 +867,9 @@ export async function extractCaseProfileFromMaterials(
               rejected.push({ field, value: name, source: material.source, reason: `无法识别当事人角色「${role}」` });
               continue;
             }
-            pushPartySeed(material, extraction, mapped, name, verifiedByField);
+            pushPartySeed(mapped, name, field);
           } else {
-            pushPartySeed(material, extraction, field, name, verifiedByField);
+            pushPartySeed(field, name);
           }
         }
       }
@@ -736,7 +882,7 @@ export async function extractCaseProfileFromMaterials(
           return Array.isArray(raw) && raw.some((item) => normalizeCandidateValue(typeof item === 'string' ? item : (item as { name?: unknown })?.name) === key);
         }) as ProfileExtractionField | undefined;
         if (!position) {
-          if (arrayField) pushPartySeed(material, extraction, arrayField, name, verifiedByField);
+          if (arrayField) pushPartySeed(arrayField, name);
           else rejected.push({ field: 'ourParties', value: name, source: material.source, reason: '我方诉讼地位不明确，无法判定该当事人角色' });
           continue;
         }
@@ -745,12 +891,27 @@ export async function extractCaseProfileFromMaterials(
           rejected.push({ field: arrayField || 'ourParties', value: name, source: material.source, reason: `无法识别当事人角色「${role}」` });
           continue;
         }
-        pushPartySeed(material, extraction, mapped, name, verifiedByField);
+        pushPartySeed(mapped, name, arrayField);
+      }
+      for (const candidate of values) {
+        if (partyGrouping(candidate.field, row.profile.ourPosition) !== partyGrouping(candidate.field, latest.profile.ourPosition)) continue;
+        const support = valueSupport(candidate, values, windows, verified, rejectedQuotes);
+        seeds.push({
+          tempId: nextTempId(),
+          field: candidate.field,
+          value: candidate.value,
+          confidence: cleanConfidence(extraction.confidence),
+          source: material.source,
+          docId: material.docId,
+          sourceKind: material.sourceKind,
+          ...support,
+          ...candidateLocator(material, support.page)
+        });
       }
     }
 
     // 第六段：案号聚类（全部已读取材料，引用区不投票，一材料一票）。
-    const clusterMaterials: ClusterMaterial[] = materials.map((material) => ({
+    const clusterMaterials: ClusterMaterial[] = currentMaterials.map((material) => ({
       id: material.key,
       source: material.source,
       pages: material.pages,
@@ -773,7 +934,7 @@ export async function extractCaseProfileFromMaterials(
         existingCaseNumbers.add(normalized);
         const hit = cluster.hits.find((item) => !item.citation) || cluster.hits[0];
         if (!hit) continue;
-        const material = materials.find((item) => item.source === hit.source);
+        const material = currentMaterials.find((item) => item.source === hit.source);
         const materialPlan = planBySource.get(hit.source);
         let quote = '';
         let page = hit.pageNumber;
@@ -795,7 +956,7 @@ export async function extractCaseProfileFromMaterials(
           page,
           quote,
           sourceKind: 'case_number_cluster',
-          locatorType: 'physical_page'
+          ...candidateLocator(material, page)
         });
       }
     }
@@ -823,10 +984,10 @@ export async function extractCaseProfileFromMaterials(
       if (!list || !list.length) continue;
       const isManual = Boolean(manualEdits[field]);
       const scalarCurrent = SCALAR_FIELD_SET.has(field)
-        ? cleanText((row.profile as unknown as Record<string, unknown>)[field], 240)
+        ? cleanText((latest.profile as unknown as Record<string, unknown>)[field], 240)
         : '';
       const currentPartyNames = PARTY_FIELD_SET.has(field)
-        ? cleanParties((row.profile as unknown as Record<string, unknown>)[field]).map((party) => normalizeCandidateValue(party.name))
+        ? cleanParties((latest.profile as unknown as Record<string, unknown>)[field]).map((party) => normalizeCandidateValue(party.name))
         : [];
       const hasCurrent = SCALAR_FIELD_SET.has(field) ? Boolean(scalarCurrent) : currentPartyNames.length > 0;
       if (!isManual && !hasCurrent) continue;
@@ -850,32 +1011,41 @@ export async function extractCaseProfileFromMaterials(
     }
     const remainingSeeds = [...grouped.values()].flat();
 
-    const seedByTempId = new Map(remainingSeeds.map((seed) => [seed.tempId, seed]));
-    const conflicts = detectConflicts(remainingSeeds.map(seedToCandidate));
+    // 选材上限只管新提取。直写前重核全案待决来源，不能让未入选的旧候选消失。
+    const activePending = () => listProfileCandidateViews(caseId, 'pending').filter(item => !item.sourceChanged);
+    const previous = activePending();
+    const conflicts = detectConflicts([...previous, ...remainingSeeds.map(seedToCandidate)]);
     const conflictFields = new Set(conflicts.map((conflict) => conflict.field));
 
-    const topCourtSeed = pickBestSeed(grouped.get('court') ?? []);
-    const effectiveCourt = row.profile.court.trim() || topCourtSeed?.value || '';
     const businessCategoryBlock = blockCaseNumber;
     const directFields = new Set<ProfileExtractionField>();
     const patch: Partial<CaseProfile> = {};
-    for (const field of PROFILE_EXTRACTION_FIELDS) {
+    // 先决定法院能否落档。只有现值或本次可直写值才能用于代字校验。
+    const orderedFields: ProfileExtractionField[] = ['court', ...PROFILE_EXTRACTION_FIELDS.filter(field => field !== 'court')];
+    for (const field of orderedFields) {
       const list = grouped.get(field) ?? [];
       if (!list.length) continue;
+      const supported = list.filter(seed => !seed.supportIssue);
       const reasons: string[] = [];
       if (lockedFields.has(field)) {
         if (list[0]?.note) reasons.push(list[0].note);
       }
       if (conflictFields.has(field)) reasons.push('不同材料/来源取值不一致，需人工确认');
-      const maxConfidence = Math.max(...list.map((seed) => seed.confidence));
+      const maxConfidence = Math.max(...(supported.length ? supported : list).map((seed) => seed.confidence));
       if (maxConfidence < MIN_CONFIDENCE) reasons.push(`置信度不足（最高 ${maxConfidence.toFixed(2)}），需人工确认`);
       if (unverifiedFields.has(field)) reasons.push('引文未逐字命中原文，需人工确认');
       if (field === 'caseNumber') {
         if (businessCategoryBlock) {
           reasons.push('非诉/常年顾问项目不抽取案号，需人工确认');
         } else {
-          const top = pickBestSeed(list);
+          const top = pickBestSeed(supported.length ? supported : list);
           const parsed = parseCaseNumber(top?.value ?? '');
+          const effectiveCourt = latest.profile.court.trim() || patch.court || '';
+          // 与冲突展示共用有效待决集合，零置信度不会解除法院待定状态。
+          if (!effectiveCourt && (conflictFields.has('court') || grouped.get('court')?.some(seed => !seed.supportIssue) ||
+              previous.some(item => item.field === 'court'))) {
+            reasons.push('法院尚待确认，案号需人工核对');
+          }
           const validation = validateCaseNumberWithCourt(parsed, effectiveCourt);
           const structurallyValid = Boolean(parsed.year && parsed.courtCode && parsed.caseType && parsed.serial);
           if (!structurallyValid) reasons.push('案号结构不完整，需人工确认');
@@ -884,18 +1054,17 @@ export async function extractCaseProfileFromMaterials(
         }
       }
       if (PARTY_FIELD_SET.has(field) && !position) reasons.push('我方诉讼地位不明确，当事人候选需人工确认');
-      if (reasons.length) {
-        const reasonText = [...new Set(reasons)].join('；').slice(0, 300);
-        for (const seed of list) {
-          seed.note = reasonText;
+      for (const seed of list) {
+        if (reasons.length || seed.supportIssue) {
+          seed.note = [seed.supportIssue, ...reasons].filter(Boolean).join('；').slice(0, 300);
         }
-        continue;
       }
+      if (reasons.length || !supported.length) continue;
       directFields.add(field);
       if (PARTY_FIELD_SET.has(field)) {
         const names: string[] = [];
         const seen = new Set<string>();
-        for (const seed of list) {
+        for (const seed of supported) {
           const key = normalizeCandidateValue(seed.value);
           if (seen.has(key)) continue;
           seen.add(key);
@@ -903,25 +1072,33 @@ export async function extractCaseProfileFromMaterials(
         }
         (patch as Record<string, unknown>)[field] = names.map((name) => ({ name, aliases: [] }));
       } else {
-        const best = pickBestSeed(list);
+        const best = pickBestSeed(supported);
         if (best) (patch as Record<string, unknown>)[field] = best.value;
       }
     }
 
-    const updatedProfile = Object.keys(patch).length ? (updateCaseProfile(caseId, patch) || row.profile) : row.profile;
+    const updatedProfile = Object.keys(patch).length ? (updateCaseProfile(caseId, patch) || latest.profile) : latest.profile;
     const updatedFields = PROFILE_EXTRACTION_FIELDS.filter((field) => directFields.has(field));
-    const deferredSeeds = remainingSeeds.filter((seed) => !directFields.has(seed.field));
+    const deferredSeeds = remainingSeeds.filter((seed) => seed.supportIssue || !directFields.has(seed.field));
 
-    let stored: StoredProfileCandidate[] = [];
     if (deferredSeeds.length) {
-      stored = upsertProfileCandidates(
+      const bySource = new Map(currentMaterials.map(material => [material.source, material]));
+      const basisFor = (seed: CandidateSeed) => {
+        const material = bySource.get(seed.source)!;
+        const page = material.fromDisk ? undefined : material.pages.find(page => page.pageNumber === seed.page);
+        return candidateBasis(material.version!, page?.originalText ?? page?.text, seed.field, latest.profile.ourPosition);
+      };
+      upsertProfileCandidates(
         caseId,
         deferredSeeds.map((seed) => ({
+          basis: basisFor(seed),
           field: seed.field,
           value: seed.value,
           docId: seed.docId,
           page: seed.page,
           locatorType: seed.locatorType,
+          startLine: seed.startLine,
+          endLine: seed.endLine,
           quote: seed.quote,
           sourceKind: seed.sourceKind,
           confidence: seed.confidence,
@@ -930,48 +1107,15 @@ export async function extractCaseProfileFromMaterials(
         }))
       );
     }
-    const viewByTempId = new Map<string, StoredProfileCandidateView>();
-    const storedById = new Map<string, StoredProfileCandidateView>();
-    for (const candidate of stored) {
-      const view = toProfileCandidateView(candidate);
-      storedById.set(view.id, view);
-    }
-    for (let index = 0; index < deferredSeeds.length; index += 1) {
-      const storedRow = stored[index];
-      if (!storedRow) continue;
-      const view = storedById.get(storedRow.id) || toProfileCandidateView(storedRow);
-      viewByTempId.set(deferredSeeds[index].tempId, view);
-    }
-    const storedViewsByFieldValue = new Map<string, StoredProfileCandidateView[]>();
-    for (const view of storedById.values()) {
-      const key = `${view.field}|${normalizeCandidateValue(view.value)}`;
-      const bucket = storedViewsByFieldValue.get(key) ?? [];
-      bucket.push(view);
-      storedViewsByFieldValue.set(key, bucket);
-    }
-    const mappedConflicts: ProfileConflict[] = conflicts.map((conflict) => {
-      const mapped: ProfileCandidate[] = [];
-      const seenIds = new Set<string>();
-      for (const candidate of conflict.candidates) {
-        const seed = seedByTempId.get(candidate.id);
-        const view = seed ? viewByTempId.get(seed.tempId) : undefined;
-        const fallback = !view
-          ? (storedViewsByFieldValue.get(`${conflict.field}|${normalizeCandidateValue(candidate.value)}`) || [])
-          : [];
-        for (const item of view ? [view] : fallback) {
-          if (seenIds.has(item.id)) continue;
-          seenIds.add(item.id);
-          mapped.push(item);
-        }
-      }
-      return { ...conflict, candidates: mapped.length ? mapped : conflict.candidates };
-    });
+    // 按落库后的实际 ID 再分组，重提复用的行只出现一次。
+    const pending = activePending();
+    const mappedConflicts = detectConflicts(pending);
 
     const supportingSources: Array<{ field: string; source: string; quote: string }> = [];
     const sourceSeen = new Set<string>();
     for (const field of updatedFields) {
       for (const seed of grouped.get(field) ?? []) {
-        if (!seed.quote.trim()) continue;
+        if (seed.supportIssue || !seed.quote.trim()) continue;
         const key = `${field}|${seed.source}|${seed.quote}`;
         if (sourceSeen.has(key)) continue;
         sourceSeen.add(key);
@@ -982,7 +1126,7 @@ export async function extractCaseProfileFromMaterials(
     }
 
     const directCount = updatedFields.length;
-    const pendingCount = deferredSeeds.length;
+    const pendingCount = pending.length;
     const message = directCount > 0 && pendingCount > 0
       ? `已根据 ${modelMaterials.length} 份材料补充 ${directCount} 项概况，另有 ${pendingCount} 条候选待确认`
       : directCount > 0
@@ -997,9 +1141,10 @@ export async function extractCaseProfileFromMaterials(
       sourceDocumentCount: modelMaterials.length,
       diskReadCount: modelMaterials.filter((material) => material.fromDisk).length,
       sources: supportingSources,
-      message,
+      message: [message, positionChanged && '我方诉讼地位已变更，请重新提取当事人',
+        invalidSources.size && '部分材料已变更或不可用，请核对登记后重新提取'].filter(Boolean).join('。'),
       conflicts: mappedConflicts,
-      candidates: [...storedById.values()],
+      candidates: pending,
       rejected,
       warnings,
       truncated

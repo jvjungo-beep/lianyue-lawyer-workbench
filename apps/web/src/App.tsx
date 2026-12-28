@@ -1,3 +1,4 @@
+import { pollingReviewId, reviewRequest } from './criminalReviewPolling';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   CaseDocument,
@@ -855,7 +856,7 @@ export const App: React.FC = () => {
   const handleRunCriminalReview = async () => {
     if (!currentCaseId) return;
     const caseId = currentCaseId;
-    const req = caseRequest(caseId);
+    const req = reviewRequest(caseRequest(caseId), reviewActionRef);
     if (!req) return;
     const paths = reviewSelectedPaths;
     if (!paths.length) {
@@ -880,7 +881,7 @@ export const App: React.FC = () => {
   const handleStartReadableCriminalReview = async (reasoningEffort: QwenReasoningEffort = 'high') => {
     if (!currentCaseId) return;
     const caseId = currentCaseId;
-    const req = caseRequest(caseId);
+    const req = reviewRequest(caseRequest(caseId), reviewActionRef);
     if (!req) return;
     const preflight = reviewOperation.preflight;
     const paths = preflight?.sourceRelativePaths || reviewSelectedPaths;
@@ -907,7 +908,7 @@ export const App: React.FC = () => {
   const handleConfirmCriminalReviewOcr = async (ocrPaths: string[], retryFailed = false) => {
     if (!currentCaseId || !ocrPaths.length) return;
     const caseId = currentCaseId;
-    const req = caseRequest(caseId);
+    const req = reviewRequest(caseRequest(caseId), reviewActionRef);
     if (!req) return;
     const paths = reviewOperation.preflight?.sourceRelativePaths || reviewSelectedPaths;
     setReviewOperation({ status: 'ocr', preflight: reviewOperation.preflight, message: `正在串行处理已确认的 ${ocrPaths.length} 份扫描 PDF…` });
@@ -931,7 +932,7 @@ export const App: React.FC = () => {
   const handleCancelCriminalReview = async () => {
     if (!currentCaseId) return;
     const caseId = currentCaseId;
-    const req = caseRequest(caseId);
+    const req = reviewRequest(caseRequest(caseId), reviewActionRef, false);
     if (!req) return;
     if (!reviewOperation.runId && reviewOperation.status !== 'running') {
       setReviewOperation({ status: 'idle' });
@@ -959,7 +960,7 @@ export const App: React.FC = () => {
   const handleAbandonCriminalReview = async () => {
     if (!currentCaseId) return;
     const caseId = currentCaseId;
-    const req = caseRequest(caseId);
+    const req = reviewRequest(caseRequest(caseId), reviewActionRef);
     if (!req) return;
     try {
       await api.abandonCriminalReview(caseId, reviewOperation.runId);
@@ -975,10 +976,10 @@ export const App: React.FC = () => {
   const handleResumeCriminalReview = async (reasoningEffort: QwenReasoningEffort = 'high') => {
     if (!currentCaseId || !reviewOperation.runId) return;
     const caseId = currentCaseId;
-    const req = caseRequest(caseId);
+    const req = reviewRequest(caseRequest(caseId), reviewActionRef);
     if (!req) return;
     reviewCompletedRef.current = null;
-    setReviewOperation((previous) => ({ ...previous, status: 'running', message: '正在从已保存检查点续阅…', error: undefined }));
+    setReviewOperation((previous) => ({ ...previous, status: 'running', run: null, progress: undefined, message: '正在从已保存检查点续阅…', error: undefined }));
     try {
       const result = await api.resumeCriminalReview(caseId, reviewOperation.runId, reasoningEffort);
       if (!req.isCurrent()) return;
@@ -987,14 +988,15 @@ export const App: React.FC = () => {
       setReviewOperation({ status: run.status, runId: run.runId, run, progress: run.progress, message: run.progress.action });
     } catch (error) {
       if (!req.isCurrent()) return;
-      setReviewOperation((previous) => ({ ...previous, status: 'failed', error: error instanceof Error ? error.message : String(error) }));
+      setReviewOperation({ ...reviewOperation, status: 'failed', error: error instanceof Error ? error.message : String(error) });
     }
   };
 
+  const pollingRunId = pollingReviewId(reviewOperation);
   useEffect(() => {
     const caseId = currentCaseId;
-    if (!caseId || reviewOperation.status !== 'running') return;
-    const req = caseRequest(caseId);
+    if (!caseId || !pollingRunId) return;
+    const req = reviewRequest(caseRequest(caseId), reviewActionRef, false);
     if (!req) return;
     let disposed = false;
     let inFlight = false;
@@ -1005,6 +1007,7 @@ export const App: React.FC = () => {
         const result = await api.getCriminalReviewStatus(caseId);
         if (disposed || !req.isCurrent()) return;
         const run = result.run;
+        if (run && run.runId !== pollingRunId) return;
         if (!run) {
           setReviewOperation({ status: 'idle' });
           return;
@@ -1030,7 +1033,7 @@ export const App: React.FC = () => {
             await refreshCasesList();
             if (disposed || !req.isCurrent()) return;
           } catch (artifactErr) {
-            reviewCompletedRef.current = null;
+            if (!disposed && req.isCurrent()) reviewCompletedRef.current = null;
             throw artifactErr;
           }
         }
@@ -1059,7 +1062,7 @@ export const App: React.FC = () => {
     void poll();
     const timer = setInterval(() => void poll(), 1000);
     return () => { disposed = true; clearInterval(timer); };
-  }, [currentCaseId, reviewOperation.status, reviewOperation.runId, refreshCasesList, caseRequest]);
+  }, [currentCaseId, pollingRunId, refreshCasesList, caseRequest]);
 
   useEffect(() => {
     if (!currentCaseId || viewMode !== 'case') return;

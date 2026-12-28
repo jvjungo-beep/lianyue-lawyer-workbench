@@ -29,7 +29,8 @@ const {
   previewFolderRenameForCase,
   resolveDuplicateCaseIdentity,
   resolveIdentityConflictCopy,
-  scanCasesByFolderTag
+  scanCasesByFolderTag,
+  upsertCaseIdentityCache
 } = await import('../modules/caseManagement/folderTagService.js');
 
 after(async () => {
@@ -240,4 +241,129 @@ test('快速标记扫描：覆盖 5 类、嵌套子案、多标记、合同规�
   assert.equal(rotated.marker.keyVersion, 2);
   assert.equal(rotated.marker.portableCaseId, 'case_12345678');
   assert.notEqual(rotated.marker.caseShareKey, ensured.marker.caseShareKey);
+});
+
+test('重复案件重绑（relocate_existing）拒绝异案/不一致身份并零写，兼容同案与无标识旧案', async () => {
+  const db = getDb();
+  const a = createNewCase({ caseName: '重绑身份甲案', businessCategory: 'civil' });
+  const b = createNewCase({ caseName: '重绑身份乙案', businessCategory: 'civil' });
+  const aId = a.profile.caseId;
+  const binding = db.prepare('SELECT portable_id FROM case_identity_bindings WHERE local_case_id=?')
+    .get(aId) as { portable_id: string };
+  assert.ok(binding?.portable_id);
+  upsertCaseIdentityCache(aId, { portableCaseId: binding.portable_id, keyVersion: 1, syncState: 'ok' });
+
+  const snapshotA = () => ({
+    rootPath: getCaseRow(aId)?.rootPath,
+    binding: db.prepare('SELECT portable_id, updated_at FROM case_identity_bindings WHERE local_case_id=?').get(aId),
+    cache: db.prepare(
+      'SELECT portable_case_id, key_version, sync_state, detail_json, updated_at FROM case_folder_identity_cache WHERE local_case_id=?'
+    ).get(aId)
+  });
+  const snapshotFiles = (dir: string) =>
+    fs.readdirSync(dir).sort().map((name) => [name, fs.readFileSync(path.join(dir, name))] as const);
+  const assertRejectedZeroWrite = (
+    target: string,
+    expectedCode: string
+  ): { statusCode?: number; code?: string; message?: string } => {
+    const before = snapshotA();
+    const filesBefore = snapshotFiles(target);
+    let caught: { statusCode?: number; code?: string; message?: string } | undefined;
+    assert.throws(
+      () => resolveDuplicateCaseIdentity({ caseId: aId, targetPath: target, resolution: 'relocate_existing', confirmed: true }),
+      (error: { statusCode?: number; code?: string; message?: string }) => {
+        caught = error;
+        return error.statusCode === 409 && error.code === expectedCode;
+      }
+    );
+    assert.deepEqual(snapshotA(), before, '拒绝后原 root/绑定/登记/缓存必须保持不变');
+    const filesAfter = snapshotFiles(target);
+    assert.deepEqual(filesAfter.map(([name]) => name), filesBefore.map(([name]) => name));
+    for (const [name, bytes] of filesBefore) {
+      assert.deepEqual(fs.readFileSync(path.join(target, name)), bytes, `目标文件 ${name} 不得改写`);
+    }
+    return caught!;
+  };
+
+  const aAway = a.rootPath + '-旧位置';
+  fs.renameSync(a.rootPath, aAway);
+
+  // 反例 1：目标目录有效标识属于另一本机案件乙。
+  const targetForeign = path.join(tempRoot, 'relocate-foreign-target');
+  fs.mkdirSync(targetForeign);
+  fs.copyFileSync(path.join(b.rootPath, '_案件标识.md'), path.join(targetForeign, '_案件标识.md'));
+  if (fs.existsSync(path.join(b.rootPath, '_案件元数据.json'))) {
+    fs.copyFileSync(path.join(b.rootPath, '_案件元数据.json'), path.join(targetForeign, '_案件元数据.json'));
+  }
+  const foreignError = assertRejectedZeroWrite(targetForeign, 'IDENTITY_MISMATCH');
+  assert.match(foreignError.message || '', /属于另一案件/);
+
+  // 反例 2：目标标识为未绑定的另一 identity，与原案件绑定不一致。
+  const targetUnbound = path.join(tempRoot, 'relocate-unbound-target');
+  fs.mkdirSync(targetUnbound);
+  const unboundId = 'case_0badf00d';
+  assert.equal(db.prepare('SELECT 1 FROM case_identity_bindings WHERE portable_id=?').get(unboundId), undefined);
+  ensureCaseIdentityMarker(targetUnbound, { portableCaseId: unboundId, initialCategory: 'civil' });
+  const unboundError = assertRejectedZeroWrite(targetUnbound, 'IDENTITY_MISMATCH');
+  assert.match(unboundError.message || '', /与原案件.*不一致/);
+
+  // 正例 1：同案标识允许重定位，登记与缓存同步到新目录，目标文件原样不变。
+  const targetSame = path.join(tempRoot, 'relocate-same-target');
+  fs.mkdirSync(targetSame);
+  fs.copyFileSync(path.join(aAway, '_案件标识.md'), path.join(targetSame, '_案件标识.md'));
+  if (fs.existsSync(path.join(aAway, '_案件元数据.json'))) {
+    fs.copyFileSync(path.join(aAway, '_案件元数据.json'), path.join(targetSame, '_案件元数据.json'));
+  }
+  const sameFilesBefore = snapshotFiles(targetSame);
+  const sameResult = resolveDuplicateCaseIdentity({
+    caseId: aId,
+    targetPath: targetSame,
+    resolution: 'relocate_existing',
+    confirmed: true
+  });
+  assert.equal(sameResult.ok, true);
+  assert.equal(sameResult.resolution, 'relocate_existing');
+  assert.equal(sameResult.portableCaseId, binding.portable_id);
+  assert.equal(sameResult.rootPath, path.resolve(targetSame));
+  assert.equal(getCaseRow(aId)?.rootPath, path.resolve(targetSame));
+  const sameCache = db.prepare(
+    'SELECT portable_case_id, key_version, sync_state FROM case_folder_identity_cache WHERE local_case_id=?'
+  ).get(aId) as { portable_case_id: string; key_version: number; sync_state: string };
+  assert.deepEqual({ ...sameCache }, { portable_case_id: binding.portable_id, key_version: 1, sync_state: 'ok' });
+  assert.deepEqual(fs.readdirSync(targetSame).sort(), sameFilesBefore.map(([name]) => name));
+  for (const [name, bytes] of sameFilesBefore) {
+    assert.deepEqual(fs.readFileSync(path.join(targetSame, name)), bytes, '同案重定位不得改写目标元数据');
+  }
+
+  // 正例 2：无 _案件标识.md 的旧案卷沿用本机绑定完成重定位，不额外写标识。
+  const c = createNewCase({ caseName: '重绑旧案丙', businessCategory: 'civil' });
+  const cId = c.profile.caseId;
+  const cBinding = db.prepare('SELECT portable_id FROM case_identity_bindings WHERE local_case_id=?')
+    .get(cId) as { portable_id: string };
+  const cAway = c.rootPath + '-旧位置';
+  fs.renameSync(c.rootPath, cAway);
+  const targetLegacy = path.join(tempRoot, 'relocate-legacy-target');
+  fs.mkdirSync(targetLegacy);
+  if (fs.existsSync(path.join(cAway, '_案件元数据.json'))) {
+    fs.copyFileSync(path.join(cAway, '_案件元数据.json'), path.join(targetLegacy, '_案件元数据.json'));
+  }
+  const legacyFilesBefore = snapshotFiles(targetLegacy);
+  const legacyResult = resolveDuplicateCaseIdentity({
+    caseId: cId,
+    targetPath: targetLegacy,
+    resolution: 'relocate_existing',
+    confirmed: true
+  });
+  assert.equal(legacyResult.ok, true);
+  assert.equal(legacyResult.portableCaseId, cBinding.portable_id);
+  assert.equal(getCaseRow(cId)?.rootPath, path.resolve(targetLegacy));
+  assert.equal(readCaseIdentityMarker(targetLegacy).state, 'missing');
+  assert.deepEqual(fs.readdirSync(targetLegacy).sort(), legacyFilesBefore.map(([name]) => name));
+  for (const [name, bytes] of legacyFilesBefore) {
+    assert.deepEqual(fs.readFileSync(path.join(targetLegacy, name)), bytes, '旧案重定位不得改写目标元数据');
+  }
+  const legacyCache = db.prepare(
+    'SELECT portable_case_id, key_version, sync_state FROM case_folder_identity_cache WHERE local_case_id=?'
+  ).get(cId) as { portable_case_id: string; key_version: number; sync_state: string };
+  assert.deepEqual({ ...legacyCache }, { portable_case_id: cBinding.portable_id, key_version: 1, sync_state: 'ok' });
 });

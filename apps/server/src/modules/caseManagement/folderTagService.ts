@@ -953,7 +953,41 @@ export function resolveDuplicateCaseIdentity(input: {
     );
   }
   const marker = readCaseIdentityMarker(targetPath);
-  const portableId = marker.state === 'ok' ? marker.marker.portableCaseId : getPortableId(input.caseId);
+  const boundPortableId = getPortableId(input.caseId);
+  const markerPortableId = marker.state === 'ok' ? marker.marker.portableCaseId : null;
+  const diskPortableId = portableIdFromProfile(readPortableCaseMetadata(targetPath)?.profile);
+  if (marker.state === 'invalid') {
+    throw Object.assign(
+      new Error(`目标文件夹的 _案件标识.md 无法读取（${marker.error}），已拒绝重绑，请先人工核对`),
+      { statusCode: 409, code: 'IDENTITY_MARKER_INVALID' }
+    );
+  }
+  if (markerPortableId && diskPortableId && markerPortableId !== diskPortableId) {
+    throw Object.assign(
+      new Error(`目标文件夹的 _案件标识.md（${markerPortableId}）与 _案件元数据.json（${diskPortableId}）身份不一致，已拒绝重绑，请先人工核对`),
+      { statusCode: 409, code: 'IDENTITY_MISMATCH' }
+    );
+  }
+  const originalPortableId = boundPortableId
+    || getCaseIdentityCache(input.caseId)?.portableCaseId
+    || portableIdFromProfile(row.profile);
+  const effectivePortableId = markerPortableId || diskPortableId;
+  if (effectivePortableId) {
+    const owner = findCaseByPortableId(effectivePortableId);
+    if (owner && owner.caseId !== input.caseId) {
+      throw Object.assign(
+        new Error(`目标文件夹的案件身份（${effectivePortableId}）属于另一案件（${owner.caseId}），已拒绝重绑，请先人工核对`),
+        { statusCode: 409, code: 'IDENTITY_MISMATCH' }
+      );
+    }
+    if (originalPortableId && effectivePortableId !== originalPortableId) {
+      throw Object.assign(
+        new Error(`目标文件夹的案件身份（${effectivePortableId}）与原案件（${originalPortableId}）不一致，已拒绝重绑，请先人工核对`),
+        { statusCode: 409, code: 'IDENTITY_MISMATCH' }
+      );
+    }
+  }
+  const portableId = markerPortableId || boundPortableId;
   if (!portableId) throw Object.assign(new Error('目标文件夹缺少有效身份标识'), { statusCode: 400 });
   updateCaseRootPath(input.caseId, targetPath);
   resetCaseWatcher(input.caseId, targetPath);

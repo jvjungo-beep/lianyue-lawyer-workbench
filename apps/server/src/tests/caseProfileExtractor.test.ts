@@ -16,6 +16,23 @@ after(async () => {
   await removeTempDir(root);
 });
 
+test('概况磁盘补读跳过临时文件和冲突目录', async () => {
+  const created = createNewCase({ caseName: '虚构噪音材料' });
+  for (const rel of ['卷/~$合同.txt', '卷/资料（冲突副本）/起诉状.txt']) {
+    const file = path.join(created.rootPath, rel);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '此致示例法院');
+  }
+  let calls = 0;
+  const result = await extractCaseProfileFromMaterials(created.profile.caseId, async () => {
+    calls++;
+    return { confidence: 1, court: '示例法院' };
+  });
+  assert.equal(calls, 0);
+  assert.equal(result.sourceDocumentCount, 0);
+  assert.deepEqual(result.updatedFields, []);
+});
+
 test('概况从本地案卷补读并只填写空缺字段', async () => {
   const created = createNewCase({ caseName: '星辰运输合同审核', caseNumber: '', court: '', causeOfAction: '' });
   const caseId = created.profile.caseId;
@@ -23,7 +40,7 @@ test('概况从本地案卷补读并只填写空缺字段', async () => {
   fs.mkdirSync(materialDir, { recursive: true });
   fs.writeFileSync(
     path.join(materialDir, '运输合同.txt'),
-    '甲方：星辰科技有限公司。乙方：远航物流有限公司。双方就国内公路货物运输服务订立本合同。争议由上海市浦东新区人民法院管辖。',
+    '甲方：星辰科技有限公司。乙方：远航物流有限公司。双方就国内公路货物运输服务订立本合同。争议由上海市浦东新区人民法院管辖。案号：（2026）沪0115民初123号。案由：运输合同纠纷。',
     'utf-8'
   );
 
@@ -60,6 +77,25 @@ test('概况从本地案卷补读并只填写空缺字段', async () => {
   assert.equal(second.profile.caseNumber, '（2026）沪0115民初123号');
   assert.equal(second.profile.court, '上海市浦东新区人民法院');
   assert.equal(second.profile.ourParties[0]?.name, '星辰科技有限公司');
+});
+
+test('合同原窗无案号或案由时不凭高分补写，原文支持且未单列引文的法院与当事人仍可填空', async () => {
+  const created = createNewCase({ caseName: '虚构运输合同无案号' });
+  fs.writeFileSync(path.join(created.rootPath, '运输合同.txt'),
+    '甲方：星辰科技有限公司。乙方：远航物流有限公司。双方就国内公路货物运输服务订立本合同。争议由上海市浦东新区人民法院管辖。');
+  const result = await extractCaseProfileFromMaterials(created.profile.caseId, async () => ({
+    caseNumber: '（2026）沪0115民初123号', causeOfAction: '运输合同纠纷',
+    court: '上海市浦东新区人民法院', ourParties: ['星辰科技有限公司'], confidence: 0.99
+  }));
+  assert.deepEqual(result.updatedFields, ['court', 'ourParties']);
+  assert.equal(result.profile.caseNumber, '');
+  assert.equal(result.profile.causeOfAction, '');
+  assert.deepEqual(result.sources, []);
+  assert.deepEqual(result.candidates.map(item => item.field), ['caseNumber', 'causeOfAction']);
+  for (const candidate of result.candidates) {
+    assert.equal(candidate.status, 'pending');
+    assert.match(candidate.reason || '', /原文窗口未包含/);
+  }
 });
 
 test('低置信度结果不得补写案件概况', () => {

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -73,6 +73,28 @@ interface Props {
   onJumpCitation?: (docId: string, pageNumber: number) => void;
 }
 
+interface CitationRequest extends Pick<Props, 'onJumpCitation' | 'onNotify'> {
+  batch: FactChronologyBatchView;
+  excerpt: FactChronologyExcerpt;
+}
+
+/** 只使用本次重读仍能对上批次、修订和摘录的有效原件定位。 */
+export function currentFactCitation(
+  batches: FactChronologyBatchView[], batch: FactChronologyBatchView, excerpt: FactChronologyExcerpt
+) {
+  const current = batches.find(item => item.batchFolder === batch.batchFolder && item.batchId === batch.batchId);
+  if (!current || (current.status !== 'ready' && current.status !== 'partial')
+    || current.revisionId !== batch.revisionId || current.revisionDigest !== batch.revisionDigest
+    || current.sourceSha256 !== batch.sourceSha256) return null;
+  const fresh = current.excerpts?.find(item => item.excerpt_id === excerpt.excerpt_id);
+  const source = fresh?.source_citation;
+  const previous = excerpt.source_citation;
+  if (!fresh || fresh.material_id !== excerpt.material_id || fresh.literal_text !== excerpt.literal_text
+    || !source?.document_id || !source.ref || !source.page || !Number.isSafeInteger(source.page) || source.page < 1
+    || source.ref !== previous?.ref || source.document_id !== previous.document_id || source.page !== previous.page) return null;
+  return { documentId: source.document_id, page: source.page };
+}
+
 export const FactChronologyPanel: React.FC<Props> = ({ caseId, documents, onNotify, onJumpCitation }) => {
   const pdfDocuments = useMemo(
     () => documents.filter((doc) => /\.pdf$/i.test(doc.fileName || doc.relPath || '')),
@@ -88,31 +110,48 @@ export const FactChronologyPanel: React.FC<Props> = ({ caseId, documents, onNoti
   const [loadError, setLoadError] = useState('');
   const [reviewTarget, setReviewTarget] = useState<FactChronologyBatchView | null>(null);
   const [finalizeTarget, setFinalizeTarget] = useState<FactChronologyBatchView | null>(null);
+  const latestLoad = useRef(0);
+
+  // 切案和卸载时同步作废旧请求，不能用发起请求时闭包内的 caseId 判断当前案件。
+  useLayoutEffect(() => () => { latestLoad.current += 1; }, [caseId]);
 
   useEffect(() => {
     if (pdfDocuments.some((doc) => doc.id === selectedDocId)) return;
     setSelectedDocId(pdfDocuments[0]?.id || '');
   }, [pdfDocuments, selectedDocId]);
 
-  const load = useCallback(async (requestCaseId: string) => {
+  const load = useCallback(async (requestCaseId: string, citation?: CitationRequest) => {
+    const request = ++latestLoad.current;
     setLoading(true);
     setLoadError('');
     try {
       const result = await api.getFactChronology(requestCaseId);
-      if (requestCaseId !== caseId) return;
+      if (request !== latestLoad.current) return;
+      if (result.caseId !== requestCaseId) throw new Error('返回的案件不一致，请刷新后重试');
       setView(result);
       setSelectedBatchFolder((current) => (
         current && result.batches.some((batch) => batch.batchFolder === current)
           ? current
           : result.latestBatchFolder || result.batches[0]?.batchFolder || ''
       ));
+      if (citation) {
+        const target = currentFactCitation(result.batches, citation.batch, citation.excerpt);
+        if (!target) throw new Error('批次、修订或原件定位已变化或不可用，请核对最新来源');
+        citation.onJumpCitation?.(target.documentId, target.page);
+      }
     } catch (err) {
-      if (requestCaseId !== caseId) return;
-      setLoadError(err instanceof Error ? err.message : String(err));
+      if (request !== latestLoad.current) return;
+      const reason = err instanceof Error ? err.message : String(err);
+      const message = citation ? `原件核对失败，未跳转。${reason}` : reason;
+      setLoadError(reason);
+      if (citation) {
+        setError(message);
+        citation.onNotify?.(message);
+      }
     } finally {
-      if (requestCaseId === caseId) setLoading(false);
+      if (request === latestLoad.current) setLoading(false);
     }
-  }, [caseId]);
+  }, []);
 
   useEffect(() => {
     setView(null);
@@ -147,10 +186,10 @@ export const FactChronologyPanel: React.FC<Props> = ({ caseId, documents, onNoti
       if (result.ok) onNotify?.('事实候选取证完成，请逐项复核 partial 与来源定位');
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      setError(message);
       setRunMessage('');
       // 即使错误响应携带了候选或 blocked 状态，也重新读取服务端真相。
       await load(caseId);
+      setError((loadError) => loadError ? `${message}；刷新失败：${loadError}` : message);
     } finally {
       setRunning(false);
     }
@@ -161,7 +200,9 @@ export const FactChronologyPanel: React.FC<Props> = ({ caseId, documents, onNoti
     ? '已完成（待律师核实）'
     : status === 'partial' ? '部分完成（待核实）'
       : status === 'ocr_completed' ? 'OCR 完成，抽取中' : status === 'running' ? '识别中' : '失败';
-  const batch = view?.batches.find((item) => item.batchFolder === selectedBatchFolder) || view?.batches[0] || null;
+  const batch = view?.caseId === caseId
+    ? view.batches.find((item) => item.batchFolder === selectedBatchFolder) || view.batches[0] || null
+    : null;
   const validation = batch?.validation;
   const warnings = validation?.warnings || [];
   const events = batch?.chronology?.events || [];
@@ -324,7 +365,11 @@ export const FactChronologyPanel: React.FC<Props> = ({ caseId, documents, onNoti
                 {view && view.batches.length > 1 && (
                   <select
                     value={selectedBatchFolder || batch.batchFolder}
-                    onChange={(event) => setSelectedBatchFolder(event.target.value)}
+                    onChange={(event) => {
+                      latestLoad.current += 1;
+                      setLoading(false);
+                      setSelectedBatchFolder(event.target.value);
+                    }}
                     className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700"
                     aria-label="切换事实候选批次"
                   >
@@ -582,10 +627,11 @@ export const FactChronologyPanel: React.FC<Props> = ({ caseId, documents, onNoti
                                   {excerpt.source_citation?.ref && (
                                     <div className="mt-0.5 break-all text-[10px] text-slate-400">案卷引用：<code>{excerpt.source_citation.ref}</code></div>
                                   )}
-                                  {excerpt.source_citation?.document_id && excerpt.source_citation.page && onJumpCitation && (
+                                  {excerpt.source_citation?.ref && excerpt.source_citation.document_id && excerpt.source_citation.page && onJumpCitation && (
                                     <button
                                       type="button"
-                                      onClick={() => onJumpCitation(excerpt.source_citation!.document_id!, excerpt.source_citation!.page!)}
+                                      disabled={loading || running}
+                                      onClick={() => void load(caseId, { batch, excerpt, onJumpCitation, onNotify })}
                                       className="mt-0.5 cursor-pointer text-[10px] font-medium text-[#a61e3c] underline underline-offset-2 hover:text-[#8e1833]"
                                       title="在右侧打开该已登记原件并跳到对应物理页"
                                     >

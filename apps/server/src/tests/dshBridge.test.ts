@@ -361,6 +361,32 @@ function mockListTreeCall(round: number): MockDelta {
   };
 }
 
+test('direct 证据清单工具按正安全整数登记页数，小数等无效值统一占位一页', async () => {
+  const { listDocuments, getDocumentPages } = await import('../db.js');
+  const { default: mammoth } = await import('mammoth');
+  const entries = [3.8, 3, 0, -1, Number.MAX_SAFE_INTEGER + 1, '3.8', '4'].map((pageCount, index) => ({
+    name: '合成凭证' + index, pageCount, purpose: '证明收讫'
+  }));
+  await withMockDirectModel(
+    round => round === 1 ? {
+      tool_calls: [{ index: 0, id: 'evidence_pages', type: 'function', function: {
+        name: 'generate_evidence_list_docx', arguments: JSON.stringify({ entries })
+      } }]
+    } : { content: '已生成合成清单' },
+    async ({ run }) => {
+      await run();
+      const doc = listDocuments(caseId).find(item => item.docType === '证据清单');
+      assert.ok(doc);
+      const text = getDocumentPages(doc.id)[0].text;
+      const { value } = await mammoth.extractRawText({ path: path.join(created.rootPath, doc.relPath) });
+      const expected = [1, 3, 1, 1, 1, 1, 4];
+      assert.deepEqual([...text.matchAll(/\| (\d+)页 \|/g)].map(match => Number(match[1])), expected);
+      assert.deepEqual([...value.matchAll(/合成凭证\d+\s+我方｜原件\/复印件\s+(\d+)\s+证明收讫/g)]
+        .map(match => Number(match[1])), expected);
+    }
+  );
+});
+
 test('direct 八轮工具耗尽必须失败，不返回可持久化的成功结果', async () => {
   let liveRequests = 0;
   await withMockDirectModel(
@@ -418,6 +444,24 @@ test('direct classify/move 拒绝操作其他案件的 docId', async () => {
       assert.equal(getDocument('doc_other_case')?.folderPath, '原目录');
     }
   );
+});
+
+test('M6-50 对话工具只接收手填清单，登记身份不得静默丢弃', async () => {
+  const { listDocuments } = await import('../db.js');
+  const count = () => listDocuments(caseId).filter(doc => doc.docType === '证据清单').length;
+  const before = count();
+  for (const identity of [{ docId: '已登记' }, { documentId: '登记件' }, { pageCountOverrideFor: '旧版' }]) {
+    await withMockDirectModel(
+      round => round === 1 ? {
+        tool_calls: [{ index: 0, id: 'evidence_identity', type: 'function', function: {
+          name: 'generate_evidence_list_docx',
+          arguments: JSON.stringify({ entries: [{ ...identity, name: '登记材料', pageCount: 1, purpose: '合成测试' }] })
+        } }]
+      } : { content: '需在工作台重选材料' },
+      async ({ run }) => { await run(); }
+    );
+    assert.equal(count(), before);
+  }
 });
 
 test('P1-B dsh/MCP 子进程环境不得继承工作台启动票据、会话 Cookie/CSRF 或代理令牌', () => {

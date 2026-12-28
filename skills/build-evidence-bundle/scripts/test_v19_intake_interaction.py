@@ -343,6 +343,14 @@ def main() -> None:
     normalized = amount_answer["answer_binding"]["normalized_value"]
     assert [item["amount"] for item in normalized["source_amounts"]] == [200000, 150000, 128000]
     assert normalized["adopted_amount"] == 128000
+    wrong_adoption = copy.deepcopy(amount_answer)
+    wrong_adoption["answer_binding"]["normalized_value"]["adopted_amount"] = 128001
+    for key in ("amount.claimed", "主张本金", "claim.principal"):
+        assert_gate_passes(intake_data([[dict(amount_answer, field_key=key)]]))
+        expect_gate_error(intake_data([[dict(wrong_adoption, field_key=key)]]), "与 adopted_amount 不一致")
+    no_separate_net = copy.deepcopy(amount_answer)
+    del no_separate_net["answer_binding"]["normalized_value"]["net_outstanding"]
+    assert_gate_passes(intake_data([[no_separate_net]]))
     double_deduction = copy.deepcopy(amount_data)
     double_deduction["intake_clarification"]["rounds"][0]["questions"][0]["answer_binding"]["normalized_value"]["deduct_historical_payments"] = True
     expect_gate_error(double_deduction, "deduct_historical_payments=false")
