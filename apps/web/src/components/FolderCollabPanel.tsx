@@ -12,6 +12,8 @@ import type {
 } from '@litigation/shared';
 import { api } from '../api';
 import { readWorkAuthor, useWorkAuthor, type WorkAuthor } from '../workAuthor';
+import { useProtectedDraft } from '../useProtectedDraft';
+import { draftSubjectKey } from '../privateDrafts';
 import {
   TEAM_TODO_CONTENT_MAX_LENGTH,
   createTeamTodoOverviewGuard,
@@ -210,46 +212,6 @@ function localToday(): string {
   return `${year}-${month}-${day}`;
 }
 
-interface FolderCollabDraftState {
-  taskContent: string;
-  taskAssignee: string;
-  taskDue: string;
-  logDate: string;
-  logContent: string;
-}
-
-function folderDraftKey(caseId: string, authorId: string): string {
-  return `litigation.folder-collab.draft.v1:${caseId}:${authorId}`;
-}
-
-function readFolderDraft(caseId: string, authorId: string): Partial<FolderCollabDraftState> | null {
-  try {
-    const raw = window.localStorage.getItem(folderDraftKey(caseId, authorId));
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<FolderCollabDraftState>;
-    if (!parsed || typeof parsed !== 'object') return null;
-    return {
-      taskContent: typeof parsed.taskContent === 'string' ? parsed.taskContent : '',
-      taskAssignee: typeof parsed.taskAssignee === 'string' ? parsed.taskAssignee : '',
-      taskDue: typeof parsed.taskDue === 'string' ? parsed.taskDue : '',
-      logDate: typeof parsed.logDate === 'string' && parsed.logDate ? parsed.logDate : localToday(),
-      logContent: typeof parsed.logContent === 'string' ? parsed.logContent : ''
-    };
-  } catch {
-    return null;
-  }
-}
-
-function writeFolderDraft(caseId: string, authorId: string, draft: FolderCollabDraftState): void {
-  try {
-    if (!draft.taskContent && !draft.logContent && !draft.taskAssignee && !draft.taskDue) {
-      window.localStorage.removeItem(folderDraftKey(caseId, authorId));
-      return;
-    }
-    window.localStorage.setItem(folderDraftKey(caseId, authorId), JSON.stringify(draft));
-  } catch { /* 存储不可用时保留内存输入 */ }
-}
-
 function formatTime(value?: string): string {
   if (!value) return '—';
   const date = new Date(value);
@@ -299,6 +261,19 @@ export const FolderCollabPanel: React.FC<FolderCollabPanelProps> = ({
   const [pendingCreateTodo, setPendingCreateTodo] = useState<FolderCollabCreateTodoInput | null>(null);
   const [pendingCreateLog, setPendingCreateLog] = useState<FolderCollabCreateLogInput | null>(null);
   const [pendingEvents, setPendingEvents] = useState<Record<string, FolderCollabTodoEventInput>>({});
+  const draftInitialPayload = useMemo(() => ({
+    taskContent: '', taskAssignee: '', taskDue: '', logDate: localToday(), logContent: ''
+  }), [caseId, author?.id]);
+  const folderDraft = useProtectedDraft({
+    kind: 'folder-collab',
+    subjectKey: author?.id ? draftSubjectKey({ caseId, authorId: author.id }) : '',
+    editorId: 'folder-collab',
+    initialPayload: draftInitialPayload,
+    enabled: Boolean(open && author?.id)
+  });
+  const [draftRestoredKey, setDraftRestoredKey] = useState('');
+  const folderDraftRef = useRef(folderDraft);
+  folderDraftRef.current = folderDraft;
 
   const readGuard = useRef(createTeamTodoOverviewGuard());
   const readGuardRef = useRef<number | null>(null);
@@ -314,7 +289,6 @@ export const FolderCollabPanel: React.FC<FolderCollabPanelProps> = ({
   const eventRequestsRef = useRef<Record<string, FolderCollabTodoEventInput>>({});
   const snapshotRootRevisionRef = useRef('');
   const draftRootRevisionRef = useRef('');
-  const draftLoadedKeyRef = useRef('');
 
   openRef.current = open;
   authorRef.current = author;
@@ -366,10 +340,9 @@ export const FolderCollabPanel: React.FC<FolderCollabPanelProps> = ({
           setLogContent('');
           setLogDate(localToday());
           draftRootRevisionRef.current = '';
-          const authorId = readWorkAuthor()?.id;
-          if (authorId) {
-            try { window.localStorage.removeItem(folderDraftKey(targetCaseId, authorId)); } catch { /* ignore */ }
-          }
+          void folderDraftRef.current.discard().catch(() => undefined);
+          const currentAuthor = readWorkAuthor();
+          if (currentAuthor?.id) setDraftRestoredKey(`${targetCaseId}:${currentAuthor.id}`);
         }
         setReadError(errorText(error));
       }
@@ -391,34 +364,27 @@ export const FolderCollabPanel: React.FC<FolderCollabPanelProps> = ({
     mutationEpochRef.current += 1;
   }, []);
 
-  const hydrateDraft = useCallback((targetCaseId: string, authorId: string) => {
-    const key = `${targetCaseId}:${authorId}`;
-    draftLoadedKeyRef.current = key;
-    const stored = readFolderDraft(targetCaseId, authorId);
-    setTaskContent(stored?.taskContent || '');
-    setTaskAssignee(stored?.taskAssignee || '');
-    setTaskDue(stored?.taskDue || '');
-    setLogContent(stored?.logContent || '');
-    setLogDate(stored?.logDate || localToday());
-  }, []);
+  const hydrateKey = author?.id ? `${caseId}:${author.id}` : '';
+  useEffect(() => {
+    if (!open || !hydrateKey || !folderDraft.loaded) return;
+    if (draftRestoredKey === hydrateKey) return;
+    const stored = folderDraft.payload;
+    setTaskContent(typeof stored.taskContent === 'string' ? stored.taskContent : '');
+    setTaskAssignee(typeof stored.taskAssignee === 'string' ? stored.taskAssignee : '');
+    setTaskDue(typeof stored.taskDue === 'string' ? stored.taskDue : '');
+    setLogContent(typeof stored.logContent === 'string' ? stored.logContent : '');
+    setLogDate(typeof stored.logDate === 'string' && stored.logDate ? stored.logDate : localToday());
+    setDraftRestoredKey(hydrateKey);
+  }, [open, hydrateKey, folderDraft.loaded, folderDraft.payload, draftRestoredKey]);
 
   useEffect(() => {
-    if (!open) return;
-    const currentAuthor = readWorkAuthor();
-    if (!currentAuthor) {
-      draftLoadedKeyRef.current = '';
-      return;
-    }
-    const key = `${caseId}:${currentAuthor.id}`;
-    if (draftLoadedKeyRef.current === key) return;
-    hydrateDraft(caseId, currentAuthor.id);
-  }, [caseId, open, author?.id, hydrateDraft]);
+    if (!open) setDraftRestoredKey('');
+  }, [open, hydrateKey]);
 
   useEffect(() => {
-    if (!open || !author?.id) return;
-    if (draftLoadedKeyRef.current !== `${caseId}:${author.id}`) return;
-    writeFolderDraft(caseId, author.id, { taskContent, taskAssignee, taskDue, logDate, logContent });
-  }, [open, caseId, author?.id, taskContent, taskAssignee, taskDue, logDate, logContent]);
+    if (!open || !hydrateKey || !folderDraft.loaded || draftRestoredKey !== hydrateKey) return;
+    folderDraft.update({ taskContent, taskAssignee, taskDue, logDate, logContent });
+  }, [open, hydrateKey, folderDraft.loaded, draftRestoredKey, taskContent, taskAssignee, taskDue, logDate, logContent]);
 
   useEffect(() => {
     caseIdRef.current = caseId;
@@ -457,6 +423,12 @@ export const FolderCollabPanel: React.FC<FolderCollabPanelProps> = ({
     if (previousAuthorIdRef.current && previousAuthorIdRef.current !== currentId) {
       // 切人时隔离输入、重试键和迟到响应；旧请求已经按原署名发出。
       resetDraftAndRetries();
+      setTaskContent('');
+      setTaskAssignee('');
+      setTaskDue('');
+      setLogContent('');
+      setLogDate(localToday());
+      setDraftRestoredKey('');
       draftAuthorRef.current = readWorkAuthor();
       readGuard.current.invalidateReads();
     } else if (!previousAuthorIdRef.current) {

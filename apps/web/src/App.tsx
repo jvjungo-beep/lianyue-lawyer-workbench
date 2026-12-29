@@ -1280,11 +1280,12 @@ const Workbench: React.FC = () => {
       const refs = options.referencedDocIds?.length ? [...options.referencedDocIds] :
         here() && skillId === 'doc-deep-read' && selectedDocId ? [selectedDocId] : [];
       const sourceVersions = options.sourceVersions || Object.fromEntries(documents.filter(d => refs.includes(d.id)).map(d => [d.id, d.sha256]));
+      // 与 api.generateEvidenceList 首发载荷保持严格同构：未指定引用文件时省略 documentIds。
       const evidenceRequestBody = kind === 'evidence-list'
         ? {
             operationId,
-            documentIds: [...refs],
             ...(refs.length ? {
+              documentIds: [...refs],
               sourceVersions: refs
                 .map(docId => ({ docId, sha256: sourceVersions[docId] }))
                 .filter((item): item is { docId: string; sha256: string } => typeof item.sha256 === 'string')

@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { CaseLogEntry, ConvertDeadlineToLogResult, DeadlineRecord } from '@litigation/shared';
 import { api } from '../api';
 import { toScheduleIsoDate } from '../scheduleCalendar';
+import { useProtectedDraft } from '../useProtectedDraft';
+import { draftSubjectKey } from '../privateDrafts';
 import {
   buildToLogRequest,
   clearToLogPending,
@@ -61,6 +63,34 @@ export const ToLogConfirmDialog: React.FC<ToLogConfirmDialogProps> = ({
   const [lookup, setLookup] = useState<ToLogLookupView | null>(null);
   const [pending, setPending] = useState<ToLogPendingRecord | null>(() => readToLogPending(ownerKey, caseId, deadline.id));
   const requestIdentity = useRef<{ key: string; operationId: string } | null>(null);
+  const subjectKey = draftSubjectKey({ caseId, deadlineId: deadline.id, formKind: 'to-log', authorId: ownerKey });
+  const toLogDraft = useProtectedDraft({
+    kind: 'to-log-form',
+    subjectKey,
+    editorId: 'to-log-confirm',
+    initialPayload: {
+      intent: initialIntent || (converted ? 'new' : 'default'),
+      date: toScheduleIsoDate(new Date()),
+      content: formatDeadlineAsLogContent(deadline),
+      completeDeadline: true
+    }
+  });
+  const draftRestoredRef = useRef(false);
+  const formTouchedRef = useRef(false);
+  useEffect(() => {
+    if (!toLogDraft.loaded || draftRestoredRef.current) return;
+    draftRestoredRef.current = true;
+    const saved = toLogDraft.payload;
+    if (pending || formTouchedRef.current || toLogDraft.state.localRevision > 0 || toLogDraft.state.savedVersion === 0) return;
+    if (saved.intent === 'default' || saved.intent === 'new') setIntent(saved.intent);
+    if (typeof saved.date === 'string' && saved.date) setDate(saved.date);
+    if (typeof saved.content === 'string') setContent(saved.content);
+    if (typeof saved.completeDeadline === 'boolean') setCompleteDeadline(saved.completeDeadline);
+  }, [toLogDraft.loaded, pending]);
+  useEffect(() => {
+    if (!toLogDraft.loaded || !draftRestoredRef.current || pending || result || lookup?.logSaved) return;
+    toLogDraft.update({ intent, date, content, completeDeadline });
+  }, [toLogDraft.loaded, intent, date, content, completeDeadline, pending, result, lookup?.logSaved]);
 
   const draftKey = useMemo(
     () => JSON.stringify([intent, date, content, completeDeadline, author?.id ?? null, deadline.updatedAt]),
@@ -200,6 +230,7 @@ export const ToLogConfirmDialog: React.FC<ToLogConfirmDialogProps> = ({
       clearToLogPending(ownerKey, caseId, deadline.id);
       setPending(null);
       setResult(res);
+      void toLogDraft.discard().catch(() => undefined);
       onNotify(
         res.completionWarning
           ? `日志已保存；${res.completionWarning}`
@@ -257,6 +288,7 @@ export const ToLogConfirmDialog: React.FC<ToLogConfirmDialogProps> = ({
         await api.clearPendingIntent(pending.operationId, ownerKey).catch(() => undefined);
         clearToLogPending(ownerKey, caseId, deadline.id);
         setPending(null);
+        void toLogDraft.discard().catch(() => undefined);
         onRefreshed?.();
       } else if (view.canRetry) {
         // 只有同主体权威端明确 not_found 才解除 pending；撤权/无权限/网络异常保持锁定。
@@ -311,7 +343,7 @@ export const ToLogConfirmDialog: React.FC<ToLogConfirmDialogProps> = ({
             <button
               type="button"
               disabled={Boolean(pending)}
-              onClick={() => setIntent('new')}
+              onClick={() => { formTouchedRef.current = true; setIntent('new'); }}
               className="rounded border border-amber-300 bg-white px-2 py-1 cursor-pointer disabled:opacity-50"
             >
               另记一条
@@ -330,14 +362,14 @@ export const ToLogConfirmDialog: React.FC<ToLogConfirmDialogProps> = ({
         <div className="grid grid-cols-2 gap-3">
           <label className="text-slate-600">
             日志日期
-            <input type="date" value={date} disabled={Boolean(pending)} onChange={(e) => setDate(e.target.value)} className="mt-1 w-full rounded border border-slate-200 px-2 py-1.5" />
+            <input type="date" value={date} disabled={Boolean(pending)} onChange={(e) => { formTouchedRef.current = true; setDate(e.target.value); }} className="mt-1 w-full rounded border border-slate-200 px-2 py-1.5" />
           </label>
           <label className="flex items-start gap-2 pt-5 text-slate-600 cursor-pointer">
             <input
               type="checkbox"
               checked={completeDeadline}
               disabled={Boolean(pending)}
-              onChange={(e) => setCompleteDeadline(e.target.checked)}
+              onChange={(e) => { formTouchedRef.current = true; setCompleteDeadline(e.target.checked); }}
               className="mt-0.5 accent-[#b42343]"
             />
             <span>同时办结原待办{deadline.status !== 'pending' ? '（原待办已非待办状态）' : ''}</span>
@@ -349,7 +381,7 @@ export const ToLogConfirmDialog: React.FC<ToLogConfirmDialogProps> = ({
             rows={4}
             value={content}
             disabled={Boolean(pending)}
-            onChange={(e) => setContent(e.target.value)}
+            onChange={(e) => { formTouchedRef.current = true; setContent(e.target.value); }}
             className="mt-1 w-full rounded border border-slate-200 px-2.5 py-2 leading-5"
           />
         </label>

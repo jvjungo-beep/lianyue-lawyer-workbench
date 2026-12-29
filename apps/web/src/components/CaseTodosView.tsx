@@ -2,7 +2,7 @@ import { useCopilotDraft } from './CopilotDraft';
 import { filterThreadMessages } from '../chatThreadSelection';
 import { readConversation } from '../caseConversationLoad';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronUp, Loader2, Send, ShieldAlert, Sparkles, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Loader2, Send, ShieldAlert, Sparkles } from 'lucide-react';
 import type { CaseLogEntry, ChatMessageRecord, DeadlineParseResult, DeadlineRecord } from '@litigation/shared';
 import { api } from '../api';
 import { renderMarkdownWithCitationsHtml } from '../chatMarkdown';
@@ -115,18 +115,6 @@ export const CaseTodosView: React.FC<CaseTodosViewProps> = ({
     setToLogTarget(deadline);
   }, [logsReady, onNotify]);
 
-  const handleReject = async (approvalId: string) => {
-    setApprovalStates((prev) => ({ ...prev, [approvalId]: 'rejecting' }));
-    try {
-      await api.rejectAgentApproval(approvalId, '律师取消删除', author?.name || '律师');
-      setApprovalStates((prev) => ({ ...prev, [approvalId]: 'rejected' }));
-      onNotify('已取消删除');
-    } catch (err) {
-      setApprovalStates((prev) => { const c = { ...prev }; delete c[approvalId]; return c; });
-      onNotify(`取消失败：${err instanceof Error ? err.message : String(err)}`);
-    }
-  };
-
   return (
     <div className="flex h-full min-h-0 flex-col overflow-y-auto thin-scroll bg-[#f6f7f9] px-6 py-4">
       <div className="mx-auto w-full max-w-[960px] space-y-3.5">
@@ -236,15 +224,15 @@ export const CaseTodosView: React.FC<CaseTodosViewProps> = ({
                             {state === 'approved' ? <span className="text-emerald-700">已确认并删除</span>
                               : state === 'rejected' ? <span className="text-slate-500">已取消</span>
                                 : (
-                                  <>
-                                    <button type="button" onClick={() => void handleReject(approval.approvalId)} className="btn-secondary flex cursor-pointer items-center gap-1 px-2.5 py-1 text-[11px]"><X className="h-3 w-3" />取消</button>
-                                    <ApprovalTargetReview approvalId={approval.approvalId} decidedBy={author?.name || '律师'} onDecided={async (message) => {
-                                      setApprovalStates((prev) => ({ ...prev, [approval.approvalId]: 'approved' }));
+                                  <ApprovalTargetReview caseId={caseId} approvalId={approval.approvalId} decidedBy={author?.name || '律师'} onDecided={async (message) => {
+                                    const rejected = message.startsWith('已拒绝');
+                                    setApprovalStates((prev) => ({ ...prev, [approval.approvalId]: rejected ? 'rejected' : 'approved' }));
+                                    if (!rejected) {
                                       setLocalRefresh((n) => n + 1);
                                       onDataChanged();
-                                      onNotify('已确认删除并刷新待办事项');
-                                    }} />
-                                  </>
+                                    }
+                                    onNotify(rejected ? '已取消删除' : '已确认删除并刷新待办事项');
+                                  }} />
                                 )}
                           </div>
                         </div>

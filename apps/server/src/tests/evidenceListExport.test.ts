@@ -637,6 +637,29 @@ test('渲染失败只允许显式同号重试，新增案卷不能改变冻结�
   assert.equal(f.records().length, 1);
 });
 
+test('R3-01 默认全量证据生成与冻结载荷同构：省略 documentIds 可按原号重试，空数组按异义/非法拒绝', async t => {
+  const f = await operationFixture('默认全量同构');
+  const mock = t.mock.method(Packer, 'toBuffer', async () => { throw new Error('模拟打包失败'); });
+  const first = await f.post();
+  mock.mock.restore();
+  assert.ok(first.statusCode >= 500);
+  assert.equal(f.row().state, 'not_applied');
+  assert.equal((await f.query()).json().canRetry, true);
+  const conflictRetry = await f.post({ documentIds: [], retryConfirmed: true });
+  assert.equal(conflictRetry.statusCode, 409, conflictRetry.body);
+  assert.equal(conflictRetry.json().code, 'OPERATION_CONFLICT');
+  assert.equal(f.row().attempt, 1);
+  const retry = await f.post({ retryConfirmed: true });
+  assert.equal(retry.statusCode, 200, retry.body);
+  assert.equal(retry.json().state, 'committed');
+  assert.equal(retry.json().receipt.entryCount, 1);
+  assert.equal(f.row().attempt, 2);
+  const fresh = await operationFixture('空选材');
+  const emptySelection = await fresh.post({ documentIds: [] });
+  assert.equal(emptySelection.statusCode, 400, emptySelection.body);
+  assert.equal(fresh.row().state, 'not_applied');
+});
+
 test('证据并发请求只渲染一次，发布前已记录路径、登记号与摘要，发布后登记失败须核对', async t => {
   const f = await operationFixture('登记中断');
   const real = fs.linkSync;

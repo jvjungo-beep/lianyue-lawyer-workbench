@@ -647,7 +647,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
             <button type="button" onClick={() => setSyncNotice('')} className="text-emerald-700 hover:underline cursor-pointer">关闭</button>
           </div>
         )}
-        {error && <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{error}</div>}
+        {error && !data && <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{error}</div>}
         {(schedule.gapNotices.length > 0 || scheduleSourceNotice(sources)) && (
           <div role={loading && !data ? 'status' : 'alert'} className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
             {scheduleSourceNotice(sources) && <div>{scheduleSourceNotice(sources)}</div>}
@@ -859,10 +859,29 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
             {operationError && <div role="alert" className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11.5px] text-rose-700">{operationError}</div>}
             {operationMessage && <div role="status" className="mt-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11.5px] text-emerald-800">{operationMessage}</div>}
 
+            {error && data && (
+              <div
+                role="alert"
+                data-testid="schedule-stale-banner"
+                className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11.5px] text-amber-900"
+              >
+                <span>
+                  读取失败，以下保留上次成功读取的旧日程（{dashboardUpdatedAt ? new Date(dashboardUpdatedAt).toLocaleString('zh-CN', { hour12: false }) : '时间待核实'}）：{error}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void load()}
+                  className="shrink-0 rounded border border-amber-300 bg-white px-2 py-1 text-[11px] cursor-pointer"
+                >
+                  重新读取
+                </button>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 gap-x-6 lg:grid-cols-2">
-              {loading ? (
+              {loading && !data ? (
                 <div className="col-span-full py-10 text-center text-xs text-slate-400">正在读取日程与待办…</div>
-              ) : error ? (
+              ) : error && !data ? (
                 <div className="col-span-full py-10 text-center text-xs text-rose-600">读取失败，请在「更多工具」中刷新重试</div>
               ) : scheduleRows.length === 0 ? (
                 <div className="col-span-full flex flex-col items-center justify-center gap-2 py-10 text-center text-xs text-slate-400">
@@ -878,7 +897,13 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                   )}
                 </div>
               ) : (
-                scheduleRows.map((row) => {
+                <>
+                  {error && data && (
+                    <div className="col-span-full pb-1 text-[10px] text-amber-700" data-schedule-stale="true">
+                      以下为旧成功行，可能不是最新数据
+                    </div>
+                  )}
+                {scheduleRows.map((row) => {
                   if (row.kind === 'standalone') {
                     const todo = row.item;
                     return (
@@ -922,7 +947,8 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                       onError={reportOperationError}
                     />
                   );
-                })
+                })}
+                </>
               )}
             </div>
         </section>

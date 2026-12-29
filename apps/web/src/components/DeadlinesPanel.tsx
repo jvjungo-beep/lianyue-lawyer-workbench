@@ -5,6 +5,8 @@ import { api } from '../api';
 import { deadlineDisplayStatus } from '../deadlineActions';
 import { businessDateOf } from '../scheduleProjection';
 import { DEADLINE_DRAG_MIME } from '../caseWorkspace';
+import { useProtectedDraft } from '../useProtectedDraft';
+import { draftSubjectKey } from '../privateDrafts';
 import { useDeadlineItemActions, type DeadlineRescheduleRequest } from './DeadlineItemActions';
 
 interface DeadlinesPanelProps {
@@ -77,6 +79,34 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [rescheduleRequest, setRescheduleRequest] = useState<({ id: string } & DeadlineRescheduleRequest)>();
   const rescheduleTokenRef = useRef(0);
+  const manualDraft = useProtectedDraft({
+    kind: 'deadline-form',
+    subjectKey: draftSubjectKey({ caseId, formKind: 'manual' }),
+    editorId: 'deadlines-manual',
+    initialPayload: { manual: null }
+  });
+  const manualRestoredRef = useRef(false);
+  const manualRef = useRef(manual);
+  manualRef.current = manual;
+  const previousManualRef = useRef<ManualDraftState | undefined>(undefined);
+  useEffect(() => {
+    if (!manualDraft.loaded || manualRestoredRef.current) return;
+    manualRestoredRef.current = true;
+    const saved = manualDraft.payload.manual as ManualDraftState | null | undefined;
+    if (saved && typeof saved === 'object' && typeof saved.title === 'string'
+      && !manualRef.current && manualDraft.state.savedVersion > 0) {
+      setManual(saved);
+    }
+  }, [manualDraft.loaded, caseId]);
+  useEffect(() => {
+    if (!manualDraft.loaded || !manualRestoredRef.current) return;
+    if (manual === undefined) {
+      if (previousManualRef.current !== undefined) void manualDraft.discard().catch(() => undefined);
+    } else {
+      manualDraft.update({ manual });
+    }
+    previousManualRef.current = manual;
+  }, [manual, manualDraft.loaded]);
 
   const load = async () => {
     const request = ++latestLoad.current;
@@ -101,6 +131,8 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({
     setConvertingId(null);
     setRescheduleRequest(undefined);
     setStatusFilter('all');
+    manualRestoredRef.current = false;
+    setManual(undefined);
   }, [caseId]);
 
   useEffect(() => {
@@ -303,7 +335,7 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({
             <div className="flex shrink-0 items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => setManual({ title: '', eventType: '其他', eventDate: '', eventTime: '' })}
+                onClick={() => setManual(prev => prev ?? { title: '', eventType: '其他', eventDate: '', eventTime: '' })}
                 className="btn-secondary px-2.5 py-1 text-xs cursor-pointer"
               >
                 + 新增待办
@@ -330,7 +362,7 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({
               <p className="text-xs text-slate-500 mt-0.5">点待办上的「记为日志」图标即可记入办案日志，或用上方 AI 副驾驶批量处理</p>
             </div>
             <div className="flex items-center gap-2">
-              <button type="button" onClick={() => setManual({ title: '', eventType: '其他', eventDate: '', eventTime: '' })} className="btn-secondary px-3 py-1.5 text-xs cursor-pointer">+ 新增待办</button>
+              <button type="button" onClick={() => setManual(prev => prev ?? { title: '', eventType: '其他', eventDate: '', eventTime: '' })} className="btn-secondary px-3 py-1.5 text-xs cursor-pointer">+ 新增待办</button>
               <button type="button" onClick={() => void load()} title="刷新节点" className="p-2 rounded border border-slate-200 bg-white cursor-pointer">
                 <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               </button>

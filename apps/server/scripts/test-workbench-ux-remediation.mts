@@ -35,8 +35,9 @@ const { resetWorkbenchSessionForTest } = await import('../src/workbenchSession.j
 const { withAgentApproval } = await import('../src/agentApprovals.js');
 const { registerAllAgentExecutors } = await import('../src/agentApprovalExecutors.js');
 const { createDeadline } = await import('../src/workflowService.js');
-const { getCaseRow, upsertDocument } = await import('../src/db.js');
+const { getCaseRow, upsertDocument, insertChatMessage } = await import('../src/db.js');
 const { OUR_EVIDENCE_FOLDER } = await import('../src/evidenceListRules.js');
+const { Packer } = await import('docx');
 const workspace = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const chromePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 if (!fs.existsSync(chromePath)) throw new Error(`未找到隔离测试 Chrome：${chromePath}`);
@@ -128,6 +129,8 @@ async function run(): Promise<void> {
   await page.getByRole('button', { name: '添加案件', exact: true }).waitFor();
   const caseA = await createCase(page, '虚构甲案', 'ux-case-a');
   const caseB = await createCase(page, '虚构乙案', 'ux-case-b');
+  const caseC = await createCase(page, '虚构丙案', 'ux-case-c');
+  const caseD = await createCase(page, '虚构丁案', 'ux-case-d');
   await page.reload({ waitUntil: 'domcontentloaded' });
   await enterCase(page, '虚构甲案');
 
@@ -397,6 +400,299 @@ async function run(): Promise<void> {
     await page.getByRole('button', { name: '编辑文本', exact: true }).click();
     await page.waitForFunction(() => (document.querySelector('textarea[aria-label="纯文本编辑"]') as HTMLTextAreaElement).value.includes('第三行修正'));
     record('03', 'passed', 'TXT 未保存修改经保存并继续后离开，重开正文一致且原件有备份');
+
+    // R3-01：默认全量生成证据清单载荷省略 documentIds；渲染失败核实后按原号同构重试成功
+    const seedEvidence = (caseId: string, docId: string, fileName: string) => {
+      const rootPath = getCaseRow(caseId)!.rootPath;
+      const relative = `${OUR_EVIDENCE_FOLDER}/${fileName}`;
+      const absolute = path.join(rootPath, relative);
+      fs.mkdirSync(path.dirname(absolute), { recursive: true });
+      fs.writeFileSync(absolute, '虚构证据正文-' + fileName);
+      const bytes = fs.readFileSync(absolute);
+      upsertDocument({
+        id: docId, caseId, folderPath: OUR_EVIDENCE_FOLDER, fileName, originalFileName: fileName,
+        relPath: relative, ext: '.txt', mimeType: 'text/plain', sizeBytes: bytes.length,
+        sha256: createHash('sha256').update(bytes).digest('hex'), pageCount: 1,
+        parseStatus: 'ready', docType: '其他', partyRole: 'ours', needsReview: false,
+        createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
+      } as any);
+      return absolute;
+    };
+    seedEvidence(caseC, 'doc-ux-evidence-c', '丙案虚构证据.txt');
+    seedEvidence(caseD, 'doc-ux-evidence-d', '丁案虚构证据.txt');
+    await page.getByRole('button', { name: '工作台', exact: true }).first().click();
+    await enterCase(page, '虚构丙案');
+    await page.route(`**/api/cases/${caseC}/route-command`, async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ kind: 'artifact', action: 'evidence-list', reason: 'R3-01证据分流' }) });
+    });
+    const r301Bodies: Array<Record<string, unknown>> = [];
+    await page.route(`**/api/cases/${caseC}/export/evidence-list`, async (route) => {
+      if (route.request().method() === 'POST') r301Bodies.push(route.request().postDataJSON() as Record<string, unknown>);
+      await route.continue();
+    });
+    const originalToBuffer = Packer.toBuffer;
+    const packer = Packer as unknown as { toBuffer: typeof Packer.toBuffer };
+    packer.toBuffer = async () => { throw new Error('R3-01 模拟渲染失败'); };
+    try {
+      await page.getByRole('button', { name: '生成证据目录', exact: true }).click();
+      const replacePrefill301 = page.getByRole('button', { name: '替换原文', exact: true });
+      if (await replacePrefill301.count()) {
+        page.once('dialog', (dialog) => { void dialog.accept(); });
+        await replacePrefill301.click();
+      }
+      await page.getByRole('button', { name: '发送', exact: true }).click();
+      const receiptSection301 = page.locator('section[aria-label="证据清单回执"]');
+      await receiptSection301.getByRole('button', { name: '核实结果', exact: true }).waitFor();
+    } finally {
+      packer.toBuffer = originalToBuffer;
+    }
+    assert.ok(r301Bodies.length >= 1);
+    assert.equal(Object.hasOwn(r301Bodies[0], 'documentIds'), false, '首发请求不应携带 documentIds');
+    const firstOp301 = String(r301Bodies[0].operationId || '');
+    assert.ok(firstOp301);
+    const pending301 = await (await page.request.get(`${baseUrl}/api/cases/${caseC}/export/evidence-list/operations/${firstOp301}`, { headers: csrfHeaders })).json();
+    assert.equal(pending301.state, 'not_applied');
+    const receiptSection301 = page.locator('section[aria-label="证据清单回执"]');
+    await receiptSection301.getByRole('button', { name: '核实结果', exact: true }).click();
+    await receiptSection301.getByRole('button', { name: '按原请求重试', exact: true }).waitFor();
+    await receiptSection301.getByRole('button', { name: '按原请求重试', exact: true }).click();
+    await receiptSection301.getByRole('button', { name: '查看原文件', exact: true }).waitFor();
+    assert.equal(r301Bodies.length, 2);
+    assert.equal(Object.hasOwn(r301Bodies[1], 'documentIds'), false, '重试请求必须与首发同构省略 documentIds');
+    assert.equal(r301Bodies[1].retryConfirmed, true);
+    assert.equal(r301Bodies[1].operationId, firstOp301);
+    const committed301 = await (await page.request.get(`${baseUrl}/api/cases/${caseC}/export/evidence-list/operations/${firstOp301}`, { headers: csrfHeaders })).json();
+    assert.equal(committed301.state, 'committed');
+    await page.unroute(`**/api/cases/${caseC}/export/evidence-list`);
+    record('R3-01', 'passed', '默认生成省略 documentIds，渲染失败核实后按原号同构重试 200 并展示回执');
+
+    // R3-02：服务端已提交但浏览器 502 断回包，刷新后恢复回执且不重复 POST
+    await page.getByRole('button', { name: '工作台', exact: true }).first().click();
+    await enterCase(page, '虚构丁案');
+    await page.route(`**/api/cases/${caseD}/route-command`, async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ kind: 'artifact', action: 'evidence-list', reason: 'R3-02证据分流' }) });
+    });
+    let r302Posts = 0;
+    let r302OperationId = '';
+    await page.route(`**/api/cases/${caseD}/export/evidence-list`, async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      r302Posts += 1;
+      const body = route.request().postDataJSON() as Record<string, unknown>;
+      r302OperationId = String(body.operationId || r302OperationId);
+      const response = await route.fetch();
+      assert.equal(response.status(), 200);
+      await route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ code: 'SIMULATED_DISCONNECT', error: '模拟断回包' }) });
+    });
+    await page.getByRole('button', { name: '生成证据目录', exact: true }).click();
+    const replacePrefill302 = page.getByRole('button', { name: '替换原文', exact: true });
+    if (await replacePrefill302.count()) {
+      page.once('dialog', (dialog) => { void dialog.accept(); });
+      await replacePrefill302.click();
+    }
+    await page.getByRole('button', { name: '发送', exact: true }).click();
+    for (let i = 0; i < 100 && r302Posts === 0; i += 1) await page.waitForTimeout(50);
+    assert.equal(r302Posts, 1);
+    assert.ok(r302OperationId);
+    await page.locator('section[aria-label="证据清单回执"]').getByRole('button', { name: '核实结果', exact: true }).waitFor();
+    const committed302 = await (await page.request.get(`${baseUrl}/api/cases/${caseD}/export/evidence-list/operations/${r302OperationId}`, { headers: csrfHeaders })).json();
+    assert.equal(committed302.state, 'committed');
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await enterCase(page, '虚构丁案');
+    const receiptSection302 = page.locator('section[aria-label="证据清单回执"]');
+    await receiptSection302.getByRole('button', { name: '查看原文件', exact: true }).waitFor();
+    assert.equal(r302Posts, 1, '刷新恢复回执不得重复 POST');
+    await page.locator('[aria-label="已提交的请求"]').getByText(/证据清单已生成/).first().waitFor();
+    record('R3-02', 'passed', '断回包刷新后回填权威回执并显示查看原文件，无重复 POST');
+
+    // R3-03：证据回执卡关闭持久化不复活；普通失败卡确认放弃后刷新不复活
+    const closeEvidence = page.locator('[aria-label="已提交的请求"]').getByRole('button', { name: '关闭', exact: true }).first();
+    await closeEvidence.waitFor();
+    await closeEvidence.click();
+    await page.locator('section[aria-label="证据清单回执"]').waitFor({ state: 'detached' });
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await enterCase(page, '虚构丁案');
+    assert.equal(await page.locator('section[aria-label="证据清单回执"]').count(), 0, '已关闭证据回执卡刷新后不得复活');
+    await page.unroute(`**/api/cases/${caseD}/export/evidence-list`);
+    await page.route(`**/api/cases/${caseD}/route-command`, async (route) => {
+      await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ code: 'SIMULATED_ROUTE_DOWN', error: '模拟分流失败' }) });
+    });
+    const inputD = page.getByRole('textbox', { name: '直接说出要办理的事项', exact: true });
+    await inputD.fill('普通失败关闭合成');
+    await inputD.press('Enter');
+    const failedCards = page.locator('[aria-label="已提交的请求"]');
+    const failedCard = failedCards.locator('> div').filter({ hasText: '普通失败关闭合成' }).first();
+    await failedCard.waitFor();
+    await failedCard.getByRole('button', { name: '关闭', exact: true }).click();
+    await failedCard.getByRole('button', { name: '确认放弃', exact: true }).click();
+    await failedCard.waitFor({ state: 'detached' });
+    await page.unroute(`**/api/cases/${caseD}/route-command`);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await enterCase(page, '虚构丁案');
+    if (await failedCards.count()) {
+      assert.equal(await failedCards.getByText('普通失败关闭合成', { exact: false }).count(), 0, '已确认放弃的失败卡刷新后不得复活');
+    }
+    record('R3-03', 'passed', '证据回执卡与普通失败卡关闭均持久化结算，刷新不复活');
+
+    // R3-04：甲案内联审批卡片指向乙案审批单时必须阻断并提示跨案
+    const crossDeadline = createDeadline({ caseId: caseB, eventType: '其他', title: 'R3-04跨案审批合成节点', eventDate: '2026-12-29' });
+    let crossApprovalId = '';
+    try {
+      await withAgentApproval({ tool: 'delete_deadline', sessionKind: 'mcp', sessionKey: caseB, args: { deadlineId: crossDeadline.id, expectedUpdatedAt: crossDeadline.updatedAt } });
+    } catch (error) {
+      crossApprovalId = String((error as { approvalId?: string }).approvalId || '');
+    }
+    assert.ok(crossApprovalId);
+    insertChatMessage({
+      id: `msg-${crypto.randomUUID()}`, caseId: caseA, channel: 'todos_logs', threadId: 'default', role: 'assistant',
+      content: '跨案审批内联卡合成消息', metadata: { pendingApprovals: [{ approvalId: crossApprovalId, summary: '跨案审批测试' }] },
+      createdAt: new Date().toISOString()
+    } as any);
+    await page.getByRole('button', { name: '工作台', exact: true }).first().click();
+    await enterCase(page, '虚构甲案');
+    await page.getByRole('tab', { name: /^待办事项/ }).click();
+    await page.getByRole('button', { name: /记录 \(/ }).click();
+    const inlineApproval = page.getByTestId(`inline-approval-${crossApprovalId}`);
+    await inlineApproval.waitFor();
+    assert.equal(await inlineApproval.getByRole('button', { name: '取消', exact: true }).count(), 0, '外层未核对的直拒按钮必须移除');
+    await inlineApproval.getByRole('button', { name: '核对对象', exact: true }).click();
+    await inlineApproval.getByText(/审批对象与当前案件不一致/).waitFor();
+    assert.equal(await inlineApproval.getByRole('button', { name: /确认删除/ }).count(), 0);
+    record('R3-04', 'passed', '内联审批补传 caseId，跨案对象被阻断且外层直拒按钮已移除');
+
+    // R3-05：看板 503 刷新保留旧成功行并标旧；403 刷新立即清空旧行
+    createDeadline({ caseId: caseD, eventType: '开庭', title: 'R3-05今日庭审合成事项', eventDate: '2026-12-29' });
+    await page.getByRole('button', { name: '工作台', exact: true }).first().click();
+    await page.locator('#schedule-overview').getByText('R3-05今日庭审合成事项', { exact: false }).waitFor();
+    const rowsBefore503 = await page.locator('#schedule-overview [data-dashboard-deadline-id]').count();
+    assert.ok(rowsBefore503 >= 1);
+    await page.route('**/api/dashboard', async (route) => {
+      await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ code: 'DASHBOARD_UNAVAILABLE', error: '模拟看板读取失败' }) });
+    });
+    await page.getByRole('button', { name: '更多工具', exact: true }).click();
+    await page.getByRole('button', { name: '刷新工作台数据', exact: true }).click();
+    await page.getByTestId('schedule-stale-banner').waitFor();
+    assert.ok(await page.locator('#schedule-overview').getByText('R3-05今日庭审合成事项', { exact: false }).count() >= 1);
+    assert.ok(await page.locator('#schedule-overview [data-dashboard-deadline-id]').count() >= rowsBefore503);
+    assert.equal(await page.locator('#schedule-overview').getByText('读取失败，请在「更多工具」中刷新重试', { exact: true }).count(), 0);
+    await page.unroute('**/api/dashboard');
+    await page.getByTestId('schedule-stale-banner').getByRole('button', { name: '重新读取', exact: true }).click();
+    await page.getByTestId('schedule-stale-banner').waitFor({ state: 'detached' });
+    assert.ok(await page.locator('#schedule-overview [data-dashboard-deadline-id]').count() >= rowsBefore503);
+    await page.route('**/api/dashboard', async (route) => {
+      await route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ code: 'WORKBENCH_SESSION_REQUIRED', error: '模拟无权读取' }) });
+    });
+    await page.getByRole('button', { name: '更多工具', exact: true }).click();
+    await page.getByRole('button', { name: '刷新工作台数据', exact: true }).click();
+    await page.locator('#schedule-overview').getByText('读取失败，请在「更多工具」中刷新重试', { exact: true }).waitFor();
+    assert.equal(await page.locator('#schedule-overview [data-dashboard-deadline-id]').count(), 0);
+    assert.equal(await page.getByTestId('schedule-stale-banner').count(), 0);
+    await page.unroute('**/api/dashboard');
+    await page.getByRole('button', { name: '更多工具', exact: true }).click();
+    await page.getByRole('button', { name: '刷新工作台数据', exact: true }).click();
+    await page.locator('#schedule-overview').getByText('R3-05今日庭审合成事项', { exact: false }).waitFor();
+    record('R3-05', 'passed', '503 刷新保留旧成功行并显示陈旧告警，403 刷新清空旧行');
+
+    // R3-06：文件夹协作草稿改用私有草稿层，localStorage 不含草稿正文，刷新按署名恢复
+    await page.evaluate(() => {
+      window.localStorage.setItem('litigation.work-author.v1', JSON.stringify({ id: 'law-ag-1', name: '张律师' }));
+      window.dispatchEvent(new CustomEvent('litigation:work-author-changed'));
+    });
+    await enterCase(page, '虚构甲案');
+    await page.getByRole('tab', { name: /^待办事项/ }).click();
+    await page.getByRole('button', { name: '文件夹协作', exact: true }).click();
+    await page.getByRole('dialog', { name: '文件夹协作' }).waitFor();
+    const taskTextarea = page.getByLabel('任务内容', { exact: true });
+    await page.waitForFunction(() => {
+      const el = document.querySelector('textarea[aria-label="任务内容"]') as HTMLTextAreaElement | null;
+      return !!el && !el.disabled;
+    });
+    const folderSecret = '涉密文件夹协作草稿内容-ABC123';
+    await taskTextarea.fill(folderSecret);
+    await page.waitForTimeout(800);
+    const localStorageHasSecret = await page.evaluate((secret) =>
+      Object.keys(window.localStorage).some((key) => (window.localStorage.getItem(key) || '').includes(secret)), folderSecret);
+    assert.equal(localStorageHasSecret, false, 'localStorage 不得包含文件夹协作草稿正文');
+    const r306Headers = { ...csrfHeaders, 'X-Litigation-Work-Author': 'law-ag-1' };
+    const draftList306 = await (await page.request.get(`${baseUrl}/api/workbench/drafts?kind=folder-collab`, { headers: r306Headers })).json();
+    assert.ok(draftList306.items.length >= 1, JSON.stringify(draftList306));
+    const draftDetail306 = await (await page.request.get(`${baseUrl}/api/workbench/drafts/${draftList306.items[0].draftId}`, { headers: r306Headers })).json();
+    assert.equal(draftDetail306.draft.payload.taskContent, folderSecret);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await enterCase(page, '虚构甲案');
+    await page.getByRole('tab', { name: /^待办事项/ }).click();
+    await page.getByRole('button', { name: '文件夹协作', exact: true }).click();
+    await page.waitForFunction((secret) => {
+      const el = document.querySelector('textarea[aria-label="任务内容"]') as HTMLTextAreaElement | null;
+      return !!el && el.value === secret;
+    }, folderSecret);
+    await page.evaluate(() => {
+      window.localStorage.setItem('litigation.work-author.v1', JSON.stringify({ id: 'law-ag-2', name: '李律师' }));
+      window.dispatchEvent(new CustomEvent('litigation:work-author-changed'));
+    });
+    await page.getByRole('button', { name: '添加案件', exact: true }).waitFor();
+    await enterCase(page, '虚构甲案');
+    await page.getByRole('tab', { name: /^待办事项/ }).click();
+    await page.getByRole('button', { name: '文件夹协作', exact: true }).click();
+    await page.waitForFunction((secret) => {
+      const el = document.querySelector('textarea[aria-label="任务内容"]') as HTMLTextAreaElement | null;
+      return !!el && !el.disabled && el.value !== secret;
+    }, folderSecret);
+    const localStorageHasSecret2 = await page.evaluate((secret) =>
+      Object.keys(window.localStorage).some((key) => (window.localStorage.getItem(key) || '').includes(secret)), folderSecret);
+    assert.equal(localStorageHasSecret2, false);
+    await page.getByRole('button', { name: '关闭文件夹协作', exact: true }).click();
+    await page.evaluate(() => {
+      window.localStorage.removeItem('litigation.work-author.v1');
+      window.dispatchEvent(new CustomEvent('litigation:work-author-changed'));
+    });
+    record('R3-06', 'passed', '文件夹协作草稿不写 localStorage，刷新后由 /api/workbench/drafts 按署名恢复，切换署名不可见');
+
+    // R3-07（附加）：待办手工新增、办理备注、转日志确认表单草稿刷新恢复
+    await page.getByRole('button', { name: '添加案件', exact: true }).waitFor();
+    await enterCase(page, '虚构丁案');
+    await page.getByRole('tab', { name: /^待办事项/ }).click();
+    const deadlineCard = page.locator('section[data-deadline-id]').filter({ hasText: 'R3-05今日庭审合成事项' }).first();
+    await deadlineCard.waitFor();
+    await page.getByRole('button', { name: '+ 新增待办', exact: true }).click();
+    const manualForm = page.locator('form').filter({ hasText: '确认写入' }).first();
+    await manualForm.locator('input').first().fill('R3-07手工草稿事项');
+    await page.waitForTimeout(600);
+    await deadlineCard.locator('[data-deadline-action="more"]').click();
+    const morePanel = deadlineCard.locator('[data-deadline-panel="more"]');
+    await morePanel.getByPlaceholder('办理备注（可选，不填也可直接点上方「办结」）').fill('R3-07办理备注草稿');
+    await page.waitForTimeout(600);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await enterCase(page, '虚构丁案');
+    await page.getByRole('tab', { name: /^待办事项/ }).click();
+    await page.waitForFunction(() => {
+      const form = Array.from(document.querySelectorAll('form')).find((item) => item.textContent?.includes('确认写入'));
+      const input = form?.querySelector('input') as HTMLInputElement | null;
+      return !!input && input.value === 'R3-07手工草稿事项';
+    });
+    const deadlineCard2 = page.locator('section[data-deadline-id]').filter({ hasText: 'R3-05今日庭审合成事项' }).first();
+    await deadlineCard2.locator('[data-deadline-action="more"]').click();
+    const morePanel2 = deadlineCard2.locator('[data-deadline-panel="more"]');
+    await morePanel2.waitFor();
+    await page.waitForFunction(() => {
+      const el = document.querySelector('textarea[placeholder^="办理备注"]') as HTMLTextAreaElement | null;
+      return !!el && el.value === 'R3-07办理备注草稿';
+    });
+    await deadlineCard2.locator('[data-deadline-action="log"]').click();
+    const toLogDialog = page.getByRole('dialog', { name: '记为日志确认' });
+    await toLogDialog.waitFor();
+    await toLogDialog.locator('textarea').fill('R3-07转日志草稿正文-XYZ');
+    await page.waitForTimeout(600);
+    await toLogDialog.getByRole('button', { name: '关闭', exact: true }).click();
+    await deadlineCard2.locator('[data-deadline-action="log"]').click();
+    await toLogDialog.waitFor();
+    await page.waitForFunction(() => {
+      const dialog = document.querySelector('[role="dialog"][aria-label="记为日志确认"]');
+      const textarea = dialog?.querySelector('textarea') as HTMLTextAreaElement | null;
+      return !!textarea && textarea.value === 'R3-07转日志草稿正文-XYZ';
+    });
+    await toLogDialog.getByRole('button', { name: '关闭', exact: true }).click();
+    record('R3-07', 'passed', '手工新增、办理备注与转日志确认草稿刷新/重开后恢复');
+
     assert.deepEqual(errors, []);
   } catch (error) {
     record('C1/D1', 'failed', error instanceof Error ? error.message : String(error));

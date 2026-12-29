@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { freezeCommand } from './caseCommandController';
+import { retryEvidenceList, verifyEvidenceReceipt } from './commandReceipt';
 
 const read = (path: string) => fs.readFileSync(new URL(path, import.meta.url), 'utf8');
 
@@ -26,17 +27,39 @@ test('团队任务重试前修改表单会作废旧原请求，不会以旧正�
   assert.match(page, /onChange=\{\(e\) => \{ invalidateCreateRetry\(\); setNewContent\(e\.target\.value\); \}\}/);
 });
 
-test('文件夹协作草稿按案件+署名本机保存，读取失败锁写且 403 清旧内容', () => {
+test('文件夹协作草稿迁移到私有草稿层，不在 localStorage 保存草稿正文，读取失败锁写且 403 清旧内容', () => {
   const panel = read('./components/FolderCollabPanel.tsx');
-  assert.match(panel, /folderDraftKey\(caseId: string, authorId: string\)/);
-  assert.match(panel, /readFolderDraft\(targetCaseId, authorId\)/);
-  assert.match(panel, /writeFolderDraft\(caseId, author\.id/);
+  assert.match(panel, /useProtectedDraft/);
+  assert.match(panel, /kind: 'folder-collab'/);
+  assert.doesNotMatch(panel, /window\.localStorage/);
   assert.match(panel, /const canWrite = Boolean\(snapshot && !blockedReason && !readError && !loading\)/);
   assert.match(panel, /status === 401 \|\| status === 403/);
   assert.match(panel, /已暂停写入/);
   // 根版本变化只隔离旧 base/重试，不清空用户输入
   const isolate = panel.slice(panel.indexOf('const isolateDraftForRootChange'), panel.indexOf('const load = useCallback'));
   assert.doesNotMatch(isolate, /setTaskContent\(''\)|setLogContent\(''\)/);
+});
+
+test('R3-01 默认全量证据请求省略 documentIds，冻结快照可通过同构核实并按原号重试', async () => {
+  const frozen = freezeCommand({
+    operationId: 'op-default', caseId: 'case-a', threadId: 'default', originTab: 'assistant',
+    text: '生成证据清单', rawInput: '生成证据清单', referencedDocIds: [],
+    draftVersion: 1, draftId: 'draft-a', phase: 'routed', kind: 'evidence-list',
+    requestBody: { operationId: 'op-default' }
+  });
+  assert.deepEqual(frozen.requestBody, { operationId: 'op-default' });
+  assert.equal('documentIds' in (frozen.requestBody || {}), false);
+  const lookup = { kind: 'evidence-list' as const, caseId: 'case-a', operationId: 'op-default', requestBody: frozen.requestBody };
+  const pending = { state: 'not_applied', caseId: 'case-a', operationId: 'op-default', canRetry: true };
+  const verified = verifyEvidenceReceipt(lookup, pending);
+  assert.equal(verified.state, 'not_applied');
+  assert.equal(verified.canRetry, true);
+  let captured: { caseId: string; documentIds?: string[]; operationId?: string; retryConfirmed?: boolean } | undefined;
+  await retryEvidenceList(lookup, verified, (async (caseId: string, documentIds?: string[], operationId?: string, _sourceVersions?: unknown, retryConfirmed?: boolean) => {
+    captured = { caseId, documentIds, operationId, retryConfirmed };
+    return {} as never;
+  }));
+  assert.deepEqual(captured, { caseId: 'case-a', documentIds: undefined, operationId: 'op-default', retryConfirmed: true });
 });
 
 test('单条移除、失败卡关闭、AI 候选放弃均需二次确认', () => {

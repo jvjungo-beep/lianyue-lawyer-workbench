@@ -2,7 +2,7 @@ import { useCopilotDraft } from './CopilotDraft';
 import { filterThreadMessages } from '../chatThreadSelection';
 import { readConversation } from '../caseConversationLoad';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, Loader2, Send, ShieldAlert, X } from 'lucide-react';
+import { Check, Loader2, Send, ShieldAlert } from 'lucide-react';
 import type { CaseLogEntry, ChatMessageRecord, ChatThreadRecord, LogExportPreview } from '@litigation/shared';
 import type { CaseLogView } from '../caseLogTeam';
 import { api } from '../api';
@@ -206,18 +206,6 @@ export const CaseLogsView: React.FC<CaseLogsViewProps> = ({
     }
   };
 
-  const handleReject = async (approvalId: string) => {
-    setApprovalStates((prev) => ({ ...prev, [approvalId]: 'rejecting' }));
-    try {
-      await api.rejectAgentApproval(approvalId, '律师取消删除', author?.name || '律师');
-      setApprovalStates((prev) => ({ ...prev, [approvalId]: 'rejected' }));
-      onNotify('已取消删除');
-    } catch (err) {
-      setApprovalStates((prev) => { const c = { ...prev }; delete c[approvalId]; return c; });
-      onNotify(`取消失败：${err instanceof Error ? err.message : String(err)}`);
-    }
-  };
-
   const activeThread = threads.find((t) => t.id === activeThreadId);
 
   return (
@@ -296,15 +284,15 @@ export const CaseLogsView: React.FC<CaseLogsViewProps> = ({
                           {state === 'approved' ? <span className="text-emerald-700">已确认并删除</span>
                             : state === 'rejected' ? <span className="text-slate-500">已取消</span>
                               : (
-                                <>
-                                  <button type="button" onClick={() => void handleReject(approval.approvalId)} className="btn-secondary flex cursor-pointer items-center gap-1 px-2.5 py-1 text-[11px]"><X className="h-3 w-3" />取消</button>
-                                  <ApprovalTargetReview approvalId={approval.approvalId} decidedBy={author?.name || '律师'} onDecided={async (message) => {
-                                    setApprovalStates((prev) => ({ ...prev, [approval.approvalId]: 'approved' }));
+                                <ApprovalTargetReview caseId={caseId} approvalId={approval.approvalId} decidedBy={author?.name || '律师'} onDecided={async (message) => {
+                                  const rejected = message.startsWith('已拒绝');
+                                  setApprovalStates((prev) => ({ ...prev, [approval.approvalId]: rejected ? 'rejected' : 'approved' }));
+                                  if (!rejected) {
                                     setLocalRefresh((n) => n + 1);
                                     onDataChanged();
-                                    onNotify(message);
-                                  }} />
-                                </>
+                                  }
+                                  onNotify(message);
+                                }} />
                               )}
                         </div>
                       </div>

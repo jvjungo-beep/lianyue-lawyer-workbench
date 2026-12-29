@@ -10,6 +10,8 @@ import {
   type DeadlineActionVerb
 } from '../deadlineActions';
 import { DeadlineEditorModal } from './DeadlineEditorModal';
+import { useProtectedDraft } from '../useProtectedDraft';
+import { draftSubjectKey } from '../privateDrafts';
 import { buildDeadlineCompletion, deadlineCompletionReceiptMessage, isDeadlineCompletionReceiptVerified, type DeadlineCompletionReceipt } from '../deadlineCompletion';
 
 type ActionPanel = 'reschedule' | 'more' | 'delete' | 'restore';
@@ -73,6 +75,65 @@ export function useDeadlineItemActions(
   const nextDateRef = useRef<HTMLInputElement>(null);
   const moreCompleteButtonRef = useRef<HTMLButtonElement>(null);
   const completionOperationRef = useRef<{ key: string; operationId: string; nextRequested: boolean } | null>(null);
+  const rescheduleDraft = useProtectedDraft({
+    kind: 'deadline-form',
+    subjectKey: draftSubjectKey({ caseId: deadline.caseId, deadlineId: deadline.id, formKind: 'reschedule' }),
+    editorId: 'deadline-reschedule',
+    initialPayload: { date: reschedule.date, time: reschedule.time },
+    enabled: panel === 'reschedule'
+  });
+  const moreDraft = useProtectedDraft({
+    kind: 'deadline-form',
+    subjectKey: draftSubjectKey({ caseId: deadline.caseId, deadlineId: deadline.id, formKind: 'actions' }),
+    editorId: 'deadline-actions',
+    initialPayload: { resultDraft, nextTitle: nextDraft.title, nextEventDate: nextDraft.eventDate },
+    enabled: panel === 'more'
+  });
+  const rescheduleRestoredRef = useRef(false);
+  const moreRestoredRef = useRef(false);
+  const rescheduleTouchedRef = useRef(false);
+  const moreTouchedRef = useRef(false);
+  useEffect(() => {
+    if (panel !== 'reschedule') {
+      rescheduleRestoredRef.current = false;
+      rescheduleTouchedRef.current = false;
+      return;
+    }
+    if (!rescheduleDraft.loaded || rescheduleRestoredRef.current) return;
+    rescheduleRestoredRef.current = true;
+    if (rescheduleTouchedRef.current || rescheduleDraft.state.localRevision > 0 || rescheduleDraft.state.savedVersion === 0) return;
+    const saved = rescheduleDraft.payload;
+    setReschedule(prev => ({
+      date: typeof saved.date === 'string' && saved.date ? saved.date : prev.date,
+      time: typeof saved.time === 'string' ? saved.time : prev.time
+    }));
+  }, [panel, rescheduleDraft.loaded, deadline.id]);
+  useEffect(() => {
+    if (panel === 'reschedule' && rescheduleDraft.loaded && rescheduleRestoredRef.current && rescheduleTouchedRef.current) {
+      rescheduleDraft.update({ date: reschedule.date, time: reschedule.time });
+    }
+  }, [panel, rescheduleDraft.loaded, reschedule.date, reschedule.time]);
+  useEffect(() => {
+    if (panel !== 'more') {
+      moreRestoredRef.current = false;
+      moreTouchedRef.current = false;
+      return;
+    }
+    if (!moreDraft.loaded || moreRestoredRef.current) return;
+    moreRestoredRef.current = true;
+    if (moreTouchedRef.current || moreDraft.state.localRevision > 0 || moreDraft.state.savedVersion === 0) return;
+    const saved = moreDraft.payload;
+    setResultDraft(typeof saved.resultDraft === 'string' ? saved.resultDraft : '');
+    setNextDraft({
+      title: typeof saved.nextTitle === 'string' ? saved.nextTitle : '',
+      eventDate: typeof saved.nextEventDate === 'string' ? saved.nextEventDate : ''
+    });
+  }, [panel, moreDraft.loaded, deadline.id]);
+  useEffect(() => {
+    if (panel === 'more' && moreDraft.loaded && moreRestoredRef.current && moreTouchedRef.current) {
+      moreDraft.update({ resultDraft, nextTitle: nextDraft.title, nextEventDate: nextDraft.eventDate });
+    }
+  }, [panel, moreDraft.loaded, resultDraft, nextDraft.title, nextDraft.eventDate]);
 
   const callbacksRef = useRef({ onChanged: options.onChanged, onNotify: options.onNotify, onError: options.onError });
   callbacksRef.current = { onChanged: options.onChanged, onNotify: options.onNotify, onError: options.onError };
@@ -103,6 +164,7 @@ export function useDeadlineItemActions(
   useEffect(() => {
     if (!rescheduleRequest) return;
     if (deadline.status !== 'pending' || shared) return;
+    rescheduleTouchedRef.current = true;
     setReschedule({ date: rescheduleRequest.date, time: rescheduleRequest.time });
     setPanel('reschedule');
   }, [rescheduleToken]);
@@ -148,6 +210,7 @@ export function useDeadlineItemActions(
     setPanel(null);
     setResultDraft('');
     setNextDraft({ title: '', eventDate: '' });
+    void moreDraft.discard().catch(() => undefined);
     completionOperationRef.current = null;
     setCompletionVerification(null);
     try {
@@ -243,6 +306,7 @@ export function useDeadlineItemActions(
       try {
         await api.rescheduleDeadline(deadline.id, reschedule.date, reschedule.time, deadline.updatedAt);
         setPanel(null);
+        void rescheduleDraft.discard().catch(() => undefined);
         callbacksRef.current.onNotify('节点日期已更新');
         await callbacksRef.current.onChanged();
       } catch (error) {
@@ -260,6 +324,9 @@ export function useDeadlineItemActions(
           expectedUpdatedAt: deadline.updatedAt
         });
         setPanel(null);
+        setResultDraft('');
+        setNextDraft({ title: '', eventDate: '' });
+        void moreDraft.discard().catch(() => undefined);
         callbacksRef.current.onNotify('节点已取消');
         await callbacksRef.current.onChanged();
       } catch (error) {
@@ -458,14 +525,14 @@ export function useDeadlineItemActions(
             aria-label="新日期"
             type="date"
             value={reschedule.date}
-            onChange={(event) => setReschedule((prev) => ({ ...prev, date: event.target.value }))}
+            onChange={(event) => { rescheduleTouchedRef.current = true; setReschedule((prev) => ({ ...prev, date: event.target.value })); }}
             className="field-control"
           />
           <input
             aria-label="新时间"
             type="time"
             value={reschedule.time}
-            onChange={(event) => setReschedule((prev) => ({ ...prev, time: event.target.value }))}
+            onChange={(event) => { rescheduleTouchedRef.current = true; setReschedule((prev) => ({ ...prev, time: event.target.value })); }}
             className="field-control"
           />
           <button
@@ -491,7 +558,7 @@ export function useDeadlineItemActions(
         <div className="space-y-2 border-t border-slate-100 pt-2.5" data-deadline-panel="more">
           <textarea
             value={resultDraft}
-            onChange={(event) => setResultDraft(event.target.value)}
+            onChange={(event) => { moreTouchedRef.current = true; setResultDraft(event.target.value); }}
             placeholder="办理备注（可选，不填也可直接点上方「办结」）"
             className="w-full rounded border border-slate-200 p-2 text-xs"
             rows={2}
@@ -501,7 +568,7 @@ export function useDeadlineItemActions(
               aria-label="下一节点标题"
               placeholder={/保全|续封/.test(deadline.eventType) ? '下一次到期节点标题（可选）' : '下一节点标题（可选）'}
               value={nextDraft.title}
-              onChange={(event) => setNextDraft((prev) => ({ ...prev, title: event.target.value }))}
+              onChange={(event) => { moreTouchedRef.current = true; setNextDraft((prev) => ({ ...prev, title: event.target.value })); }}
               className="rounded border border-slate-200 p-2 text-xs"
             />
             <input
@@ -509,7 +576,7 @@ export function useDeadlineItemActions(
               aria-label="下一节点日期"
               type="date"
               value={nextDraft.eventDate}
-              onChange={(event) => setNextDraft((prev) => ({ ...prev, eventDate: event.target.value }))}
+              onChange={(event) => { moreTouchedRef.current = true; setNextDraft((prev) => ({ ...prev, eventDate: event.target.value })); }}
               className="rounded border border-slate-200 p-2 text-xs"
             />
           </div>

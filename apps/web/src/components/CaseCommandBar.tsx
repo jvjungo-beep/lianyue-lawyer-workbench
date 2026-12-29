@@ -277,7 +277,19 @@ export const CaseCommandBar: React.FC<{
       draftRevision: protectedDraft.state.savedVersion, state: 'running', phase: 'routing'
     });
   };
-  const removeCard = (id: string) => setCards(prev => prev.filter(card => card.id !== id));
+  /** 关闭即持久化结算冻结卡；保存失败不静默隐藏，提示重试。 */
+  const removeCard = async (card: CommandCard): Promise<boolean> => {
+    try {
+      await writerFor(card)({ phase: 'done' });
+      setCards(prev => prev.filter(item => item.id !== card.id));
+      setConfirmCloseCardId(null);
+      setCardStorageError('');
+      return true;
+    } catch (err) {
+      setCardStorageError(`关闭状态保存失败，请重试：${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    }
+  };
   const writerFor = (card: CommandCard) => {
     const existing = writers.current.get(card.id);
     if (existing) return existing;
@@ -293,7 +305,7 @@ export const CaseCommandBar: React.FC<{
   };
   const updateCard = (card: CommandCard, patch: Partial<CommandCard>) => {
     setCards(prev => prev.map(item => item.id === card.id ? { ...item, ...patch } : item));
-    const frozenPatch: Partial<FrozenCard> = { phase: 'review' };
+    const frozenPatch: Partial<FrozenCard> = { phase: patch.phase ?? 'review' };
     if (patch.receipt) frozenPatch.receipt = patch.receipt;
     if (patch.refreshState) frozenPatch.refreshState = patch.refreshState;
     void writerFor(card)(frozenPatch).catch(() => setCardStorageError('回执保存失败，原卡已保留'));
@@ -325,7 +337,27 @@ export const CaseCommandBar: React.FC<{
         getCaseCreate: (operationId) => api.getCaseCreateOperation(operationId)
       });
       if (!stillCurrent()) return;
-      if (['done','committed'].includes(receipt.state)) { removeCard(card.id); return; }
+      const recoveredEvidence = card.kind === 'evidence-list' && receipt.state === 'committed' && receipt.receipt
+        && typeof (receipt.receipt as { documentId?: unknown }).documentId === 'string'
+        ? receipt.receipt as EvidenceReceipt : undefined;
+      if (recoveredEvidence) {
+        let refreshState: 'ready' | 'failed' = 'ready';
+        let documents: CaseDocument[] | undefined;
+        try {
+          const res = await api.listDocuments(card.caseId);
+          if (!stillCurrent()) return;
+          documents = res.documents.filter(doc => doc.caseId === card.caseId);
+        } catch {
+          refreshState = 'failed';
+        }
+        if (!stillCurrent()) return;
+        if (documents) onDocumentsUpdated?.(documents);
+        updateCard(card, {
+          phase: 'review', receipt: recoveredEvidence, state: 'done', error: undefined, refreshState
+        });
+        return;
+      }
+      if (['done','committed'].includes(receipt.state)) { await removeCard(card); return; }
       if (receipt.state !== 'unknown' && receipt.state !== 'not_applied') {
         setCards((prev) => prev.map((item) => (item.id === card.id
           ? { ...item, verify: `原请求状态 ${receipt.state}${receipt.taskId ? `（任务 ${receipt.taskId}）` : ''}；不会重复执行。`, verifiedNotFound: false, taskStarted: true }
@@ -548,7 +580,7 @@ export const CaseCommandBar: React.FC<{
                             <button
                               type="button"
                               disabled={running}
-                              onClick={() => { removeCard(card.id); setConfirmCloseCardId(null); }}
+                              onClick={() => { void removeCard(card); }}
                               className="rounded bg-rose-700 px-1.5 py-0.5 font-medium text-white cursor-pointer disabled:opacity-45"
                             >
                               确认放弃
@@ -567,6 +599,17 @@ export const CaseCommandBar: React.FC<{
                           </button>
                         )}
                       </>
+                    )}
+                    {card.kind === 'evidence-list' && card.receipt && card.state !== 'running' && (
+                      <button
+                        type="button"
+                        disabled={running}
+                        title="收起此回执卡（不删除已生成的证据文件）"
+                        onClick={() => void removeCard(card)}
+                        className="rounded border border-slate-300 bg-white px-1.5 py-0.5 cursor-pointer disabled:opacity-45"
+                      >
+                        关闭
+                      </button>
                     )}
                   </span>
                 </div>
