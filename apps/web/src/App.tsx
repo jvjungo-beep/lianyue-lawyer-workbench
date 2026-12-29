@@ -1278,7 +1278,7 @@ const Workbench: React.FC = () => {
       const kind = route.kind === 'artifact' ? route.action : route.kind;
       const skillId = route.skillId || 'case-qa';
       const refs = options.referencedDocIds?.length ? [...options.referencedDocIds] :
-        skillId === 'doc-deep-read' && selectedDocId ? [selectedDocId] : [];
+        here() && skillId === 'doc-deep-read' && selectedDocId ? [selectedDocId] : [];
       const sourceVersions = options.sourceVersions || Object.fromEntries(documents.filter(d => refs.includes(d.id)).map(d => [d.id, d.sha256]));
       await options.write({ phase: 'routed', skillId, referencedDocIds: refs, kind, sourceVersions });
       if (!valid()) throw new Error('已取消识别或署名已切换，尚未提交');
@@ -1401,12 +1401,14 @@ const Workbench: React.FC = () => {
 
   // 模块 6 入口具体位置由 A 侧决定；B 侧预先把打开方式收口为这一处，任何候选入口
   // 拍板后只需按钮/页签调用本函数（带 caseId 即进入 B 案件深链），无需再改状态接线。
-  const openCaseFactWorkbench = useCallback(async (caseId?: string | null) => {
-    if (!(await protectDirtyPreview())) return;
-    leaveCase();
-    refreshCasesList().catch(() => {});
-    setCaseFactRequestedCaseId(normalizeCaseFactWorkbenchCaseId(caseId));
-    setViewMode('case-fact');
+  const openCaseFactWorkbench = useCallback((caseId?: string | null) => {
+    void (async () => {
+      if (!(await protectDirtyPreview())) return;
+      leaveCase();
+      refreshCasesList().catch(() => {});
+      setCaseFactRequestedCaseId(normalizeCaseFactWorkbenchCaseId(caseId));
+      setViewMode('case-fact');
+    })();
   }, [protectDirtyPreview, refreshCasesList, viewMode]);
 
   if (!ledgerStatus) {

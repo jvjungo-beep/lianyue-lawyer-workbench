@@ -25,7 +25,7 @@ import {
 import type { CaseProfileDraft, ProfileEditableField } from '../caseProfileAutoSave';
 import { useProtectedDraft } from '../useProtectedDraft';
 import { draftSubjectKey } from '../privateDrafts';
-import { captureProfileDraft, type ProfileDraftRecovery } from '../profileDraftRecovery';
+import { applyProfileRecoveryChoice, captureProfileDraft, compareProfileRecovery, shouldPersistProfileRecovery, type ProfileDraftRecovery } from '../profileDraftRecovery';
 
 const FIELD_LABELS: Record<string, string> = {
   caseNumber: '案号', court: '法院', causeOfAction: '案由', ourParties: '我方当事人', opponentParties: '对方当事人', thirdParties: '第三人'
@@ -69,6 +69,7 @@ export const CaseInfoPanel: React.FC<{
   const [draft, setDraft] = useState<CaseProfileDraft>(() => makeCaseProfileDraft(profile));
   const [saveState, setSaveState] = useState<SaveState>('idle');
   const [saveError, setSaveError] = useState('');
+  const [recoveryView, setRecoveryView] = useState<{ current: CaseProfile; recovery: ProfileDraftRecovery; fields: Record<string, 'applied' | 'local' | 'conflict'> } | null>(null);
   const [partyRemovalPrompt, setPartyRemovalPrompt] = useState<{
     fields: ProfileEditableField[];
     removed: Array<{ field: 'ourParties' | 'opponentParties'; name: string }>;
@@ -99,6 +100,15 @@ export const CaseInfoPanel: React.FC<{
     editorId: 'case-info-panel', initialPayload: {}
   });
   const restoredRecoveryRef = useRef(false);
+  const inspectRecovery = useCallback(async (recovery: ProfileDraftRecovery) => {
+    try {
+      const detail = await api.getCase(recovery.caseId);
+      if (activeCaseId.current !== recovery.caseId) return;
+      setRecoveryView({ current: detail.profile, recovery, fields: compareProfileRecovery(detail.profile, recovery) });
+    } catch (error) {
+      if (activeCaseId.current === recovery.caseId) setSaveError('先核实保存结果：' + (error instanceof Error ? error.message : String(error)));
+    }
+  }, []);
   useEffect(() => { restoredRecoveryRef.current = false; }, [profile.caseId]);
   useEffect(() => {
     if (!recoveryDraft.loaded || restoredRecoveryRef.current) return;
@@ -110,9 +120,11 @@ export const CaseInfoPanel: React.FC<{
     dirtyFieldsRef.current = new Set(recovery.dirtyFields || []);
     setSaveState(recovery.pendingPatch ? 'error' : 'pending');
     if (recovery.pendingPatch) setSaveError('档案未保存，草稿已保存在本机；请核实原保存结果后重试');
-  }, [recoveryDraft.loaded, profile.caseId]);
+    if (recovery.dirtyFields?.length || recovery.pendingPatch) void inspectRecovery(recovery);
+  }, [recoveryDraft.loaded, profile.caseId, inspectRecovery]);
   useEffect(() => {
     if (!restoredRecoveryRef.current) return;
+    if (!shouldPersistProfileRecovery(dirtyFieldsRef.current) && saveState !== 'saved') return;
     recoveryDraft.update(captureProfileDraft({
       caseId: profile.caseId, baseline: baselineRef.current, draft, dirtyFields: dirtyFieldsRef.current
     }) as unknown as Record<string, unknown>);
@@ -122,7 +134,6 @@ export const CaseInfoPanel: React.FC<{
   const requests = useMemo(() => new CandidateReviewRequests(), [profile.caseId]);
   const activeRequests = useRef(requests);
   activeRequests.current = requests;
-  activeCaseId.current = profile.caseId;
   onProfileUpdatedRef.current = onProfileUpdated;
 
   const isActive = useCallback(() =>
@@ -168,6 +179,7 @@ export const CaseInfoPanel: React.FC<{
     notesTimerRef.current = null;
     setSaveState('idle');
     setSaveError('');
+    setRecoveryView(null);
     setPartyRemovalPrompt(null);
     confirmedRemovalRef.current = null;
     setArchiveOpen(false); setArchivePreview(null); setArchiveConfirmed(false); setArchiveReason('');
@@ -182,9 +194,16 @@ export const CaseInfoPanel: React.FC<{
     setOverwritePrompt(null);
     setCandidateHistory(false);
     return () => {
+      if (notesTimerRef.current !== null) {
+        window.clearTimeout(notesTimerRef.current);
+        notesTimerRef.current = null;
+        if (dirtyFieldsRef.current.has('notes')) {
+          queuedFieldsRef.current.add('notes');
+          void pumpAutoSave();
+        }
+      }
       mountedRef.current = false;
       guardRef.current.invalidate();
-      if (notesTimerRef.current !== null) window.clearTimeout(notesTimerRef.current);
     };
   }, [profile.caseId]);
 
@@ -278,18 +297,25 @@ export const CaseInfoPanel: React.FC<{
       confirmedRemovalRef.current = null;
       setPartyRemovalPrompt(null);
       setSaveState(dirtyFieldsRef.current.size ? 'pending' : 'saved');
+      if (!dirtyFieldsRef.current.size) setRecoveryView(null);
       recoveryDraft.update(captureProfileDraft({ caseId, baseline: result.profile, draft: draftRef.current, dirtyFields: dirtyFieldsRef.current }) as unknown as Record<string, unknown>);
       await recoveryDraft.flush();
     } catch (err) {
       if (!isCurrent()) return;
       failed = true;
+      confirmedRemovalRef.current = null;
       for (const field of fields) {
         if (dirtyFieldsRef.current.has(field)) queuedFieldsRef.current.add(field);
       }
       setSaveState('error');
       setSaveError(err instanceof Error ? err.message : String(err));
-      recoveryDraft.update(captureProfileDraft({ caseId, baseline: baselineRef.current, draft: draftRef.current, dirtyFields: dirtyFieldsRef.current, pendingPatch: patch }) as unknown as Record<string, unknown>);
+      const recovery = captureProfileDraft({ caseId, baseline: baselineRef.current, draft: draftRef.current, dirtyFields: dirtyFieldsRef.current, pendingPatch: patch });
+      recoveryDraft.update(recovery as unknown as Record<string, unknown>);
       await recoveryDraft.flush();
+      if ((err as { status?: number; code?: string })?.status === 409 || (err as { code?: string })?.code === 'PROFILE_CONFLICT') {
+        confirmedRemovalRef.current = null;
+        void inspectRecovery(recovery);
+      }
     } finally {
       if (isCurrent()) {
         inFlightRef.current = false;
@@ -454,6 +480,35 @@ export const CaseInfoPanel: React.FC<{
     } finally {
       setArchiveBusy(false);
     }
+  };
+
+  const chooseRecoveryValue = (field: ProfileEditableField, choice: 'current' | 'local') => {
+    if (!recoveryView) return;
+    const selected = applyProfileRecoveryChoice(recoveryView.current, recoveryView.recovery, field, choice);
+    confirmedRemovalRef.current = null;
+    baselineRef.current = selected.baseline;
+    draftRef.current = selected.draft;
+    setDraft(selected.draft);
+    onProfileUpdatedRef.current(selected.baseline);
+    if (choice === 'local') {
+      dirtyFieldsRef.current.add(field);
+      queuedFieldsRef.current.add(field);
+    } else {
+      dirtyFieldsRef.current.delete(field);
+      queuedFieldsRef.current.delete(field);
+    }
+    const pendingPatch = { ...recoveryView.recovery.pendingPatch };
+    delete pendingPatch[field];
+    const nextRecovery = { ...recoveryView.recovery, baseUpdatedAt: selected.baseline.updatedAt,
+      baseValues: { ...recoveryView.recovery.baseValues, [field]: selected.baseline[field] },
+      rawValues: selected.draft, ...(Object.keys(pendingPatch).length ? { pendingPatch } : { pendingPatch: undefined }) };
+    const fields = { ...recoveryView.fields };
+    delete fields[field];
+    setRecoveryView(Object.keys(fields).length ? { current: selected.baseline, recovery: nextRecovery, fields } : null);
+    recoveryDraft.update(captureProfileDraft({ caseId: selected.baseline.caseId, baseline: selected.baseline,
+      draft: selected.draft, dirtyFields: dirtyFieldsRef.current, ...(Object.keys(pendingPatch).length ? { pendingPatch } : {}) }) as unknown as Record<string, unknown>);
+    setSaveState(choice === 'local' ? 'pending' : dirtyFieldsRef.current.size ? 'pending' : 'saved');
+    if (choice === 'local') void pumpAutoSave();
   };
 
   const retrySave = () => requestSave(Array.from(dirtyFieldsRef.current));
@@ -638,6 +693,26 @@ export const CaseInfoPanel: React.FC<{
               </span>
             )}
           </div>
+
+          {recoveryView && (
+            <section aria-label="档案恢复差异" className="mt-3 space-y-2 rounded-lg border border-amber-200 bg-amber-50/60 p-3 text-xs">
+              <h3 className="font-semibold text-amber-950">档案恢复与版本差异</h3>
+              <p className="text-amber-900">所见版本 {recoveryView.recovery.baseUpdatedAt || '未知'} · 当前版本 {recoveryView.current.updatedAt || '未知'}。逐项核对后才会重试保存。</p>
+              {Object.entries(recoveryView.fields).map(([field, state]) => {
+                const typedField = field as ProfileEditableField;
+                const submitted = recoveryView.recovery.pendingPatch?.[typedField];
+                const local = submitted === undefined ? recoveryView.recovery.rawValues[typedField] : submitted;
+                const text = (value: unknown) => Array.isArray(value)
+                  ? value.map(item => typeof item === 'object' && item && 'name' in item ? String((item as {name: unknown}).name) : String(item)).join('、') || '（空）'
+                  : value === undefined || value === null || value === '' ? '（空）' : String(value);
+                return <div key={field} className="rounded border border-amber-200 bg-white p-2.5">
+                  <div className="font-medium text-slate-800">{FIELD_LABELS[field] || field} · {state === 'applied' ? '已核对' : state === 'local' ? '本机修改待提交' : '双方均有修改'}</div>
+                  <div className="mt-1 grid grid-cols-2 gap-2 text-[11px] leading-5"><div><span className="text-slate-400">当前服务端值</span><div className="whitespace-pre-wrap">{text(recoveryView.current[typedField])}</div></div><div><span className="text-slate-400">本机未保存值</span><div className="whitespace-pre-wrap">{text(local)}</div></div></div>
+                  {state !== 'applied' && <div className="mt-2 flex gap-2"><button type="button" aria-label={`选用当前值-${field}`} onClick={() => chooseRecoveryValue(typedField, 'current')} className="rounded border border-slate-300 px-2 py-1">选用当前值</button><button type="button" aria-label={`选用本机修改-${field}`} onClick={() => chooseRecoveryValue(typedField, 'local')} className="rounded border border-amber-300 px-2 py-1 text-amber-900">选用本机修改并重试</button></div>}
+                </div>;
+              })}
+            </section>
+          )}
 
           <div className="mt-3 grid grid-cols-1 gap-4 border-t border-slate-100 pt-5 text-xs sm:grid-cols-2">
             <label className="sm:col-span-2"><span className="text-slate-500">案件真实名称</span><input aria-label="案件真实名称" className={INPUT_CLASS} {...textProps('caseName')} /></label>

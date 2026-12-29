@@ -3,6 +3,7 @@ import { exactTask } from '../caseConversationLoad';
 import React, { useSyncExternalStore, useState } from 'react';
 import { CircleAlert, Loader2 } from 'lucide-react';
 import type { WorkbenchTaskStore } from '../taskStore';
+import { compactTaskStatus } from '../taskStatusMenuModel';
 
 type Bucket = 'active' | 'pendingApprovals' | 'unseenDone' | 'failed';
 
@@ -24,9 +25,7 @@ export const TaskStatusMenu: React.FC<{
   const [openBucket, setOpenBucket] = useState<Bucket | null>(null);
   const counts = state.counts || state.overview?.counts;
   const stale = state.readState.phase === 'stale' || state.readState.phase === 'error' || state.readState.phase === 'forbidden';
-  const visibleBucketCount = counts
-    ? [counts.active, counts.pendingApprovals, counts.unseenDone, counts.failed].filter((value) => (value ?? 0) > 0).length
-    : 0;
+  const compact = counts ? compactTaskStatus(counts) : undefined;
   const open = (bucket: Bucket) => {
     if (openBucket === bucket) { setOpenBucket(null); return; }
     setOpenBucket(bucket);
@@ -63,7 +62,7 @@ export const TaskStatusMenu: React.FC<{
             className="min-[1400px]:hidden rounded px-1.5 py-1 text-[11px] text-amber-700 hover:bg-amber-50 cursor-pointer"
             aria-label="AI 工作状态"
           >
-            AI 工作中 {counts.active ?? '—'} · 另有 {Math.max(0, visibleBucketCount - ((counts.active ?? 0) > 0 ? 1 : 0))} 类状态
+            {compact?.label}
           </button>
           {openBucket && (
             <div className="absolute right-0 top-8 z-50 max-h-[70vh] overflow-y-auto w-96 max-w-[80vw] rounded-lg border border-slate-200 bg-white p-2 text-xs shadow-lg">

@@ -31,17 +31,26 @@ export async function loadCards(target: TaskTarget) {
   return owner === commandDraftOwnerKey() ? cards.filter((card): card is FrozenCard => Boolean(card)) : [];
 }
 
-export function createFrozenWriter(initial: FrozenCard) {
+export function createFrozenWriter(initial: FrozenCard, resumeExisting = false) {
   const owner = commandDraftOwnerKey();
   const draftId = 'frozen-' + initial.operationId;
   const editorId = crypto.randomUUID();
   const subjectKey = subject(initial, initial.operationId);
   let version = 0;
+  let resumed = !resumeExisting;
   let card = freezeCommand(initial);
   let queue = Promise.resolve();
   return (patch: Partial<FrozenCard> = {}) => {
     const write = queue.then(async () => {
       if (owner !== commandDraftOwnerKey()) throw new Error('署名已切换，原指令未继续');
+      if (!resumed) {
+        const { draft } = await api.getPrivateDraft(draftId);
+        if (draft.kind !== 'command-frozen' || draft.subjectKey !== subjectKey || draft.operationId !== initial.operationId || draft.version < 1) {
+          throw new Error('原冻结卡归属或版本不匹配，未重试');
+        }
+        version = draft.version;
+        resumed = true;
+      }
       const next = freezeCommand({ ...card, ...patch });
       const { draft } = await api.putPrivateDraft(draftId, {
         kind: 'command-frozen', subjectKey, editorId, expectedVersion: version, payload: next,

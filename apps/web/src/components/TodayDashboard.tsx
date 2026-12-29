@@ -178,6 +178,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   const [error, setError] = useState('');
   const [teamOverview, setTeamOverview] = useState<TeamTodoOverview | null>(null);
   const [teamError, setTeamError] = useState('');
+  const [teamLoading, setTeamLoading] = useState(true);
   const [dashboardUpdatedAt, setDashboardUpdatedAt] = useState('');
   const [teamUpdatedAt, setTeamUpdatedAt] = useState('');
   const [syncOpen, setSyncOpen] = useState(false);
@@ -227,6 +228,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
 
   const load = async () => {
     setLoading(true);
+    setTeamLoading(true);
     setError('');
     // 同一查询时点拉取两份来源，供统一投影使用。
     const startedAt = new Date().toISOString();
@@ -248,6 +250,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
       setTeamError(teamResult.reason instanceof Error ? teamResult.reason.message : String(teamResult.reason));
     }
     setLoading(false);
+    setTeamLoading(false);
   };
   useEffect(() => { void load(); }, [dashboardRefreshKey]);
 

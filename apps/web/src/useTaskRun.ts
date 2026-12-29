@@ -28,16 +28,17 @@ export async function markSeen(task: TaskRunRecord) {
 /** 在线 SSE 是唯一进度源。轮询只读取指定任务快照，不具备重新提交或停止的能力。 */
 export function observeProgress(id: string, load: (id: string) => Promise<Snapshot>,
   onProgress: (value: Snapshot) => void, onError: (unavailable: boolean) => void,
-  visible = () => document.visibilityState === 'visible') {
+  visible = () => typeof document === 'undefined' || document.visibilityState === 'visible',
+  isOnline = () => onlineStreams.has(id)) {
   let stopped = false;
   let timer: ReturnType<typeof setTimeout>;
   let revision = -1;
   const poll = async () => {
     if (stopped) return;
-    if (visible() && !onlineStreams.has(id)) {
+    if (visible() && !isOnline()) {
       try {
         const snapshot = await load(id);
-        if (stopped || onlineStreams.has(id)) return;
+        if (stopped || isOnline()) return;
         if (snapshot.task.id !== id) { onError(true); return; }
         if (snapshot.revision >= revision) {
           revision = snapshot.revision;
@@ -181,6 +182,7 @@ export function useTaskRun(input: TaskTarget & {
         if (seen.current.has(token)) continue;
         seen.current.add(token);
         void markSeen(task).catch(() => {
+          seen.current.delete(token);
           setRun(r => ({ ...r, error: '已查看状态未更新，可到任务记录重试' }));
         });
       }

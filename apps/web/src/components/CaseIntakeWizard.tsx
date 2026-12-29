@@ -26,7 +26,7 @@ import {
 import { api } from '../api';
 import { useProtectedDraft } from '../useProtectedDraft';
 import { draftSubjectKey } from '../privateDrafts';
-import { createCaseIntakeDraftSnapshot, type CaseIntakeDraftSnapshot } from '../caseIntakeDraft';
+import { createCaseIntakeDraftSnapshot, createCaseIntakeWizardId, hasCaseIntakeContent, isCaseCreateResultUnknown, summarizeCaseIntakeDraft, type CaseIntakeDraftSnapshot } from '../caseIntakeDraft';
 import { ApiError } from '../api/client';
 import type { Retainer342TemplateCatalog } from '../api/retainer';
 import {
@@ -182,7 +182,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
   const [step, setStep] = useState(1);
   const [busy, setBusy] = useState(false);
   const [form, setForm] = useState<FormState>(initialForm);
-  const createAttempt = useRef<{ key: string; operationId: string } | null>(null);
+  const createAttempt = useRef<{ key: string; operationId: string; state?: 'frozen' | 'unknown' } | null>(null);
   const [created, setCreated] = useState<CreatedCase | null>(null);
   const [lawyers, setLawyers] = useState<LawyerProfile[]>([]);
   const [selectedLawyerIds, setSelectedLawyerIds] = useState<string[]>([]);
@@ -233,40 +233,70 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
   const [syncPartyRemovalPrompt, setSyncPartyRemovalPrompt] = useState<{ signature: string; removed: RetainerRemovedParty[]; intent: 'generate' | 'sync' } | null>(null);
   const confirmedSyncRemovalRef = useRef('');
   const wizardMode = letterOnly ? 'letterOnly' : documentsOnly ? 'documentsOnly' : caseId ? 'existing' : 'new';
+  const [wizardId, setWizardId] = useState(() => caseId || createCaseIntakeWizardId());
+  const [draftChoices, setDraftChoices] = useState<Array<ReturnType<typeof summarizeCaseIntakeDraft>>>([]);
+  const [choiceReady, setChoiceReady] = useState(Boolean(caseId));
+  const [choiceLoading, setChoiceLoading] = useState(!caseId);
+  const [createUnknown, setCreateUnknown] = useState(false);
   const wizardDraft = useProtectedDraft({
-    kind: 'case-intake', subjectKey: draftSubjectKey({ wizardId: caseId || 'new', mode: wizardMode }),
+    kind: 'case-intake', subjectKey: draftSubjectKey({ wizardId, mode: wizardMode }),
     editorId: 'case-intake-wizard', initialPayload: {}
   });
   const restoredWizardRef = useRef(false);
   useEffect(() => {
-    restoredWizardRef.current = false;
-  }, [open, caseId, wizardMode]);
+    if (!open || caseId) return;
+    let alive = true;
+    setChoiceLoading(true);
+    void api.listPrivateDrafts('case-intake').then(async ({ items }) => {
+      const choices = await Promise.all(items.map(async item => {
+        const { draft } = await api.getPrivateDraft(item.draftId);
+        const key = Object.fromEntries(JSON.parse(draft.subjectKey)) as { wizardId?: string; mode?: string };
+        if (!alive || key.wizardId === wizardId || key.mode !== 'new' || !draft.payload.form) return null;
+        return summarizeCaseIntakeDraft(key.wizardId || draft.draftId, draft.payload as unknown as CaseIntakeDraftSnapshot, draft.updatedAt);
+      }));
+      if (alive) setDraftChoices(choices.filter((item): item is NonNullable<typeof item> => Boolean(item)));
+    }).catch(error => { if (alive) onNotify(`读取建案草稿清单失败：${error instanceof Error ? error.message : String(error)}`); })
+      .finally(() => { if (alive) setChoiceLoading(false); });
+    return () => { alive = false; };
+  }, [open, caseId]);
   useEffect(() => {
-    if (!open || !wizardDraft.loaded || restoredWizardRef.current) return;
+    restoredWizardRef.current = false;
+  }, [open, caseId, wizardId, wizardMode]);
+  useEffect(() => {
+    if (!open || !choiceReady || !wizardDraft.loaded || restoredWizardRef.current) return;
     void Promise.resolve().then(() => {
       if (!open || restoredWizardRef.current) return;
       restoredWizardRef.current = true;
       const snapshot = wizardDraft.payload as unknown as CaseIntakeDraftSnapshot;
       if (!snapshot.form || typeof snapshot.form !== 'object') return;
-      setForm((previous) => ({ ...previous, ...snapshot.form }) as FormState);
+      setForm((previous) => ({ ...previous, ...snapshot.form, ...(snapshot.form.caseParentDir ? { caseParentDir: '' } : {}) }) as FormState);
+      if (snapshot.form.caseParentDir) setFormMessage('原案件目录需重新选择确认；未沿用旧路径');
       if (snapshot.step) setStep(snapshot.step);
-      if (snapshot.createAttempt) createAttempt.current = snapshot.createAttempt;
+      if (snapshot.createAttempt) {
+        createAttempt.current = snapshot.createAttempt;
+        if (!snapshot.createdCaseId && snapshot.createAttempt.state === 'unknown') setCreateUnknown(true);
+      }
       if (snapshot.partyDrafts) setPartyDrafts(snapshot.partyDrafts as unknown as RetainerPartyDraft[]);
       if (snapshot.selectedLawyerIds) setSelectedLawyerIds(snapshot.selectedLawyerIds);
       if (snapshot.proceduralTemplateIds) setProceduralTemplateIds(snapshot.proceduralTemplateIds);
       if (snapshot.createdCaseId) {
+        setRestoring(true);
         void api.getCase(snapshot.createdCaseId).then((detail) => {
           setCreated({ caseId: snapshot.createdCaseId!, profile: detail.profile, rootPath: detail.rootPath });
-        }).catch(() => undefined);
+        }).catch(error => {
+          setCreateUnknown(true);
+          setFormMessage('原案件暂不可见，已冻结提交：' + (error instanceof Error ? error.message : String(error)));
+        }).finally(() => setRestoring(false));
       }
     });
-  }, [open, wizardDraft.loaded]);
+  }, [open, choiceReady, wizardDraft.loaded]);
   useEffect(() => {
-    if (!open || !restoredWizardRef.current) return;
-    wizardDraft.update(createCaseIntakeDraftSnapshot({
+    if (!open || !choiceReady || !restoredWizardRef.current) return;
+    const snapshot = createCaseIntakeDraftSnapshot({
       step, form: form as unknown as Record<string, unknown>, partyDrafts: partyDrafts as unknown as Array<Record<string, unknown>>,
       selectedLawyerIds, proceduralTemplateIds, createAttempt: createAttempt.current, createdCaseId: created?.caseId
-    }) as unknown as Record<string, unknown>);
+    });
+    if (hasCaseIntakeContent(snapshot)) wizardDraft.update(snapshot as unknown as Record<string, unknown>);
   }, [open, step, form, partyDrafts, selectedLawyerIds, proceduralTemplateIds, created?.caseId]);
 
   const invalidateObservedForm = useCallback(() => {
@@ -359,9 +389,21 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
     api.listLawyers().then((list) => {
       setLawyers(list);
       const restoredIds = resolveSelectedLawyerIds(created?.profile.attorney || form.attorney, list);
-      setSelectedLawyerIds((previous) => previous.length ? previous : restoredIds);
+      setSelectedLawyerIds((previous) => {
+        if (!previous.length) return restoredIds;
+        const valid = previous.filter(id => list.some(lawyer => lawyer.id === id));
+        if (valid.length !== previous.length) onNotify('部分原选律师已不在名册，请重新选择');
+        return valid;
+      });
     }).catch((error) => onNotify(`律师名册加载失败：${error instanceof Error ? error.message : String(error)}`));
-    api.getRetainer342TemplateCatalog().then((catalog) => setProceduralTemplates(catalog.procedural)).catch((error) => onNotify(`3.4.2 程序性文书模板目录加载失败：${error instanceof Error ? error.message : String(error)}`));
+    api.getRetainer342TemplateCatalog().then((catalog) => {
+      setProceduralTemplates(catalog.procedural);
+      setProceduralTemplateIds(previous => {
+        const valid = previous.filter(id => catalog.procedural.some(template => template.id === id));
+        if (valid.length !== previous.length) onNotify('部分原选模板已不可用，请重新选择');
+        return valid;
+      });
+    }).catch((error) => onNotify(`3.4.2 程序性文书模板目录加载失败：${error instanceof Error ? error.message : String(error)}`));
   }, [open, step, created?.caseId, onNotify]);
 
   useEffect(() => {
@@ -494,13 +536,37 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
     }
   };
 
+  const verifyCreateAttempt = async () => {
+    const attempt = createAttempt.current;
+    if (!attempt || busy) return;
+    setBusy(true);
+    try {
+      const lookup = await api.getCaseCreateOperation(attempt.operationId);
+      if (lookup.state === 'committed' && lookup.caseId) {
+        const detail = await api.getCase(lookup.caseId);
+        setCreated({ caseId: lookup.caseId, profile: detail.profile, rootPath: detail.rootPath });
+        setForm(previous => ({ ...previous, saveTargetDir: defaultRetainerTargetDir(detail.rootPath) }));
+        setCreateUnknown(false);
+        setStep(2);
+        await onCaseCreated(lookup.caseId);
+        onNotify('原建案请求已核实完成，已恢复原案件，未重复建案');
+      } else onNotify('原建案结果仍待核实，已冻结提交且未重复建案');
+    } catch (error) {
+      onNotify(`建案回查失败：${error instanceof Error ? error.message : String(error)}；未重复提交`);
+    } finally { setBusy(false); }
+  };
+
   const handleCreateCase = async () => {
     if (created) { setStep(2); return; }
     const validation = intakeCaseError({
       caseName: form.caseName, category: form.businessCategory, causeOfAction: form.causeOfAction,
       stage: form.stage, opponentNames: form.oppPartyName
     });
-    if (busy || validation) { if (validation) onNotify(validation); return; }
+    if (busy || createUnknown || validation) {
+      if (validation) onNotify(validation);
+      else if (createUnknown) onNotify('原建案结果待核实，请先只读回查，未重复提交');
+      return;
+    }
     setBusy(true);
     try {
       const payload = {
@@ -509,16 +575,26 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
         parentDir: form.caseParentDir.trim() || undefined, ourParties: parseParties(form.ourPartyName), opponentParties: parseParties(form.oppPartyName)
       };
       const key = JSON.stringify(payload);
-      if (createAttempt.current?.key !== key) createAttempt.current = { key, operationId: crypto.randomUUID() };
+      if (createAttempt.current?.key !== key) createAttempt.current = { key, operationId: crypto.randomUUID(), state: 'frozen' };
       const attempt = createAttempt.current;
       wizardDraft.update(createCaseIntakeDraftSnapshot({
         step, form: form as unknown as Record<string, unknown>, partyDrafts: partyDrafts as unknown as Array<Record<string, unknown>>,
         selectedLawyerIds, proceduralTemplateIds, createAttempt: attempt
       }) as unknown as Record<string, unknown>);
       if ((await wizardDraft.flush()).dirty) throw new Error('冻结请求未能保存在本机，尚未提交建案');
+      attempt.state = 'unknown';
+      wizardDraft.update(createCaseIntakeDraftSnapshot({
+        step, form: form as unknown as Record<string, unknown>, partyDrafts: partyDrafts as unknown as Array<Record<string, unknown>>,
+        selectedLawyerIds, proceduralTemplateIds, createAttempt: attempt
+      }) as unknown as Record<string, unknown>);
+      if ((await wizardDraft.flush()).dirty) {
+        attempt.state = 'frozen';
+        throw new Error('提交状态未能保存在本机，尚未提交建案');
+      }
       const result = await api.createCase({ ...payload, operationId: attempt.operationId });
       rememberCaseParentDir(form.caseParentDir);
       const next = { caseId: result.profile.caseId, profile: result.profile, rootPath: result.rootPath };
+      setCreateUnknown(false);
       setCreated(next);
       setForm((previous) => ({ ...previous, saveTargetDir: defaultRetainerTargetDir(result.rootPath) }));
       setStep(2);
@@ -541,7 +617,12 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
           }
         } catch { /* 保留冻结卡继续核实 */ }
       }
-      if (!recovered) onNotify(`建立案件结果待核实：${error instanceof Error ? error.message : String(error)}；已保留原操作号，不会自动重试`);
+      if (!recovered) {
+        const unknown = attempt?.state === 'unknown' && isCaseCreateResultUnknown(error);
+        setCreateUnknown(Boolean(unknown));
+        if (!unknown && attempt) attempt.state = 'frozen';
+        onNotify(`${unknown ? '建立案件结果待核实' : '建立案件失败'}：${error instanceof Error ? error.message : String(error)}；已保留原操作号，不会自动重试`);
+      }
     }
     finally { setBusy(false); }
   };
@@ -1117,7 +1198,10 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
 
   const requestClose = async () => {
     if (busy) { onNotify('当前有未决写入，已保留冻结请求；请先核实结果再关闭'); return; }
-    const hasDraft = Boolean(form.caseName.trim() || form.causeOfAction.trim() || form.ourPartyName.trim() || form.oppPartyName.trim() || step > 1);
+    const hasDraft = hasCaseIntakeContent(createCaseIntakeDraftSnapshot({
+      step, form: form as unknown as Record<string, unknown>, partyDrafts: partyDrafts as unknown as Array<Record<string, unknown>>,
+      selectedLawyerIds, proceduralTemplateIds, createAttempt: createAttempt.current, createdCaseId: created?.caseId
+    }));
     if (!hasDraft) { onClose(); return; }
     if (window.confirm('保存草稿并关闭？取消可选择继续填写或放弃草稿。')) {
       wizardDraft.update(createCaseIntakeDraftSnapshot({
@@ -1152,8 +1236,18 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
           {STEPS.slice(0, filingAvailable ? 3 : 2).map((label, index) => <span key={label} className={`rounded-full px-2.5 py-1 text-[11px] ${step === index + 1 ? 'bg-[#a61e3c] text-white' : 'bg-slate-100 text-slate-500'}`}>{step > index + 1 ? '✓ ' : ''}{label}</span>)}
         </div>}
         <div className="thin-scroll flex-1 space-y-4 overflow-y-auto p-5 text-xs">
+          {!caseId && !choiceReady && <section aria-label="未完成建案草稿" className="space-y-3">
+            <h4 className="font-semibold text-slate-800">继续未完成建案</h4>
+            {choiceLoading ? <p className="text-slate-500">正在读取本机私有草稿…</p> : <>
+              {draftChoices.map(choice => <div key={choice.wizardId} className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 p-3">
+                <div><div className="font-medium text-slate-800">{choice.caseName}</div><div className="mt-1 text-[11px] text-slate-500">第 {choice.step} 步 · {new Date(choice.updatedAt).toLocaleString('zh-CN')}</div></div>
+                <button type="button" onClick={() => { setWizardId(choice.wizardId); setChoiceReady(true); }} className={buttonCls}>继续该草稿</button>
+              </div>)}
+              <button type="button" onClick={() => { setWizardId(createCaseIntakeWizardId()); setChoiceReady(true); }} className={primaryCls}>另开空白向导</button>
+            </>}
+          </section>}
           {restoring && <div className="text-slate-500">{filingAvailable ? '正在恢复本案的立案记录…' : '正在恢复本案资料…'}</div>}
-          {!restoring && step === 1 && <>
+          {choiceReady && !restoring && step === 1 && <>
             {created && <div className="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-emerald-700">本案已建立，编号 {created.caseId}。已保留原目录；更正当事人请在第二步进行。</div>}
             <div className="grid grid-cols-2 gap-3">
               <label className={labelCls}>案件名称 *<input aria-label="案件名称" disabled={!!created} value={form.caseName} onChange={(event) => setField('caseName', event.target.value)} className={`mt-1 ${inputCls}`} /></label>
@@ -1168,10 +1262,11 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
               <label className={labelCls}>对方当事人（可多人）<input disabled={!!created} value={form.oppPartyName} onChange={(event) => setField('oppPartyName', event.target.value)} className={`mt-1 ${inputCls}`} /></label>
             </div>
             {!created && <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3"><div className={labelCls}>案件文件夹位置（只选父目录，不移动已有案卷）</div><div className="mt-1.5 flex gap-2"><span className="min-w-0 flex-1 truncate rounded-md border bg-white px-2 py-1.5">{form.caseParentDir || defaultStorageRoot || '默认存储目录'}</span><button type="button" onClick={() => setPickerMode('caseDir')} className={buttonCls}>选择文件夹…</button></div></div>}
-            <button type="button" disabled={busy} onClick={() => void handleCreateCase()} className={primaryCls}>{created ? '继续办理委托手续 →' : '建立案件并初始化目录 →'}</button>
+            {createUnknown && <div role="alert" className="rounded-md border border-amber-200 bg-amber-50 p-3 text-amber-900">原建案结果待核实，提交已冻结。请只读回查原操作或核对案件列表，不会重复建案。<button type="button" disabled={busy} onClick={() => void verifyCreateAttempt()} className={`ml-2 ${buttonCls}`}>核实原建案结果</button></div>}
+            <button type="button" disabled={busy || createUnknown} onClick={() => void handleCreateCase()} className={primaryCls}>{created ? '继续办理委托手续 →' : '建立案件并初始化目录 →'}</button>
           </>}
 
-          {!restoring && step === 2 && created && <>
+          {choiceReady && !restoring && step === 2 && created && <>
             <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3 text-[11px] text-slate-600">
               <span className="font-semibold text-slate-800">3.4.2 · 委托手续与程序性文书</span>
               <span className="ml-2">案件类型：{generationCaseType === 'legal_counsel' ? '常年法律顾问' : generationCaseType === 'criminal' ? '刑事' : generationCaseType === 'civil' ? '民商事' : '未指定'}</span>
@@ -1329,7 +1424,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
             {filingAvailable && <button type="button" disabled={busy} onClick={() => void goToFiling()} className={primaryCls}>{!generationCaseType ? '跳过委托手续，进入金助理立案 →' : activeGenResult?.success ? '进入金助理立案 →' : '暂不生成，进入金助理立案 →'}</button>}
           </>}
 
-          {filingAvailable && !restoring && step === 3 && created && <>
+          {choiceReady && filingAvailable && !restoring && step === 3 && created && <>
             <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-slate-50/60 p-3"><span>金助理：{session ? (session.loggedIn ? `已登录 ${session.empName || ''} / ${session.companyName}` : session.message || '待登录') : '尚未检查'}</span><button type="button" disabled={busy} onClick={() => void openKinglex()} className={buttonCls}>打开 / 检查会话</button><button type="button" disabled={busy || !!progress?.inFlight} onClick={() => void handlePrepare()} className={primaryCls}>保存当前完整准备单</button></div>
             {progress?.inFlight && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-800"><b>已有“{stepTitle(progress.inFlight)}”操作待核对。</b>如果页面结果不明，请先在金助理按本案和项目编号回查，再补录原回执。不要重新保存或申请。<div className="mt-3 border-t border-amber-200 pt-3"><label className="block">明确未执行证明（仅在独立回查确认未执行时填写）<input aria-label="明确未执行证明" value={absenceEvidence} onChange={(event) => setAbsenceEvidence(event.target.value)} placeholder="例如：金助理明确报错且综合查询、我发起的流程均无记录" className={`mt-1 ${inputCls}`} /></label><label className="mt-2 flex items-start gap-2"><input type="checkbox" checked={absenceConfirmed} onChange={(event) => setAbsenceConfirmed(event.target.checked)} />我已独立回查，确认本次线上操作明确未执行（结果不明不得勾选）</label><button type="button" disabled={busy || !absenceConfirmed || !absenceEvidence.trim()} onClick={() => void handleReconcileAbsent()} className={`${buttonCls} mt-2`}>确认未执行并重新核验</button></div></div>}
             <fieldset disabled={filingFactsLocked} className="space-y-4">

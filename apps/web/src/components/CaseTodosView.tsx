@@ -96,7 +96,7 @@ export const CaseTodosView: React.FC<CaseTodosViewProps> = ({
 
   useEffect(() => {
     if (visible) { void loadLogs(); void loadMessages(); }
-    else setCollabOpen(false);
+    if (!visible) setCollabOpen(false);
     return () => { logSeq.current++; messageSeq.current++; };
   }, [visible, refreshKey, localRefresh, loadMessages, loadLogs]);
   useEffect(() => { if (visible && focusTaskId) setDrawerOpen(true); }, [visible, focusTaskId]);

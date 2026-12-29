@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import {
   clearCommandDraftIfRevision,
   commandDraftId,
@@ -9,6 +8,9 @@ import {
   writeCommandDraft,
   writeStoredCommandCards
 } from './commandDraft';
+import { createPrivateDraftController } from './privateDrafts';
+import { freezeCommand, phaseLabel } from './caseCommandController';
+import { verifyCommandReceipt } from './commandReceipt';
 
 function memoryStorage(): Storage {
   const data = new Map<string, string>();
@@ -56,41 +58,51 @@ test('草稿按用户、案件与会话隔离，每次输入递增版本，旧�
   }
 });
 
-test('命令栏迟到结果只清同版本输入，失败卡支持展开/复制/核实结果且不覆盖新输入', () => {
-  const source = fs.readFileSync(new URL('./components/CaseCommandBar.tsx', import.meta.url), 'utf8');
-  assert.match(source, /clearCommandDraftIfRevision\(activeKey, draftRevision, raw\)/);
-  assert.match(source, /迟到结果只移除本卡片，绝不清空当前输入/);
-  assert.match(source, /readStoredCommandCards<CommandCard>/);
-  assert.match(source, /writeStoredCommandCards\(commandCardsKey\(cardsKey\), cards\)/);
-  assert.match(source, /cardsKey !== activeKey/);
-  assert.match(source, /verifiedNotFound/);
-  assert.match(source, /const next = prev\.filter\(\(item\) => item\.id !== card\.id\)/);
-  assert.match(source, /本次请求未完成/);
-  assert.match(source, /展开/);
-  assert.match(source, /复制/);
-  assert.match(source, /核实结果/);
-  assert.match(source, /operationId: `cmd:\$\{crypto\.randomUUID\(\)\}`/);
-  assert.match(source, /切案或切会话/);
-  assert.match(source, /commandDraftKey\(ownerKey, caseId, threadId\)/);
-  // 旧的「await 后无条件清空当前输入」已被移除。
-  assert.doesNotMatch(source, /await onCommand\(text[\s\S]{0,200}setInput\(''\)/);
-  // 中文输入法组词期间回车不得提交。
-  assert.match(source, /event\.nativeEvent\.isComposing \|\| event\.keyCode === 229/);
-  // 既有深度思考开关字面量仍保留（既有测试依赖）。
-  assert.match(source, /const \[deepThinking, setDeepThinking\] = useState\(false\)/);
+test('命令栏迟到结果只结清捕获版本，新输入与失败原文都保留', async () => {
+  const controller = createPrivateDraftController({ kind: 'command', subjectKey: 'case-a|default', editorId: 'editor-a',
+    load: async () => null,
+    save: async input => ({ ...input.draft, version: input.expectedVersion + 1 }) });
+  await controller.start({ text: '' });
+  controller.update({ text: '原指令' });
+  await controller.flush();
+  const submittedRevision = controller.getState().localRevision;
+  controller.setOperationId('op-accepted');
+  controller.update({ text: '飞行中继续输入的新指令' });
+  const settled: any[] = [];
+  assert.equal(await controller.settle('submitted', submittedRevision, async (id, input) => {
+    settled.push({ id, input });
+    return { state: 'submitted', version: 2 };
+  }), false);
+  assert.deepEqual(controller.getPayload(), { text: '飞行中继续输入的新指令' });
+  assert.equal(controller.getState().dirty, true);
+  assert.equal(settled.length, 0, '版本已变化时不得把新输入所在的旧草稿结清');
+  assert.equal(phaseLabel('failed'), '本次请求未完成');
+  assert.equal(phaseLabel('submitting', true), '正在核实是否已接单');
 });
 
-test('A5 命令卡按分支只读核实，查不到也不自动换号重发；仅确证未执行才允许原号原载荷重试', () => {
-  const source = fs.readFileSync(new URL('./components/CaseCommandBar.tsx', import.meta.url), 'utf8');
-  assert.match(source, /api\.getTaskByOperation\(card\.operationId\)/);
-  assert.match(source, /taskStarted: true/);
-  assert.match(source, /核实结果/);
-  assert.match(source, /按原请求重试/);
-  assert.match(source, /operationId: card\.operationId/);
-  const verifySource = source.slice(source.indexOf('const verifyAndRetry'), source.indexOf('const retryOriginal'));
-  assert.doesNotMatch(verifySource, /crypto\.randomUUID|operationId: `cmd:/);
-  assert.doesNotMatch(source, /resendAsNew|verifyCard|retryCard/);
-  assert.doesNotMatch(source, /getCollabOperation\(card\.operationId\)/);
+test('A5 命令卡按分支只读核实，查不到不重发；仅确证未执行才允许原号原载荷重试', async () => {
+  const calls: string[] = [];
+  const notApplied = await verifyCommandReceipt({ kind: 'evidence-list', caseId: 'case-a', operationId: 'op-evidence' }, {
+    getTask: async () => { calls.push('unexpected-chat'); return null; },
+    getEvidence: async (caseId, operationId) => { calls.push(`evidence:${caseId}:${operationId}`); return { state: 'not_applied', canRetry: true }; },
+    getCaseCreate: async () => { calls.push('unexpected-create'); return { state: 'unknown' }; }
+  });
+  assert.equal(notApplied.canRetry, true);
+  assert.deepEqual(calls, ['evidence:case-a:op-evidence']);
+  const unknown = await verifyCommandReceipt({ kind: 'assistant', caseId: 'case-a', operationId: 'op-missing' }, {
+    getTask: async () => null,
+    getEvidence: async () => { throw new Error('不得跨分支查询'); },
+    getCaseCreate: async () => { throw new Error('不得跨分支查询'); }
+  });
+  assert.equal(unknown.state, 'unknown');
+  assert.equal(unknown.canRetry, false);
+  const running = await verifyCommandReceipt({ kind: 'assistant', caseId: 'case-a', operationId: 'op-running' }, {
+    getTask: async () => ({ id: 'task-a', status: 'running' }),
+    getEvidence: async () => { throw new Error('不得跨分支查询'); },
+    getCaseCreate: async () => { throw new Error('不得跨分支查询'); }
+  });
+  assert.equal(running.taskId, 'task-a');
+  assert.equal(running.canRetry, false);
 });
 
 test('R06 同案双窗各写 v1 时旧窗只能清自己的原文；存储失败返回假且不静默', () => {
@@ -119,15 +131,20 @@ test('R06 同案双窗各写 v1 时旧窗只能清自己的原文；存储失败
   }
 });
 
-test('R06 待发卡先持久化再清草稿，缺主体旧卡不混入当前会话，失败卡存储失败保留原文', () => {
-  const source = fs.readFileSync(new URL('./components/CaseCommandBar.tsx', import.meta.url), 'utf8');
-  assert.match(source, /const cardSaved = writeStoredCommandCards\(commandCardsKey\(activeKey\), nextCards\)/);
-  assert.match(source, /if \(cardSaved && latestInputRef\.current === raw\)/);
-  assert.match(source, /card\.key === activeKey/);
-  assert.match(source, /card\.caseId === caseId/);
-  assert.match(source, /card\.threadId \|\| 'default'\) === \(threadId \|\| 'default'\)/);
-  assert.match(source, /失败卡未能写入本机存储/);
-  assert.match(source, /setInput\(card\.rawInput\)/);
-  assert.match(source, /clearCommandDraftIfRevision\(card\.key, card\.draftRevision, card\.rawInput\)/);
-  assert.match(source, /未送达可按原意图|原稿仍保留在输入框/);
+test('R06 冻结卡只含本次请求字段，存储失败保留原文和 dirty 状态', async () => {
+  const frozen = freezeCommand({ operationId: 'op-1', caseId: 'case-a', threadId: 'default', originTab: 'assistant',
+    text: '冻结指令', rawInput: '冻结指令', referencedDocIds: ['doc-a'], skillId: 'case-qa', draftVersion: 3,
+    draftId: 'draft-a', phase: 'routing', sourceVersions: { 'doc-a': 'sha-a' } });
+  assert.deepEqual(frozen.referencedDocIds, ['doc-a']);
+  assert.equal(frozen.skillId, 'case-qa');
+  assert.equal((frozen as any).externalReferences, undefined);
+  const controller = createPrivateDraftController({ kind: 'command', subjectKey: 'case-a|default', editorId: 'editor-a',
+    load: async () => null,
+    save: async () => { throw new Error('存储不可用'); } });
+  await controller.start({ text: '' });
+  controller.update({ text: frozen.rawInput });
+  await controller.flush();
+  assert.equal(controller.getState().dirty, true);
+  assert.equal(controller.getState().memoryOnly, true);
+  assert.equal(controller.getPayload().text, '冻结指令');
 });

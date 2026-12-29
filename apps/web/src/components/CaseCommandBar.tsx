@@ -212,7 +212,7 @@ export const CaseCommandBar: React.FC<{
     return () => { alive = false; window.removeEventListener(cardEvent, listener); };
   }, [activeKey]);
 
-  const runCard = async (card: CommandCard) => {
+  const runCard = async (card: CommandCard, resumeFrozen = false) => {
     if (sending.current || blocked || !protectedDraft.loaded) return;
     sending.current = true;
     setRunning(true);
@@ -228,8 +228,9 @@ export const CaseCommandBar: React.FC<{
       const write = writers.current.get(card.id) || createFrozenWriter({
         ...target, phase: 'routing', operationId: card.operationId, rawInput: card.rawInput, text: card.text,
         draftId: card.draftId, draftVersion: card.draftRevision, referencedDocIds: card.refs,
-        reasoningEffort: card.reasoningEffort, reselectFiles: Boolean(card.externalRefs?.length)
-      });
+        reasoningEffort: card.reasoningEffort, reselectFiles: Boolean(card.externalRefs?.length),
+        kind: card.kind, sourceVersions: card.sourceVersions
+      }, resumeFrozen && !writers.current.has(card.id));
       writers.current.set(card.id, write);
       const outcome = await onCommand(card.text, {
         write, activationEpoch: target.activationEpoch, referencedDocIds: card.refs.length ? card.refs : undefined,
@@ -311,8 +312,8 @@ export const CaseCommandBar: React.FC<{
   };
 
   const retryOriginal = async (card: CommandCard) => {
-    if (!card.notApplied || running || !writers.current.has(card.id)) return;
-    await runCard({ ...card, operationId: card.operationId, state: 'running', error: undefined, verify: '仅按原操作号与原载荷重试，不换号。' });
+    if (!card.notApplied || running) return;
+    await runCard({ ...card, operationId: card.operationId, state: 'running', error: undefined, verify: '仅按原操作号与原载荷重试，不换号。' }, true);
   };
 
   const clearChat = async () => {
@@ -498,7 +499,7 @@ export const CaseCommandBar: React.FC<{
                           <button type="button" disabled={running || verifyingId === card.id} onClick={() => void verifyAndRetry(card)} className="rounded border border-[#e2bdc8] bg-[#f9edf0] px-1.5 py-0.5 font-medium text-[#9f1e3a] cursor-pointer disabled:opacity-45">{verifyingId === card.id ? '核实中…' : '核实结果'}</button>
                         )}
                         {(card.verifiedNotFound || card.notApplied) && (
-                          <button type="button" disabled={!card.notApplied || running || !writers.current.has(card.id)} title="只有服务端确证原请求未应用时才可按原号重试" onClick={() => void retryOriginal(card)} className="rounded border border-slate-300 bg-white px-1.5 py-0.5 cursor-pointer disabled:opacity-45">按原请求重试</button>
+                          <button type="button" disabled={!card.notApplied || running} title="只有服务端确证原请求未应用时才可按原号重试" onClick={() => void retryOriginal(card)} className="rounded border border-slate-300 bg-white px-1.5 py-0.5 cursor-pointer disabled:opacity-45">按原请求重试</button>
                         )}
                         <button type="button" disabled={running} onClick={() => removeCard(card.id)} className="rounded border border-slate-300 bg-white px-1.5 py-0.5 cursor-pointer disabled:opacity-45">关闭</button>
                       </>

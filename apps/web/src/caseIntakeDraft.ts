@@ -4,7 +4,7 @@ export interface CaseIntakeDraftSnapshot {
   partyDrafts: Array<Record<string, unknown>>;
   selectedLawyerIds: string[];
   proceduralTemplateIds: string[];
-  createAttempt?: { key: string; operationId: string } | null;
+  createAttempt?: { key: string; operationId: string; state?: 'frozen' | 'unknown' } | null;
   createdCaseId?: string;
 }
 
@@ -20,7 +20,7 @@ export function createCaseIntakeDraftSnapshot(input: {
   partyDrafts?: Array<Record<string, unknown>>;
   selectedLawyerIds?: string[];
   proceduralTemplateIds?: string[];
-  createAttempt?: { key: string; operationId: string } | null;
+  createAttempt?: { key: string; operationId: string; state?: 'frozen' | 'unknown' } | null;
   createdCaseId?: string;
 }): CaseIntakeDraftSnapshot {
   return {
@@ -36,4 +36,25 @@ export function createCaseIntakeDraftSnapshot(input: {
 
 export function restoreCaseIntakeDraft(snapshot: CaseIntakeDraftSnapshot): CaseIntakeDraftSnapshot {
   return createCaseIntakeDraftSnapshot(snapshot);
+}
+
+export function hasCaseIntakeContent(snapshot: CaseIntakeDraftSnapshot): boolean {
+  if (snapshot.step > 1 || snapshot.createdCaseId || snapshot.createAttempt || snapshot.partyDrafts.length ||
+      snapshot.selectedLawyerIds.length || snapshot.proceduralTemplateIds.length) return true;
+  return ['caseName', 'caseNumber', 'court', 'causeOfAction', 'stage', 'attorney', 'ourPartyName', 'oppPartyName', 'caseParentDir', 'saveTargetDir']
+    .some(key => typeof snapshot.form[key] === 'string' && snapshot.form[key].trim());
+}
+
+export function isCaseCreateResultUnknown(error: unknown): boolean {
+  const status = (error as { status?: unknown })?.status;
+  return typeof status !== 'number' || status < 400 || status >= 500 || status === 409;
+}
+
+export function createCaseIntakeWizardId(): string {
+  return `wizard-${crypto.randomUUID()}`;
+}
+
+export function summarizeCaseIntakeDraft(wizardId: string, snapshot: CaseIntakeDraftSnapshot, updatedAt: string) {
+  const safe = restoreCaseIntakeDraft(snapshot);
+  return { ...safe, wizardId, caseName: typeof safe.form.caseName === 'string' && safe.form.caseName.trim() ? safe.form.caseName : '未命名案件', updatedAt };
 }

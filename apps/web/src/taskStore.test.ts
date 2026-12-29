@@ -58,3 +58,33 @@ test('顶部刷新不抢任务页，慢旧请求被手动重读抢占，403 清�
   assert.deepEqual(store.getBucketItems('active'), []);
   assert.equal(store.getState().readStateByBucket.active?.data, undefined);
 });
+
+test('轮询停止后可重启，连续失败按 5/10/20/30 秒退避且手动重读不被旧请求阻塞', async () => {
+  const delays: number[] = [];
+  const originalSetTimeout = globalThis.setTimeout;
+  (globalThis as any).setTimeout = (callback: () => void, delay?: number) => {
+    delays.push(delay || 0);
+    return originalSetTimeout(callback, 60_000);
+  };
+  try {
+    let failures = 0;
+    const store = createTaskStore({ loadOverview: async () => {
+      failures += 1;
+      throw new Error('503');
+    } });
+    store.startPolling(() => true);
+    for (const expected of [5000, 10000, 20000, 30000, 30000]) {
+      await store.refresh();
+      assert.equal(delays.at(-1), expected);
+    }
+    store.stopPolling();
+    const before = failures;
+    store.startPolling(() => false);
+    await Promise.resolve();
+    assert.equal(failures, before, '隐藏重启不得自动发请求');
+    store.stopPolling();
+    store.dispose();
+  } finally {
+    (globalThis as any).setTimeout = originalSetTimeout;
+  }
+});
