@@ -25,6 +25,8 @@ test('R20 任务投影返回任务ID/线程/审批/事件序号与允许动作�
   const a = createTaskRun({ caseId, title: '线程甲任务', threadId: 'thread-a', operationId: 'op-r20-a' });
   const b = createTaskRun({ caseId, title: '线程乙任务', threadId: 'thread-b', operationId: 'op-r20-b' });
   const context = (taskId: string, threadId: string, originTab: string) => {
+    getDb().prepare(`INSERT INTO chat_messages(id,case_id,channel,thread_id,role,content,created_at)
+      VALUES (?,?,'todos_logs',?,'user','测试消息',?)`).run(`user-${taskId}`, caseId, threadId, new Date().toISOString());
     getDb().prepare(`INSERT INTO ux_task_context(task_id,case_id,channel,thread_id,origin_tab,request_hash,user_message_id,phase,revision)
       VALUES (?,?,?,?,?,?,?,'running',1)`).run(taskId, caseId, 'todos_logs', threadId, originTab, `hash-${taskId}`, `user-${taskId}`);
   };

@@ -39,7 +39,11 @@ async function dashboard<T>(req: FastifyRequest, request: DashboardRequest): Pro
   if (response.status === 401) sharedFailure('案件总控登录已过期', 401);
   if (response.status === 403) sharedFailure('当前总控账号没有该节点操作权限', 403);
   if (!response.ok) sharedFailure('案件总控拒绝本次操作，请在总控核对', 502);
-  return response.json() as Promise<T>;
+  try {
+    const payload = await response.json();
+    if (!payload || typeof payload !== 'object' || payload.ok === false) sharedFailure('案件总控未确认操作结果', 502);
+    return payload as T;
+  } catch { sharedFailure('案件总控回执无法核实', 502); }
 }
 
 function readDashboard(req: FastifyRequest): Promise<Snapshot> {
@@ -85,8 +89,10 @@ function applyOverride(node: DeadlineRecord, override?: Override): DeadlineRecor
     if (patch[key] !== undefined) Object.assign(edited, { [key]: patch[key] ?? undefined });
   }
   const legacyDate = patch.eventDate !== undefined && patch.eventDate !== node.eventDate ? patch.eventDate : undefined;
-  const legacyTime = patch.eventTime !== undefined && patch.eventTime !== node.eventTime ? patch.eventTime || undefined : undefined;
-  if (legacyDate || legacyTime) edited.legacyScheduleOverride = { ...(legacyDate ? { eventDate: legacyDate } : {}), ...(legacyTime ? { eventTime: legacyTime } : {}) };
+  const timeChanged = patch.eventTime !== undefined && (patch.eventTime || '') !== (node.eventTime || '');
+  if (legacyDate !== undefined || timeChanged) edited.legacyScheduleOverride = {
+    ...(legacyDate !== undefined ? { eventDate: legacyDate } : {}), ...(timeChanged ? { eventTime: patch.eventTime || '' } : {})
+  };
   return edited;
 }
 
@@ -97,6 +103,10 @@ function sharedFailure(message: string, statusCode = 400, code?: string): never 
 async function readBoundNodes(req: FastifyRequest, selected: Binding[]): Promise<DeadlineRecord[]> {
   if (!selected.length) return [];
   const data = await readDashboard(req);
+  if (!Array.isArray(data.nodes) || data.nodes.some(node => !node || typeof node.case_id !== 'string' ||
+      !Number.isSafeInteger(node.id) || typeof node.event !== 'string' || typeof node.date !== 'string' ||
+      (node.notes != null && typeof node.notes !== 'string') || (node.source != null && typeof node.source !== 'string') ||
+      !['pending', 'done', 'cancelled'].includes(node.status))) sharedFailure('共享节点数据无法核实', 502);
   return data.nodes.flatMap(node => {
     const binding = selected.find(item => item.external_id === node.case_id);
     return binding ? [mapNode(binding, node)] : [];
@@ -112,8 +122,9 @@ export async function sharedNodes(req: FastifyRequest, selected = bindings()) {
 }
 
 function currentOverride(node: DeadlineRecord, expectedUpdatedAt: string): Override | undefined {
-  const override = getDb().prepare('SELECT * FROM deadline_local_overrides WHERE deadline_id=? AND case_id=?')
-    .get(node.id, node.caseId) as Override | undefined;
+  const override = getDb().prepare('SELECT * FROM deadline_local_overrides WHERE deadline_id=?')
+    .get(node.id) as Override | undefined;
+  if (override && override.case_id !== node.caseId) sharedFailure('共享节点绑定已变更，请核对', 409);
   const current = applyOverride(node, override);
   if (!current) sharedFailure('该共享待办不存在或已隐藏，请刷新后重试', 404);
   if (current.updatedAt !== expectedUpdatedAt) sharedFailure('该待办已变更，请刷新后重试', 409);
@@ -122,7 +133,10 @@ function currentOverride(node: DeadlineRecord, expectedUpdatedAt: string): Overr
 
 export async function editSharedDeadline(req: FastifyRequest, id: string, patch: DeadlineEditInput): Promise<DeadlineRecord> {
   const { expectedUpdatedAt, ...next } = patch ?? {};
+  const node = (await readBoundNodes(req, bindings())).find(item => item.id === id);
+  if (!node) sharedFailure('该共享待办不存在或已隐藏，请刷新后重试', 404);
   if (typeof expectedUpdatedAt !== 'string') sharedFailure('缺少待办版本，请刷新后重试');
+  const override = currentOverride(node, expectedUpdatedAt);
   // 请求体白名单允许旧客户端携带日期/时间进入后续与总控权威值比较；真正落库的覆盖字段仍受 editableFields 限制。
   const requestAllowed = new Set<string>([...editableFields, 'eventDate', 'eventTime']);
   for (const key of Object.keys(next)) {
@@ -130,15 +144,6 @@ export async function editSharedDeadline(req: FastifyRequest, id: string, patch:
   }
   if (next.title !== undefined && (typeof next.title !== 'string' || !next.title.trim())) sharedFailure('待办名称不能为空');
   if (next.eventType !== undefined && (typeof next.eventType !== 'string' || !next.eventType.trim())) sharedFailure('待办类型不能为空');
-  if (next.eventDate !== undefined && next.eventDate !== null) {
-    const parsed = new Date(`${next.eventDate}T00:00:00Z`);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(next.eventDate) || Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== next.eventDate) {
-      sharedFailure('日期必须为有效的 YYYY-MM-DD');
-    }
-  }
-  if (next.eventTime !== undefined && next.eventTime !== null && next.eventTime !== '' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(next.eventTime))) sharedFailure('时间必须为 HH:MM');
-  const node = (await readBoundNodes(req, bindings())).find(item => item.id === id);
-  if (!node) sharedFailure('该共享待办不存在或已隐藏，请刷新后重试', 404);
   // 与总控权威值一致（含旧客户端回传同值）则剔除后正常处理；任何实际改动或清空仍整单 409。
   if (next.eventDate !== undefined && next.eventDate !== node.eventDate) {
     sharedFailure('共享节点日期以案件总控为准，请在总控改期', 409, 'SHARED_SCHEDULE_READ_ONLY');
@@ -149,7 +154,7 @@ export async function editSharedDeadline(req: FastifyRequest, id: string, patch:
   }
   delete next.eventDate;
   delete next.eventTime;
-  const override = currentOverride(node, expectedUpdatedAt);
+  if (!Object.keys(next).length) return applyOverride(node, override)!;
   const now = nextDeadlineVersion(override?.updated_at || node.updatedAt);
   const patchJson = JSON.stringify({ ...readPatch(override), ...next });
   getDb().prepare(`INSERT INTO deadline_local_overrides(deadline_id,case_id,patch_json,deleted_at,updated_at) VALUES (?,?,?,NULL,?)
@@ -188,4 +193,21 @@ export async function changeSharedNode(req:FastifyRequest,id:string,endpoint:'re
   const updated = (await sharedNodes(req)).find(n => n.id===id);
   if (!updated) throw new Error('节点已处理，刷新共享台账时未找到原记录');
   return updated;
+}
+
+/** 入参为路由刚完成授权与版本核对的快照。没有明确的子项 ID 时，不按同名同日猜测。 */
+export async function writeSharedCompletion(req: FastifyRequest, node: DeadlineRecord, result: string,
+  next?: { eventDate: string; title: string }) {
+  const reply = await dashboard<{ next_id?: number; next?: { id?: number } }>(req, {
+    endpoint: 'result', method: 'PUT', body: { id: Number(node.id.slice(7)), result,
+      ...(next ? { next_date: next.eventDate, next_notes: next.title } : {}) }
+  });
+  const nodes = await sharedNodes(req);
+  const completed = nodes.find(item => item.id === node.id && item.caseId === node.caseId);
+  if (!completed) sharedFailure('无法回读原节点', 502);
+  const nextId = reply.next_id ?? reply.next?.id;
+  const child = Number.isSafeInteger(nextId)
+    ? nodes.find(item => item.id === 'shared-' + nextId && item.caseId === node.caseId)
+    : undefined;
+  return { completed, next: child };
 }

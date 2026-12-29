@@ -73,3 +73,27 @@ test('案件名称为空时自动保存被拒绝，原名称保持不变', async
   assert.equal(response.statusCode, 400);
   assert.equal(getCaseRow(profile.caseId)?.profile.caseName, '名称保护测试案');
 });
+
+test('可移植资料同版本被改后按原值拒绝，不写文件，条件字段不能落入资料', async () => {
+  const { profile, rootPath } = createNewCase({ caseName: '档案外部冲突', notes: '原稿' });
+  const { portableMetadataPath } = await import('../casePortableMetadata.js');
+  const file = portableMetadataPath(rootPath);
+  const disk = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.writeFileSync(file, JSON.stringify({ ...disk, notes: '另一端改写', updatedAt: profile.updatedAt }));
+  const before = fs.readFileSync(file);
+  const patch = (payload: object) => app.inject({ method: 'PATCH', headers: { 'x-litigation-workbench': '1' },
+    url: '/api/cases/' + profile.caseId + '/profile', payload });
+  const stale = await patch({ notes: '本机修改', expectedValues: { notes: '原稿' }, expectedUpdatedAt: profile.updatedAt });
+  assert.equal(stale.statusCode, 409);
+  assert.equal(stale.json().currentVersion, profile.updatedAt);
+  assert.deepEqual(stale.json().conflictFields, ['notes']);
+  assert.deepEqual(fs.readFileSync(file), before);
+  for (const condition of [{ expectedUpdatedAt: '' }, { expectedValues: ['bad'] }, { expectedValues: { workStatus: 'active' } }]) {
+    assert.equal((await patch({ notes: '错误写入', ...condition })).statusCode, 400);
+  }
+  assert.deepEqual(fs.readFileSync(file), before);
+  const saved = await patch({ notes: '本人选择新稿', expectedValues: { notes: '另一端改写' }, expectedUpdatedAt: profile.updatedAt });
+  assert.equal(saved.statusCode, 200);
+  assert.ok(saved.json().profile.updatedAt > profile.updatedAt);
+  assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /expectedValues|expectedUpdatedAt/);
+});

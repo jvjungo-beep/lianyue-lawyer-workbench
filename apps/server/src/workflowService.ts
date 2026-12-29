@@ -8,7 +8,8 @@ import type {
   TaskRunRecord,
   TaskRunStatus
 } from '@litigation/shared';
-import { getCaseRow, getDb, listCases, listDocuments } from './db.js';
+import { getCaseRow, getDb, listCases } from './db.js';
+import { visibleTaskRows, type TaskRow } from './modules/system/taskAccess.js';
 import { listStandaloneTodos } from './standaloneTodoService.js';
 import { isCaseUnderExcludedSyncRoot } from './excludedSyncRoots.js';
 
@@ -414,9 +415,9 @@ export function setDeadlineStatusInTx(id: string, status: DeadlineStatus, result
     fail(`节点已${current.status === 'cancelled' ? '取消' : '办结'}，拒绝迟到的状态覆盖；如需继续请先恢复待办`, 409);
   }
   const now = nextDeadlineVersion(current.updatedAt);
-  const nextResult = result !== undefined ? (result.trim() || null) : (current.result ?? null);
+  const nextResult = status !== 'pending' && result !== undefined ? (result.trim() || null) : (current.result ?? null);
   const changed = getDb().prepare(`UPDATE deadlines SET status = ?, result = ?, updated_at = ?, completed_at = ?
-    WHERE id = ? AND updated_at = ?`)
+    WHERE id = ? AND updated_at = ? AND deleted_at IS NULL`)
     .run(status, nextResult, now, status === 'pending' ? null : now, id, expectedUpdatedAt);
   if (!changed.changes) fail('节点版本已变更，请刷新后重试', 409);
   return getDeadline(id)!;
@@ -435,17 +436,17 @@ export function completeDeadlineWithNextInTx(
   result = '',
   next?: Omit<DeadlineInput, 'caseId' | 'operationId'> & { operationId?: string },
   expectedUpdatedAt?: string
-): { completed: DeadlineRecord; next?: DeadlineRecord } {
+): { completed: DeadlineRecord; next?: DeadlineRecord; nextReused?: boolean } {
   const current = getDeadline(id);
   if (!current) throw new Error('节点不存在');
-  if (next) next = normalizeNextDeadline(next, { caseId: current.caseId, currentDeadlineId: current.id });
+  if (next !== undefined) next = normalizeNextDeadline(next, { caseId: current.caseId, currentDeadlineId: current.id });
   const expected = expectedUpdatedAt || current.updatedAt;
   if (expected !== current.updatedAt) fail('节点版本已变更，请刷新后重试', 409);
   const completed = setDeadlineStatusInTx(id, 'done', result.trim(), expected);
   let createdNext: DeadlineRecord | undefined;
   if (next) {
     const isPreservation = /保全|续封/.test(current.eventType) || /保全|续封/.test(next.eventType);
-    createdNext = createDeadlineInTx({
+    const input = {
       ...next,
       ...(isPreservation ? {
         propertySummary: next.propertySummary ?? current.propertySummary,
@@ -454,8 +455,18 @@ export function completeDeadlineWithNextInTx(
         remindBeforeDays: next.remindBeforeDays ?? current.remindBeforeDays ?? [30, 15, 7, 1]
       } : {}),
       caseId: current.caseId,
-      operationId: next.operationId || `derived:${id}:${next.eventDate}:${next.eventType}`
-    });
+      operationId: `derived:${id}:${next.eventDate}:${next.eventType}`
+    };
+    const reused = findImportedDeadline(input.operationId, current.caseId) || findMatchingHearing(input);
+    createdNext = createDeadlineInTx(input);
+    if (reused) {
+      const changed = (['title','eventType','eventDate','eventTime','place','owner','notes','propertySummary',
+        'preservationCourt','relatedDeadlineId'] as const).some(field => (input[field] || '') !== (createdNext![field] || ''));
+      if (changed || createdNext.id === id || JSON.stringify(reminderDays(input)) !== JSON.stringify(createdNext.remindBeforeDays || [])) {
+        throw Object.assign(new Error('已有关联节点与本次提交内容不一致，请核对'), { statusCode: 409, code: 'NEXT_DEADLINE_CONFLICT' });
+      }
+      return { completed, next: createdNext, nextReused: true };
+    }
   }
   return { completed, next: createdNext };
 }
@@ -465,14 +476,14 @@ export function completeDeadlineWithNext(
   result = '',
   next?: Omit<DeadlineInput, 'caseId' | 'operationId'> & { operationId?: string },
   expectedUpdatedAt?: string
-): { completed: DeadlineRecord; next?: DeadlineRecord } {
+): { completed: DeadlineRecord; next?: DeadlineRecord; nextReused?: boolean } {
   const current = getDeadline(id);
   if (!current) throw new Error('节点不存在');
-  if (next) next = normalizeNextDeadline(next, { caseId: current.caseId, currentDeadlineId: current.id });
+  if (next !== undefined) next = normalizeNextDeadline(next, { caseId: current.caseId, currentDeadlineId: current.id });
   const expected = expectedUpdatedAt || current.updatedAt;
   if (expected !== current.updatedAt) fail('节点版本已变更，请刷新后重试', 409);
   const db = getDb();
-  let outcome: { completed: DeadlineRecord; next?: DeadlineRecord };
+  let outcome: { completed: DeadlineRecord; next?: DeadlineRecord; nextReused?: boolean };
   db.exec('BEGIN IMMEDIATE');
   try {
     outcome = completeDeadlineWithNextInTx(id, result, next, expected);
@@ -485,91 +496,85 @@ export function completeDeadlineWithNext(
   return outcome;
 }
 
-export function listTasks(caseId?: string, limit = 100): TaskRunRecord[] {
-  const numeric = Number.isFinite(limit) ? limit : 100;
-  const safeLimit = Math.max(1, Math.min(500, Math.floor(numeric)));
-  const rows = caseId
-    ? getDb().prepare('SELECT * FROM task_runs WHERE case_id = ? ORDER BY created_at DESC LIMIT ?').all(caseId, safeLimit)
-    : getDb().prepare('SELECT * FROM task_runs ORDER BY created_at DESC LIMIT ?').all(safeLimit);
-  return (rows as Array<Record<string, unknown>>).map(mapTask);
+function taskLimit(limit: number): number {
+  return Math.max(1, Math.min(500, Math.floor(Number.isFinite(limit) ? limit : 100)));
 }
 
-function collectArtifactIds(value: unknown, result: Set<string>, depth = 0): void {
-  if (depth > 5 || !value) return;
-  if (Array.isArray(value)) {
-    for (const item of value.slice(0, 100)) collectArtifactIds(item, result, depth + 1);
-    return;
-  }
-  if (typeof value !== 'object') return;
-  const record = value as Record<string, unknown>;
-  for (const key of ['docId', 'documentId', 'artifactId', 'timelineDocumentId']) {
-    if (typeof record[key] === 'string' && record[key]) result.add(String(record[key]));
-  }
-  if (typeof record.id === 'string' && record.id && /doc|document|artifact|timeline/i.test(String(record.type || record.kind || ''))) {
-    result.add(record.id);
-  }
-  for (const key of ['toolTrace', 'result', 'results', 'items', 'documents']) collectArtifactIds(record[key], result, depth + 1);
+export function listTasks(caseId?: string, limit = 100, scopeId?: string | null): TaskRunRecord[] {
+  return visibleTaskRows(scopeId, { caseId }).slice(0, taskLimit(limit)).map(mapTask);
 }
 
-/** 受限任务仅对所属私有分区可见；无 scope_id 的历史记录维持原案件级访问。 */
-export function isTaskVisibleInScope(taskId: string, scopeId?: string | null): boolean {
-  const row = getDb().prepare('SELECT scope_id FROM ux_task_context WHERE task_id=?').get(taskId) as { scope_id?: string | null } | undefined;
-  if (!row || !row.scope_id) return true;
-  return Boolean(scopeId && row.scope_id === scopeId);
-}
+/** 旧客户端保留数值游标。每次可见状态变化分配严格递增的序号，避免同毫秒和时钟回拨漏项。
+ *  进程重启后首次读取重新投影，客户端按任务 ID 合并。新客户端按 createdAt + id 翻页。 */
+const taskSequences = new WeakMap<ReturnType<typeof getDb>, {
+  last: number; byId: Map<string, { signature: string; sequence: number }>;
+}>();
 
-/** R20：任务中心投影补充原线程/审批/成果与事件序号，供前台按序补查而不跳相邻会话。 */
-export function listTaskCenterRecords(caseId?: string, limit = 100, sinceSeq?: number, scopeId?: string | null): TaskRunRecord[] {
-  const tasks = listTasks(caseId, limit);
+function taskEventSeq(row: TaskRow): number {
   const db = getDb();
-  const visibleTasks = scopeId === undefined
-    ? tasks
-    : tasks.filter((task) => isTaskVisibleInScope(task.id, scopeId));
-  return visibleTasks.map((task) => {
-    const context = db.prepare('SELECT * FROM ux_task_context WHERE task_id=?').get(task.id) as Record<string, unknown> | undefined;
-    const approvalIds = context
-      ? (db.prepare('SELECT approval_id FROM ux_task_approvals WHERE task_id=? ORDER BY approval_id').all(task.id) as Array<{ approval_id: string }>).map((row) => row.approval_id)
-      : [];
-    let artifactIds: string[] = [];
-    if (context?.artifact_ids_json) {
-      try {
-        const parsed = JSON.parse(String(context.artifact_ids_json)) as unknown;
-        if (Array.isArray(parsed)) artifactIds = parsed.filter((item): item is string => typeof item === 'string').slice(0, 50);
-      } catch { /* malformed context remains read-only */ }
-    }
-    const exact = Boolean(context && context.user_message_id && context.channel && context.thread_id);
-    const eventSeq = Number.isFinite(Date.parse(task.updatedAt)) ? Date.parse(task.updatedAt) : 0;
-    const allowedActions: NonNullable<TaskRunRecord['allowedActions']> = !exact
-      ? ['view_only']
-      : task.status === 'running' || task.status === 'queued'
-        ? ['cancel', 'view_origin']
-        : task.status === 'waiting_approval'
-          ? ['approve', 'reject', 'view_origin']
-          : ['view_origin'];
-    return {
-      ...task,
-      taskId: task.id,
-      ...(context ? {
-        channel: String(context.channel) as 'assistant' | 'todos_logs',
-        threadId: String(context.thread_id || 'default'),
-        ...(context.origin_tab ? { originTab: String(context.origin_tab) } : {}),
-        ...(context.user_message_id ? { userMessageId: String(context.user_message_id) } : {}),
-        ...(context.assistant_message_id ? { assistantMessageId: String(context.assistant_message_id) } : {}),
-        revision: Number(context.revision || 1), phase: String(context.phase || task.status),
-        progressUpdatedAt: context.progress_at ? String(context.progress_at) : task.updatedAt
-      } : { progressUpdatedAt: task.updatedAt }),
-      ...(approvalIds.length ? { approvalId: approvalIds[0], approvalIds } : {}),
-      artifactIds,
-      eventSeq,
-      allowedActions,
-      locationState: (exact ? 'exact' : 'legacy_readonly') as 'exact' | 'legacy_readonly'
-    };
-  }).filter((task) => sinceSeq === undefined || (task.eventSeq || 0) > sinceSeq);
+  let state = taskSequences.get(db);
+  if (!state) {
+    state = { last: Date.now() - 1, byId: new Map() };
+    taskSequences.set(db, state);
+  }
+  const signature = JSON.stringify([row.updated_at, row.revision, row.status, row.user_id, row.assistant_id]);
+  const previous = state.byId.get(row.id);
+  if (previous?.signature === signature) return previous.sequence;
+  state.last = Math.max(Date.now(), state.last + 1);
+  state.byId.set(row.id, { signature, sequence: state.last });
+  return state.last;
 }
 
-export function getTaskRun(id: string): TaskRunRecord | undefined {
-  const row = getDb().prepare('SELECT * FROM task_runs WHERE id = ?').get(id) as Record<string, unknown> | undefined;
-  return row ? mapTask(row) : undefined;
+export function isTaskVisibleInScope(taskId: string, scopeId?: string | null): boolean {
+  return visibleTaskRows(scopeId, { taskId }).length > 0;
+}
+
+export function projectTask(row: TaskRow, scopeId?: string | null): TaskRunRecord {
+  const task = mapTask(row);
+  const db = getDb();
+  const approvalIds = db.prepare(`SELECT a.id FROM ux_task_approvals l
+    JOIN agent_approvals a ON a.id=l.approval_id AND a.session_key=?
+    LEFT JOIN ux_approval_targets target ON target.approval_id=a.id
+    WHERE l.task_id=? AND (target.scope_id IS NULL OR target.scope_id=?)
+    ORDER BY (a.status='pending') DESC,a.id`).all(task.caseId, task.id, scopeId || null).map(item => String(item.id));
+  const artifactIds = db.prepare(`SELECT DISTINCT d.id FROM json_each(CASE WHEN json_valid(?) THEN ? ELSE '[]' END) item
+    JOIN documents d ON d.id=item.value AND d.case_id=? WHERE item.type='text' ORDER BY item.key LIMIT 50`)
+    .all(String(row.artifact_ids_json || '[]'), String(row.artifact_ids_json || '[]'), task.caseId).map(item => String(item.id));
+  const exact = Boolean(row.user_id && row.channel && row.context_thread &&
+    (task.status !== 'done' || row.assistant_id));
+  const allowedActions: NonNullable<TaskRunRecord['allowedActions']> = !exact
+    ? ['view_only']
+    : task.status === 'running' || task.status === 'queued'
+      ? ['cancel', 'view_origin']
+      : task.status === 'waiting_approval' && approvalIds.length
+        ? ['approve', 'reject', 'view_origin']
+        : ['view_origin'];
+  return {
+    ...task, taskId: task.id, eventSeq: taskEventSeq(row), artifactIds, allowedActions,
+    locationState: exact ? 'exact' : 'legacy_readonly', progressUpdatedAt: row.progress_at || task.updatedAt,
+    ...(row.channel && row.context_thread ? {
+      channel: row.channel, threadId: row.context_thread,
+      ...(row.origin_tab ? { originTab: String(row.origin_tab) } : {}),
+      ...(row.user_id ? { userMessageId: row.user_id } : {}),
+      ...(row.assistant_id ? { assistantMessageId: row.assistant_id } : {}),
+      revision: row.revision || 1, phase: row.phase || task.status
+    } : {}),
+    ...(approvalIds.length ? { approvalId: approvalIds[0], approvalIds } : {})
+  };
+}
+
+export function listTaskCenterRecords(caseId?: string, limit = 100, sinceSeq?: number, scopeId?: string | null): TaskRunRecord[] {
+  const rows = visibleTaskRows(scopeId, { caseId });
+  // 先登记全体候选版本，增量按旧到新截取，serverSeq 只前进到已返回的记录。
+  for (let i = rows.length - 1; i >= 0; --i) taskEventSeq(rows[i]);
+  const selected = sinceSeq === undefined ? rows : rows.filter(row => taskEventSeq(row) > sinceSeq)
+    .sort((a, b) => taskEventSeq(a) - taskEventSeq(b));
+  return selected.slice(0, taskLimit(limit)).map(row => projectTask(row, scopeId));
+}
+
+export function getTaskRun(id: string, scopeId?: string | null): TaskRunRecord | undefined {
+  const row = visibleTaskRows(scopeId, { taskId: id })[0];
+  return row ? projectTask(row, scopeId) : undefined;
 }
 
 export function createTaskRun(input: {
@@ -594,10 +599,10 @@ export function createTaskRun(input: {
 }
 
 /** 重试前先找原任务：同一操作号已有任务时不得重复执行。 */
-export function findTaskRunByOperationId(operationId: string): TaskRunRecord | undefined {
+export function findTaskRunByOperationId(operationId: string, scopeId?: string | null, caseId?: string, chatOnly = false): TaskRunRecord | undefined {
   if (!operationId) return undefined;
-  const row = getDb().prepare('SELECT * FROM task_runs WHERE operation_id = ?').get(operationId) as Record<string, unknown> | undefined;
-  return row ? mapTask(row) : undefined;
+  const row = visibleTaskRows(scopeId, { operationId, caseId, chatOnly })[0];
+  return row ? projectTask(row, scopeId) : undefined;
 }
 
 export function finishTaskRun(
@@ -648,7 +653,7 @@ export function reconcileInterruptedTaskRuns(
       : '服务重启或连接中断，任务已中断；请核对处理记录后重新发起。'
   );
   const reconcileDb = getDb();
-  const staleRows = (reconcileDb.prepare(`SELECT * FROM task_runs WHERE status = 'running' ORDER BY created_at ASC`)
+  const staleRows = (reconcileDb.prepare(`SELECT * FROM task_runs WHERE status IN ('running','queued') ORDER BY created_at ASC`)
     .all() as Array<Record<string, unknown>>).filter((row) => !active.has(String(row.id)));
   const reconciled: TaskRunRecord[] = [];
   if (!staleRows.length) return reconciled;
@@ -657,11 +662,11 @@ export function reconcileInterruptedTaskRuns(
     for (const row of staleRows) {
       const now = nowIso();
       const changed = reconcileDb.prepare(`UPDATE task_runs SET status = ?, error_message = ?, updated_at = ?, completed_at = ?
-        WHERE id = ? AND status = 'running'`).run(status, reason, now, now, String(row.id));
+        WHERE id = ? AND status IN ('running','queued')`).run(status, reason, now, now, String(row.id));
       if (!changed.changes) continue;
       // 同事务同步侧表阶段与修订号，避免重启后界面永久停留在思考态。
       reconcileDb.prepare(`UPDATE ux_task_context SET phase=?,terminal_code=?,progress_text=COALESCE(?,progress_text),
-        progress_at=?,revision=revision+1 WHERE task_id=?`).run(status, status, reason, now, String(row.id));
+        progress_at=?,revision=revision+1 WHERE task_id=?`).run(status, 'INTERRUPTED', reason, now, String(row.id));
       const updated = reconcileDb.prepare('SELECT * FROM task_runs WHERE id = ?').get(String(row.id)) as Record<string, unknown>;
       reconciled.push(mapTask(updated));
     }
@@ -720,19 +725,20 @@ export function getDashboardData(shared:DeadlineRecord[] = [], options: {
   const allDeadlines = deduplicateDeadlines([...localPending, ...shared.filter(d=>d.status==='pending')])
     .filter((item) => !hiddenCaseIds.has(item.caseId))
     .sort((a,b)=>a.eventDate.localeCompare(b.eventDate) || (a.eventTime || '').localeCompare(b.eventTime || ''));
-  const overdueItems = allDeadlines.filter((d) => d.eventDate && d.eventDate < today);
-  const unscheduledItems: DeadlineRecord[] = [];
-  const upcomingDeadlines = allDeadlines.filter((d) => d.eventDate >= today);
-  const hearingSchedule = allDeadlines.filter((d) => d.eventDate >= today && isHearingScheduleItem(d));
+  const overdueItems = allDeadlines.filter((d) => validEventDate(d.eventDate) && d.eventDate < today);
+  const unscheduledItems = allDeadlines.filter(d => !validEventDate(d.eventDate));
+  const upcomingDeadlines = allDeadlines.filter((d) => validEventDate(d.eventDate) && d.eventDate >= today);
+  const hearingSchedule = allDeadlines.filter((d) => validEventDate(d.eventDate) && d.eventDate >= today && isHearingScheduleItem(d));
   const hearingDays = new Map<string, Set<string>>();
-  for (const d of allDeadlines.filter(isHearingScheduleItem)) {
+  for (const d of allDeadlines.filter(d => validEventDate(d.eventDate) && isHearingScheduleItem(d))) {
     const slots = hearingDays.get(d.eventDate) || new Set<string>();
     slots.add(hearingConflictSlotKey(d));
     hearingDays.set(d.eventDate, slots);
   }
   const pendingDocuments = visibleCases.reduce((sum, c) => sum + c.inboxCount, 0);
-  const sharedState = options.sharedState || (options.sharedWarning ? 'error' : 'ready');
+  const sharedState = options.sharedState || (options.sharedWarning ? 'error' : shared.length || boundCaseIds.size ? 'ready' : 'not_configured');
   return {
+    ...(options.sharedWarning ? { sharedWarning: options.sharedWarning } : {}),
     sourceStatus: {
       local: { state: 'ready', asOf },
       standalone: { state: 'ready', asOf },
@@ -750,7 +756,6 @@ export function getDashboardData(shared:DeadlineRecord[] = [], options: {
     unscheduledItems,
     standaloneTodos: listStandaloneTodos('pending'),
     hearingSchedule,
-    recentTasks: listTasks(undefined, 12).filter((task) => !hiddenCaseIds.has(task.caseId)
-      && (options.scopeId === undefined || isTaskVisibleInScope(task.id, options.scopeId)))
+    recentTasks: listTasks(undefined, 12, options.scopeId).filter(task => !hiddenCaseIds.has(task.caseId))
   };
 }

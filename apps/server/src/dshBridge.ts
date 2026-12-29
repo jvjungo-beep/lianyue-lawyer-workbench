@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { visibleMessages } from './modules/system/taskAccess.js';
 import OpenAI from 'openai';
 import { DeepSeekHarness, type HarnessNotification } from '@deepseek-ai/dsh-sdk-client';
 import {
@@ -33,7 +34,6 @@ import {
   getChatSessionRevision,
   getDocument,
   getDocumentPages,
-  listChatMessages,
   listDocuments,
   searchEvidence
 } from './db.js';
@@ -74,6 +74,8 @@ export interface AgentRunHeartbeat {
 export interface AgentStreamCallbacks {
   onStatus?: (msg: string) => void;
   onTool?: (tool: { name: string; status: string; summary?: string }) => void;
+  /** 仅在服务端传递，不能把工具参数和完整回执混入 SSE。 */
+  onToolResult?: (result: unknown) => void;
   onDelta?: (text: string) => void;
   onHeartbeat?: (heartbeat: AgentRunHeartbeat) => void;
 }
@@ -725,6 +727,7 @@ function buildCaseContextPreamble(
 
 function extractTextDeltaFromDshNotification(n: HarnessNotification, expectedSessionId?: string): {
   delta?: string;
+  toolResult?: unknown;
   tools?: Array<{ name: string; status: string; summary?: string; callId?: string }>;
 } {
   const params = (n.params || {}) as Record<string, unknown>;
@@ -804,6 +807,7 @@ function extractTextDeltaFromDshNotification(n: HarnessNotification, expectedSes
             : undefined;
     if (rawName || callId) {
       return {
+        toolResult: data.result ?? data.message ?? data.output ?? data,
         tools: [{ name: rawName.replace(/^mcp__litigation_mcp__/, ''), status: 'done', callId }]
       };
     }
@@ -969,6 +973,9 @@ export function getDirectLegalTools(): OpenAI.Chat.Completions.ChatCompletionToo
 
 // Direct tool-calling loop used when the configured model runs without dsh.
 async function runDirectDeepSeekLoop(params: {
+  scopeId?: string;
+  channel?: ChatMessageChannel;
+  threadId?: string;
   caseId: string;
   profile: CaseProfile;
   rootPath: string;
@@ -999,7 +1006,7 @@ async function runDirectDeepSeekLoop(params: {
   const tools = getDirectLegalTools().filter((tool) =>
     !hearingPreparation || HEARING_PREPARATION_TOOLS.has(tool.function.name)
   );
-  const historyMessages = buildDirectConversationHistory(listChatMessages(caseId), userMessage);
+  const historyMessages = buildDirectConversationHistory(visibleMessages(caseId, params.channel || 'assistant', params.threadId || 'default', params.scopeId), userMessage);
 
   const messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [
     { role: 'system', content: systemInstruction },
@@ -1235,7 +1242,9 @@ async function runDirectDeepSeekLoop(params: {
         }
       } catch (err) {
         if (signal.aborted || getAgentRunControlError(err)) throw err;
-        toolResultObj = { error: err instanceof Error ? err.message : String(err) };
+        const approvalId = (err as { approvalId?: unknown } | null)?.approvalId;
+        toolResultObj = { error: err instanceof Error ? err.message : String(err),
+          ...(typeof approvalId === 'string' ? { approvalId } : {}) };
         summary = `执行失败: ${err instanceof Error ? err.message : String(err)}`;
       }
 
@@ -1250,6 +1259,7 @@ async function runDirectDeepSeekLoop(params: {
         content: JSON.stringify(toolResultObj)
       });
       toolResults.push(toolResultObj);
+      callbacks.onToolResult?.(toolResultObj);
     }
   }
 
@@ -1267,6 +1277,7 @@ async function runDirectDeepSeekLoop(params: {
 }
 
 export async function runAgentTurn(params: {
+  scopeId?: string;
   caseId: string;
   channel?: ChatMessageChannel;
   threadId?: string;
@@ -1318,6 +1329,7 @@ export async function runAgentTurn(params: {
       markActivity(message);
       params.callbacks.onStatus?.(message);
     },
+    onToolResult: result => params.callbacks.onToolResult?.(result),
     onTool: (tool) => {
       throwIfAgentRunAborted(signal);
       markActivity();
@@ -1399,6 +1411,7 @@ export async function runAgentTurn(params: {
         console.warn('[dshBridge] 办案引擎启动前失败，回退直连通道：', message);
         callbacks.onStatus?.('主处理通道启动失败，正在尝试备用通道；如仍失败，可在处理记录中查看原因…');
         return runDirectDeepSeekLoop({
+          scopeId: params.scopeId, channel, threadId: params.threadId,
           caseId: params.caseId,
           profile,
           rootPath,
@@ -1433,6 +1446,7 @@ export async function runAgentTurn(params: {
           .join('\n\n');
 
         const toolTrace: Array<{ name: string; status: string; summary?: string }> = [];
+        const toolResults: unknown[] = [];
         // pi-ai 路由的 tool/result 只有 toolCallId，需要按 callId 回填工具名
         const callNames = new Map<string, string>();
         let streamedText = '';
@@ -1442,9 +1456,9 @@ export async function runAgentTurn(params: {
         const normalizedThread = params.threadId && params.threadId !== 'default'
           ? params.threadId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48)
           : '';
-        const sessionId = `litigation-${runtimeKey}${normalizedThread ? `-t-${normalizedThread}` : ''}${revision ? `-${revision}` : ''}`;
+        const sessionId = `litigation-${runtimeKey}${params.scopeId ? `-s-${params.scopeId}` : ''}${normalizedThread ? `-t-${normalizedThread}` : ''}${revision ? `-${revision}` : ''}`;
         const history = hasOpenedCaseSession(harness, sessionId) ? [] : buildDirectConversationHistory(
-          listChatMessages(params.caseId, channel, params.threadId), params.userMessage, 8
+          visibleMessages(params.caseId, channel, params.threadId || 'default', params.scopeId), params.userMessage, 8
         );
         const initialPrompt = history.length
           ? `【工作台历史对话，仅供承接语境】\n${JSON.stringify(history)}\n\n${fullPrompt}`
@@ -1452,6 +1466,10 @@ export async function runAgentTurn(params: {
         const onNotification = (notification: HarnessNotification) => {
           if (signal.aborted) return;
           const parsed = extractTextDeltaFromDshNotification(notification, sessionId);
+          if (parsed.toolResult !== undefined) {
+            toolResults.push(parsed.toolResult);
+            callbacks.onToolResult?.(parsed.toolResult);
+          }
           if (!parsed.delta && !parsed.tools?.length) return;
           markActivity();
           if (parsed.delta) {
@@ -1502,7 +1520,7 @@ export async function runAgentTurn(params: {
           // When deltas were shown, persist exactly that visible text rather
           // than a potentially different SDK summary/finalResponse string.
           finalText: streamedText || finalText,
-          toolTrace,
+          toolTrace, toolResults,
           engineUsed: 'dsh',
           modelLabel: dshModelLabel
         };
@@ -1519,6 +1537,7 @@ export async function runAgentTurn(params: {
     }
 
     return runDirectDeepSeekLoop({
+      scopeId: params.scopeId, channel, threadId: params.threadId,
       caseId: params.caseId,
       profile,
       rootPath,

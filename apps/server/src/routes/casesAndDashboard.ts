@@ -35,6 +35,7 @@ import {
   sharedNodes,
   addSharedNode,
   changeSharedNode,
+  writeSharedCompletion,
   editSharedDeadline,
   deleteSharedDeadline
 } from '../sharedLedger.js';
@@ -89,7 +90,6 @@ import { recordManualProfileEditsIfChanged } from '../profileManualEdits.js';
 import { RetainerProfileSyncError, assertPartyRemovalConfirmed } from '../retainerProfileSync.js';
 import { AgentApprovalError, withAgentApproval } from '../agentApprovals.js';
 import {
-  completeDeadlineWithNext,
   createDeadline,
   editDeadline,
   getDashboardData,
@@ -100,7 +100,7 @@ import {
 } from '../workflowService.js';
 import { parseDeadlineCommand, routeCaseCommand } from '../commandRouter.js';
 import { completeDeadlineWithReceipt, completeSharedDeadlineWithReceipt, getDeadlineCompletionReceipt } from '../modules/caseManagement/deadlineCompletion.js';
-import { normalizeNextDeadline } from '../modules/caseManagement/nextDeadline.js';
+import { isCaseVisible } from '../modules/system/taskAccess.js';
 import { consumeDeadlineDeleteConfirmation, createDeadlineDeletePreview, createSharedDeadlineDeletePreview } from '../modules/caseManagement/deadlineDeletePreview.js';
 import { getCreateOperationScopeRecord, recordCreateOperationScope } from '../modules/system/privateDrafts.js';
 
@@ -814,34 +814,29 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
 
 
   // Matter workflow: deadlines, result closure, task runs and the global decision dashboard.
-  app.get('/api/dashboard', async (req) => {
-    let shared: DeadlineRecord[] = [];
-    let sharedWarning = '';
-    let sharedState: 'ready' | 'not_configured' | 'forbidden' | 'error' = 'not_configured';
-    let sharedCode: string | undefined;
-    const bound = bindings();
-    if (bound.length) {
+  app.get('/api/dashboard', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    try {
+      const bound = bindings();
+      const scopeId = privateScopeForRequest(req)?.scopeId;
+      if (!bound.length) return getDashboardData([], { scopeId, sharedState: 'not_configured' });
+      let shared: DeadlineRecord[];
       try {
         shared = await sharedNodes(req, bound);
-        sharedState = 'ready';
-      } catch (err) {
-        const status = (err as { statusCode?: number }).statusCode;
+      } catch (error) {
+        const status = (error as { statusCode?: number }).statusCode;
         if (status === 401 || status === 403) {
-          sharedState = 'forbidden';
-          sharedCode = 'SHARED_SOURCE_FORBIDDEN';
-          sharedWarning = '共享台账当前未授权或登录已过期，请在本机案件总控核对后重试';
-        } else {
-          sharedState = 'error';
-          sharedCode = 'SHARED_SOURCE_UNAVAILABLE';
-          sharedWarning = '共享台账暂时不可用，以下仅包含已读取的本地安排';
+          return getDashboardData([], { scopeId, sharedState: 'forbidden', sharedCode: 'SHARED_AUTH_REQUIRED',
+            sharedWarning: '共享台账当前未授权或登录已过期，请在本机案件总控核对后重试' });
         }
+        if (status !== 502) throw error;
+        return getDashboardData([], { scopeId, sharedState: 'error', sharedCode: 'SHARED_SOURCE_UNAVAILABLE',
+          sharedWarning: '共享台账暂时不可用，以下仅包含已读取的本地安排' });
       }
+      return getDashboardData(shared, { scopeId, sharedState: 'ready' });
+    } catch {
+      return reply.code(503).send({ code: 'DASHBOARD_UNAVAILABLE', error: '本机日程暂时无法读取，请重试' });
     }
-    const scopeId = privateScopeForRequest(req)?.scopeId ?? null;
-    return {
-      ...getDashboardData(shared, { ...(sharedWarning ? { sharedWarning } : {}), sharedState, ...(sharedCode ? { sharedCode } : {}), scopeId }),
-      ...(sharedWarning ? { sharedWarning } : {})
-    };
   });
 
   app.get('/api/sync/business-control/sources', async () => ({
@@ -914,6 +909,16 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
     return parseDeadlineCommand(command);
   });
 
+  app.get<{ Querystring: { caseId?: string; includeClosed?: string } }>('/api/deadlines', async req => {
+    const { caseId, includeClosed } = req.query;
+    const bound = bindings().filter(item => !caseId || item.case_id === caseId);
+    const boundIds = new Set(bound.map(item => item.case_id));
+    const local = listDeadlines(caseId, includeClosed === 'true').filter(item => !boundIds.has(item.caseId));
+    const shared = await sharedNodes(req, bound);
+    return { shared: Boolean(bound.length), deadlines: [...local, ...shared].filter(node =>
+      (includeClosed === 'true' || node.status === 'pending') && isCaseVisible(node.caseId)) };
+  });
+
   app.get<{ Params: { caseId: string }; Querystring: { includeClosed?: string } }>(
     '/api/cases/:caseId/deadlines',
     async (req) => {
@@ -933,7 +938,16 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
   });
 
   app.post<{Params: {deadlineId: string}; Body:{date:string;time?:string;expected:string}}>('/api/deadlines/:deadlineId/reschedule', async (req, reply) => {
-    if (req.params.deadlineId.startsWith('shared-')) return reply.code(409).send({ code: 'SHARED_SCHEDULE_READ_ONLY', error: '总控当前接口不支持修改节点日期，请在案件总控核对庭期' });
+    if (req.params.deadlineId.startsWith('shared-')) {
+      return runDeadlineMutation(reply, async () => {
+        const node = (await sharedNodes(req)).find(n => n.id === req.params.deadlineId);
+        if (!node) throw Object.assign(new Error('共享节点不存在'), { statusCode: 404 });
+        if (req.body?.expected && req.body.expected !== node.updatedAt) {
+          throw Object.assign(new Error('节点版本已变化，请刷新后核对'), { statusCode: 409, code: 'DEADLINE_CHANGED' });
+        }
+        throw Object.assign(new Error('共享节点请在案件总控改期'), { statusCode: 409, code: 'SHARED_SCHEDULE_READ_ONLY' });
+      });
+    }
     const deadline = rescheduleDeadline(req.params.deadlineId, req.body.date, req.body.time || '', req.body.expected);
     caseEvents.emit('case_update', {caseId: deadline.caseId, type: 'deadline_updated', deadlineId: deadline.id});
     return {deadline};
@@ -945,6 +959,12 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
     if (!body.expectedUpdatedAt) return reply.code(400).send({ error: '缺少节点版本 expectedUpdatedAt，请刷新后重试' });
     try {
       if (req.params.deadlineId.startsWith('shared-')) {
+        if (body.status === 'pending') {
+          return reply.code(409).send({ code: 'SHARED_RESTORE_READ_ONLY', error: '请到案件总控核实并恢复该节点' });
+        }
+        if (body.status === 'done') {
+          return reply.code(409).send({ code: 'COMPLETION_REQUIRED', error: '共享节点请通过办结入口核对并提交' });
+        }
         return { deadline: await changeSharedNode(req, req.params.deadlineId, 'node', { status: body.status, result: body.result }, body.expectedUpdatedAt) };
       }
       const deadline = setDeadlineStatus(req.params.deadlineId, body.status, body.result, body.expectedUpdatedAt);
@@ -962,7 +982,9 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
       const error = err as Error & { statusCode?: number; code?: string };
       return reply.code(error.statusCode || 400).send({
         error: error.message,
-        ...(error.statusCode === 404 ? { code: 'DEADLINE_NOT_FOUND' } : error.code ? { code: error.code } : {})
+        ...(error.statusCode === 404 ? { code: 'DEADLINE_NOT_FOUND' } :
+          error.code && ['SHARED_SCHEDULE_READ_ONLY', 'DEADLINE_CHANGED', 'TARGET_CHANGED', 'CONFIRMATION_REQUIRED', 'APPROVAL_EXPIRED'].includes(error.code)
+            ? { code: error.code } : {})
       });
     }
   };
@@ -1031,7 +1053,8 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
   app.get<{ Params: { deadlineId: string; operationId: string } }>('/api/deadlines/:deadlineId/completions/:operationId', async (req, reply) => {
     const scope = privateScopeForRequest(req);
     if (!scope) return reply.code(403).send({ code: 'WORKBENCH_SESSION_REQUIRED', error: '需要有效的工作台会话' });
-    const receipt = getDeadlineCompletionReceipt(req.params.deadlineId, req.params.operationId);
+    reply.header('Cache-Control', 'no-store');
+    const receipt = getDeadlineCompletionReceipt(req.params.deadlineId, req.params.operationId, scope.scopeId);
     if (!receipt) return reply.code(404).send({ code: 'OPERATION_NOT_FOUND', error: '未找到办结回执' });
     return receipt;
   });
@@ -1040,38 +1063,31 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
     const body = (req.body || {}) as { result?: string; next?: Omit<DeadlineInput, 'caseId'>; expectedUpdatedAt?: string; operationId?: string };
     const expectedUpdatedAt = body.expectedUpdatedAt;
     if (!expectedUpdatedAt) return reply.code(400).send({ error: '缺少节点版本 expectedUpdatedAt，请刷新后重试' });
-    const noteText = typeof body.result === 'string' ? body.result : '';
+    const scopeId = privateScopeForRequest(req)?.scopeId;
+    const input = { result: body.result, next: body.next, expectedUpdatedAt, operationId: body.operationId };
     try {
       if (req.params.deadlineId.startsWith('shared-')) {
-        const node = (await sharedNodes(req, bindings())).find((item) => item.id === req.params.deadlineId);
-        const validatedNext = body.next ? normalizeNextDeadline(body.next, { caseId: node?.caseId }) : undefined;
-        const result = await completeSharedDeadlineWithReceipt({
-          deadlineId: req.params.deadlineId,
-          caseId: node?.caseId || '',
-          body: { ...body, next: validatedNext, expectedUpdatedAt },
-          performWrite: async (next) => changeSharedNode(req, req.params.deadlineId, 'result', {
-            result: noteText,
-            ...(next ? { next_date: next.eventDate, next_notes: next.title } : {})
-          }, expectedUpdatedAt)
+        const node = (await sharedNodes(req)).find(item => item.id === req.params.deadlineId);
+        if (!node || !isCaseVisible(node.caseId)) return reply.code(404).send({ code: 'DEADLINE_NOT_FOUND', error: '节点不可用' });
+        return await completeSharedDeadlineWithReceipt({
+          deadlineId: node.id, caseId: node.caseId, current: node, scopeId, body: input,
+          performWrite: next => writeSharedCompletion(req, node, body.result?.trim() || '', next)
         });
-        return result;
       }
-      const next = body.next ? normalizeNextDeadline(body.next) : undefined;
-      const result = completeDeadlineWithReceipt(req.params.deadlineId, {
-        result: noteText, next, expectedUpdatedAt, operationId: body.operationId
-      });
-      if (result.completed) caseEvents.emit('case_update', { caseId: result.completed.caseId, type: 'deadline_completed', deadlineId: result.completed.id });
+      const result = completeDeadlineWithReceipt(req.params.deadlineId, input, scopeId);
+      if (result.completed && !result.replayed) {
+        try { caseEvents.emit('case_update', { caseId: result.completed.caseId, type: 'deadline_completed', deadlineId: result.completed.id }); }
+        catch { /* 提交后通知失败不覆盖回执 */ }
+      }
       return result;
     } catch (error) {
-      const typed = error as Error & { statusCode?: number; code?: string; field?: string };
-      return reply.code(typed.statusCode || 400).send({
-        error: typed.message,
-        ...(typed.code ? { code: typed.code } : {}),
-        ...(typed.field ? { field: typed.field } : {})
+      const typed = error as Error & { statusCode?: number; code?: string; field?: string; operationId?: string; state?: string };
+      if (!typed.statusCode) return reply.code(503).send({ code: 'COMPLETION_UNAVAILABLE', error: '无法核实办结结果，请回查原操作' });
+      return reply.code(typed.statusCode).send({
+        error: typed.message, code: typed.code, field: typed.field, operationId: typed.operationId, state: typed.state
       });
     }
   });
-
 
   // AI One-Click Local Case Scanner
   const isLocalFolderRequest = (req: { headers: Record<string, string | string[] | undefined>; hostname: string }) => {

@@ -15,6 +15,10 @@ ensureWorkbenchUxSchema();
 after(async () => { await closeAllCaseWatchers(); closeDb(); fs.rmSync(root, { recursive: true, force: true }); });
 
 function context(taskId: string, caseId: string, assistant = false) {
+  for (const role of assistant ? ['user', 'assistant'] : ['user']) {
+    getDb().prepare('INSERT INTO chat_messages(id,case_id,role,content,created_at) VALUES (?,?,?,?,?)')
+      .run(`${role}-${taskId}`, caseId, role, '测试消息', new Date().toISOString());
+  }
   getDb().prepare(`INSERT INTO ux_task_context(task_id,case_id,channel,thread_id,request_hash,user_message_id,assistant_message_id,phase,revision)
     VALUES (?,?,?,?,?,?,?,?,?)`).run(taskId, caseId, 'assistant', 'default', `hash-${taskId}`, `user-${taskId}`, assistant ? `assistant-${taskId}` : null, assistant ? 'done' : 'running', assistant ? 2 : 1);
 }
