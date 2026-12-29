@@ -405,10 +405,12 @@ if (process.env.LITIGATION_MCP_READ_ONLY !== '1') {
       caseId: z.string().optional().describe('案件ID，默认使用当前打开的案件'),
       deadlineIds: z.array(z.string()).optional().describe('待删除的本案待办 ID 列表'),
       logIds: z.array(z.string()).optional().describe('待删除的本案日志 ID 列表'),
-      operationId: z.string().optional().describe('批次操作号；同一批次重试须复用，用于稳定去重审批单'),
+      deadlineTargets: z.array(z.object({ deadlineId: z.string().min(1), expectedUpdatedAt: z.string().min(1),
+        targetDigest: z.string().optional() })).max(100).optional().describe('所见待办及版本，不接收人工确认凭证'),
+      operationId: z.string().min(1).max(200).optional().describe('批次操作号；同一批次重试须复用，用于稳定去重审批单'),
       reason: z.string().optional().describe('删除原因说明')
     },
-    async ({ caseId, deadlineIds, logIds, operationId, reason }) => {
+    async ({ caseId, deadlineIds, deadlineTargets, logIds, operationId, reason }) => {
       const cid = resolveCaseId(caseId);
       const resp = await fetch(`${API_BASE}/api/cases/${encodeURIComponent(cid)}/todos-logs/delete`, {
         method: 'POST',
@@ -417,7 +419,7 @@ if (process.env.LITIGATION_MCP_READ_ONLY !== '1') {
           'Content-Type': 'application/json',
           'X-Litigation-Workbench': '1'
         },
-        body: JSON.stringify({ deadlineIds, logIds, ...(operationId ? { operationId } : {}), reason })
+        body: JSON.stringify({ deadlineIds, deadlineTargets, logIds, ...(operationId ? { operationId } : {}), reason })
       });
       const text = await resp.text();
       const parsed = text ? JSON.parse(text) : {};

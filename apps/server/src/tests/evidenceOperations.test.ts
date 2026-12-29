@@ -8,7 +8,8 @@ const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'harne
 process.env.CASE_STORAGE_ROOT = root;
 const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
 const { closeDb, ensureWorkbenchUxSchema, getDb } = await import('../db.js');
-const { executeEvidenceOperation, getEvidenceOperation } = await import('../modules/caseAnalysis/evidenceOperations.js');
+const { exportEvidenceList } = await import('../docxExporter.js');
+const { evidenceRequestHash, executeEvidenceOperation, getEvidenceOperation } = await import('../modules/caseAnalysis/evidenceOperations.js');
 getDb();
 ensureWorkbenchUxSchema();
 after(async () => { await closeAllCaseWatchers(); closeDb(); fs.rmSync(root, { recursive: true, force: true }); });
@@ -16,21 +17,32 @@ after(async () => { await closeAllCaseWatchers(); closeDb(); fs.rmSync(root, { r
 test('证据操作同号同载荷回放，异义拒绝，核实只读不写', async () => {
   const caseRow = createNewCase({ caseName: '证据操作隔离案' });
   let calls = 0;
-  const executor = async () => {
+  const executor: Parameters<typeof executeEvidenceOperation>[1] = async (entries, operationId, verifySources) => {
     calls += 1;
-    return { document: { id: 'doc-evidence-1', caseId: caseRow.profile.caseId, fileName: '证据清单.docx', relPath: '05_办案工作底稿/01_证据目录与清单/证据清单.docx', sha256: 'a'.repeat(64), sizeBytes: 123 } as any, entries: [{ title: '证据一' }] };
+    return exportEvidenceList({ ...caseRow, caseId: caseRow.profile.caseId, entries, operationId, verifySources });
   };
-  const input = { title: '证据清单', documentIds: ['doc-source-1'], operationId: 'op-evidence-1' };
-  const first = await executeEvidenceOperation({ caseRow, input, entries: [{ title: '证据一' } as any] }, executor);
+  const input = { title: '证据清单', entries: [{ name: '证据一' }], operationId: 'op-evidence-1' };
+  const first = await executeEvidenceOperation({ caseRow, input }, executor);
   assert.equal(first.state, 'committed');
   assert.equal(first.receipt.entryCount, 1);
-  const replay = await executeEvidenceOperation({ caseRow, input, entries: [{ title: '证据一' } as any] }, executor);
+  const replay = await executeEvidenceOperation({ caseRow, input }, executor);
   assert.equal(replay.replayed, true);
   assert.equal(calls, 1);
-  await assert.rejects(() => executeEvidenceOperation({ caseRow, input: { ...input, title: '改名' }, entries: [{ title: '证据一' } as any] }, executor), /不同请求/);
+  await assert.rejects(() => executeEvidenceOperation({ caseRow, input: { ...input, title: '改名' } }, executor), /不同请求/);
   const lookup = getEvidenceOperation(caseRow.profile.caseId, 'op-evidence-1');
   assert.equal(lookup.state, 'committed');
-  assert.equal(lookup.receipt?.documentId, 'doc-evidence-1');
+  assert.equal(lookup.receipt?.documentId, first.document.id);
+  assert.ok(fs.existsSync(path.join(caseRow.rootPath, first.document.relPath)));
+  assert.deepEqual(lookup.receipt, first.receipt);
+  assert.deepEqual(replay.receipt, first.receipt);
   assert.equal(calls, 1);
   assert.equal(getEvidenceOperation(caseRow.profile.caseId, 'op-other').state, 'not_found');
+});
+
+test('证据请求对象字段重排和重试标记不改变摘要，案件与条目顺序参与摘要', () => {
+  const a = { entries: [{ name: '甲', pageCount: 1 }, { name: '乙' }] };
+  const b = { entries: [{ pageCount: 1, name: '甲' }, { name: '乙' }], retryConfirmed: true };
+  assert.equal(evidenceRequestHash('原案', a), evidenceRequestHash('原案', b));
+  assert.notEqual(evidenceRequestHash('原案', a), evidenceRequestHash('他案', b));
+  assert.notEqual(evidenceRequestHash('原案', a), evidenceRequestHash('原案', { entries: [...a.entries].reverse() }));
 });

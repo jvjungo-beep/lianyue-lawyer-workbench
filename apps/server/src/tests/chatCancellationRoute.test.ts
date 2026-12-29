@@ -208,3 +208,30 @@ test('清空对话轮换 dsh 会话，后续案件对话不再读取已清空的
   assert.notEqual(before.sessionId, after.sessionId);
   assert.doesNotMatch(after.prompt, /旧对话标记/);
 });
+
+test('带桌面会话的聊天按署名绑定，静态直连头与另一署名都不能停止任务', async () => {
+  const { caseId } = seedChatCase('case_chat_owner', '会话归属案');
+  const owner = { ...sessionHeaders, 'x-litigation-work-author': 'owner-a', 'x-litigation-direct-user': '1' };
+  const other = { ...owner, 'x-litigation-work-author': 'owner-b' };
+  const send = await fetch(`${base}/api/cases/${caseId}/chat`, {
+    method: 'POST', headers: { ...owner, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message: '永久等待测试', operationId: 'owned-operation', skillId: 'case-qa' })
+  });
+  const reader = send.body!.getReader();
+  const taskId = new TextDecoder().decode((await reader.read()).value).match(/"taskId":"([^"]+)"/)?.[1];
+  assert.ok(taskId);
+  const { getDb } = await import('../db.js');
+  const { privateScopeForRequest } = await import('../modules/system/privateScope.js');
+  const scope = privateScopeForRequest({ headers: owner });
+  assert.ok(scope);
+  assert.equal(getDb().prepare('SELECT scope_id FROM ux_task_context WHERE task_id=?').get(taskId)?.scope_id, scope.scopeId);
+  const url = `${base}/api/tasks/${taskId}/cancel`;
+  const denied = await fetch(url, { method: 'POST', headers: { 'x-litigation-workbench': '1', 'x-litigation-direct-user': '1' } });
+  assert.equal(denied.status, 403);
+  assert.equal((await denied.json()).code, 'WORKBENCH_SESSION_REQUIRED');
+  assert.ok([403, 404].includes((await fetch(url, { method: 'POST', headers: other })).status));
+  assert.equal(getDb().prepare('SELECT status FROM task_runs WHERE id=?').get(taskId)?.status, 'running');
+  const stopped = await fetch(url, { method: 'POST', headers: owner });
+  assert.equal(stopped.status, 200);
+  await reader.cancel();
+});

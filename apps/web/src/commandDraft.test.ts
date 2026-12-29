@@ -82,9 +82,12 @@ test('命令栏迟到结果只结清捕获版本，新输入与失败原文都�
 
 test('A5 命令卡按分支只读核实，查不到不重发；仅确证未执行才允许原号原载荷重试', async () => {
   const calls: string[] = [];
-  const notApplied = await verifyCommandReceipt({ kind: 'evidence-list', caseId: 'case-a', operationId: 'op-evidence' }, {
+  const notApplied = await verifyCommandReceipt({
+    kind: 'evidence-list', caseId: 'case-a', operationId: 'op-evidence',
+    requestBody: { operationId: 'op-evidence', documentIds: ['doc-a'] }
+  }, {
     getTask: async () => { calls.push('unexpected-chat'); return null; },
-    getEvidence: async (caseId, operationId) => { calls.push(`evidence:${caseId}:${operationId}`); return { state: 'not_applied', canRetry: true }; },
+    getEvidence: async (caseId, operationId) => { calls.push(`evidence:${caseId}:${operationId}`); return { caseId, operationId, state: 'not_applied', canRetry: true }; },
     getCaseCreate: async () => { calls.push('unexpected-create'); return { state: 'unknown' }; }
   });
   assert.equal(notApplied.canRetry, true);
@@ -147,4 +150,45 @@ test('R06 冻结卡只含本次请求字段，存储失败保留原文和 dirty 
   assert.equal(controller.getState().dirty, true);
   assert.equal(controller.getState().memoryOnly, true);
   assert.equal(controller.getPayload().text, '冻结指令');
+});
+
+test('A5 证据只回查原卡，显式重试冻结版本，迟到结果不清新文字', async t => {
+  const { verifyCommandReceipt, retryEvidenceList } = await import('./commandReceipt');
+  const { api } = await import('./api');
+  const card = { kind: 'evidence-list' as const, caseId: '原案', operationId: 'op-1',
+    requestBody: { operationId: 'op-1', documentIds: ['one'], sourceVersions: [{ docId: 'one', sha256: 'a'.repeat(64) }] } };
+  const actions: string[] = [];
+  const deps = {
+    getTask: async () => assert.fail('不查询聊天'),
+    getCaseCreate: async () => assert.fail('不查询建案'),
+    getEvidence: async (caseId: string, operationId: string) => {
+      actions.push('GET');
+      return { caseId, operationId, state: 'not_applied', canRetry: true };
+    }
+  };
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = { localStorage: memoryStorage() };
+  try {
+    const key = commandDraftKey('lawyer-1', '原案', 'thread-1');
+    const save = (text: string) => writeCommandDraft({ key, draftId: 'd', ownerKey: 'lawyer-1', caseId: '原案', threadId: 'thread-1', text });
+    save('清单');
+    const late = verifyCommandReceipt(card, deps);
+    save('正在输入的新文字');
+    const verified = await late;
+    assert.deepEqual(actions, ['GET']);
+    assert.equal(verified.canRetry, true);
+    t.mock.method(api, 'generateEvidenceList', async (...args: unknown[]) => {
+      actions.push('POST');
+      assert.deepEqual(args, ['原案', ['one'], 'op-1', [{ docId: 'one', sha256: 'a'.repeat(64) }], true]);
+      return { operationId: 'op-1', state: 'committed', receipt: { caseId: '原案', documentId: 'result' } };
+    });
+    await assert.rejects(() => retryEvidenceList({ ...card, caseId: '别案' }, verified, api.generateEvidenceList));
+    await assert.rejects(() => retryEvidenceList({ ...card, requestBody: { ...card.requestBody, documentIds: ['new'] } }, verified, api.generateEvidenceList));
+    assert.deepEqual(actions, ['GET']);
+    const result = await retryEvidenceList(card, verified, api.generateEvidenceList);
+    assert.equal(result.receipt.documentId, 'result');
+    await assert.rejects(() => retryEvidenceList(card, verified, api.generateEvidenceList));
+    assert.deepEqual(actions, ['GET','POST']);
+    assert.equal(readCommandDraft(key)?.text, '正在输入的新文字');
+  } finally { (globalThis as { window?: unknown }).window = originalWindow; }
 });

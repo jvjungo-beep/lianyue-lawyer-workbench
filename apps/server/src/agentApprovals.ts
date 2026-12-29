@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { getDb } from './db.js';
 import { ensureLogLocalSchemaV2, isLogTakenOverByV2 } from './modules/teamCollab/logLocalStoreV2.js';
 import { v2TakeoverPortableCaseId } from './modules/teamCollab/logAuthorityV2.js';
-import { freezeApprovalTargets } from './modules/system/approvalTargets.js';
+import { approvalVisible, claimApprovalTargetExecution, completeApprovalTargetExecution, freezeApprovalTargets, type ApprovalTarget } from './modules/system/approvalTargets.js';
 
 export type AgentRiskLevel = 'low' | 'medium' | 'high' | 'critical';
 export type AgentApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired';
@@ -125,14 +125,47 @@ function runExecutor(tool: string, args: unknown): unknown {
   return executor(args);
 }
 
-async function runAndRecord(id: string, tool: string, args: unknown): Promise<unknown> {
-  const executionArgs = args && typeof args === 'object' && !Array.isArray(args)
-    ? { ...args as Record<string, unknown>, agentApprovalId: id }
-    : args;
-  const result = await runExecutor(tool, executionArgs);
-  getDb().prepare('UPDATE agent_approvals SET result_json = ?, error = NULL WHERE id = ?')
-    .run(JSON.stringify(result ?? null), id);
-  return result;
+// 活跃集合仅区分本进程内进行中与崩溃后已批准但结果不明的旧单。永不据此重试。
+const running = new Set<string>();
+
+function existingResult<T>(row: AgentApprovalRow): T {
+  if (row.status === 'pending') throw approvalRequired(row);
+  if (row.status !== 'approved') {
+    throw new AgentApprovalError(row.status === 'expired' ? '该审批已过期，请重新核对' : '该操作已被律师拒绝',
+      'APPROVAL_REJECTED', row.id, row.risk);
+  }
+  if (row.result_json) return JSON.parse(row.result_json) as T;
+  if (running.has(row.id)) throw new AgentApprovalError('审批正在执行，请稍后回查', 'APPROVAL_EXECUTING', row.id, row.risk, 409);
+  throw new AgentApprovalError('已批准，执行结果待核实；不会重复执行', 'APPROVAL_RESULT_UNKNOWN', row.id, row.risk, 409);
+}
+
+async function runAndRecord(row: AgentApprovalRow, targets: ApprovalTarget[]): Promise<unknown> {
+  const db = getDb();
+  running.add(row.id);
+  try {
+    const args = JSON.parse(row.args_json);
+    const result = await runExecutor(row.tool, { ...args, agentApprovalId: row.id, approvedTargets: targets });
+    if (result && typeof result === 'object' && ('failed' in result && Array.isArray(result.failed) && result.failed.length > 0
+      || 'ok' in result && result.ok === false)) {
+      throw new AgentApprovalError('执行未全部完成，请核对实际结果', 'APPROVAL_RESULT_UNKNOWN', row.id, row.risk, 409);
+    }
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const saved = db.prepare("UPDATE agent_approvals SET result_json=?,error=NULL WHERE id=? AND status='approved' AND result_json IS NULL")
+        .run(JSON.stringify(result ?? null), row.id);
+      if (saved.changes !== 1) throw new Error('回执状态冲突');
+      completeApprovalTargetExecution(row.id, 'committed');
+      db.exec('COMMIT');
+    } catch (error) {
+      if (db.isTransaction) db.exec('ROLLBACK');
+      throw error;
+    }
+    return result;
+  } catch (error) {
+    completeApprovalTargetExecution(row.id, 'unknown', 'APPROVAL_RESULT_UNKNOWN');
+    if ((error as {statusCode?: number}).statusCode) throw error;
+    throw new AgentApprovalError('已批准，执行结果待核实；不会重复执行', 'APPROVAL_RESULT_UNKNOWN', row.id, row.risk, 409);
+  } finally { running.delete(row.id); }
 }
 
 function approvalRequired(row: Pick<AgentApprovalRow, 'id' | 'risk'>): AgentApprovalError {
@@ -181,21 +214,10 @@ export async function withAgentApproval<T>({ tool, sessionKind, sessionKey = '',
   expireStalePending();
   const fingerprint = fingerprintOf(tool, sessionKey, args);
   const db = getDb();
-  const handleExisting = (existing: AgentApprovalRow): T => {
-    if (existing.status === 'pending') throw approvalRequired(existing);
-    if (existing.status === 'rejected' || existing.status === 'expired') {
-      throw new AgentApprovalError(
-        existing.status === 'expired' ? '该审批已过期，请重新核对后再次发起' : '该操作已被律师拒绝，如需继续请修改后重试',
-        'APPROVAL_REJECTED', existing.id, existing.risk
-      );
-    }
-    if (existing.result_json) return JSON.parse(existing.result_json) as T;
-    throw new AgentApprovalError('已批准，执行结果待核实；不会重复执行', 'APPROVAL_RESULT_UNKNOWN', existing.id, existing.risk, 409);
-  };
   const existing = db.prepare('SELECT * FROM agent_approvals WHERE fingerprint = ?').get(fingerprint) as AgentApprovalRow | undefined;
   if (!existing) {
     // 只在首次建单前核对目标与摘要，避免伪造摘要污染审批队列；已批准回放直接返回原结果。
-    await precheck?.();
+    if (precheck) await precheck();
     const id = `appr_${crypto.randomUUID().slice(0, 8)}`;
     db.exec('SAVEPOINT agent_approval_insert');
     try {
@@ -209,12 +231,12 @@ export async function withAgentApproval<T>({ tool, sessionKind, sessionKey = '',
       db.exec('RELEASE SAVEPOINT agent_approval_insert');
       // 并发同指纹插入冲突：重读原单并按原单状态判定，避免把唯一约束错误抛给调用方。
       const raced = db.prepare('SELECT * FROM agent_approvals WHERE fingerprint = ?').get(fingerprint) as AgentApprovalRow | undefined;
-      if (raced) return handleExisting(raced);
+      if (raced) return existingResult<T>(raced);
       throw error;
     }
     throw approvalRequired({ id, risk: level });
   }
-  return handleExisting(existing);
+  return existingResult<T>(existing);
 }
 
 export function getAgentApproval(id: string): AgentApprovalRow | undefined {
@@ -244,94 +266,51 @@ export function setAgentApprovalWechatNotifier(notifier: WechatNotifier | null):
   wechatNotifier = notifier;
 }
 
-/** 已取得批准的审批单执行一次并记录结果；不重复执行，通知失败不回滚结果。 */
-export async function executeApprovedAgentApproval(id: string): Promise<unknown> {
-  expireStalePending();
-  const row = getRow(id);
-  if (!row) throw new AgentApprovalError('审批单不存在', 'APPROVAL_REJECTED', id, 'high', 404);
-  if (row.result_json) return JSON.parse(row.result_json);
-  if (row.status !== 'approved') {
-    throw new AgentApprovalError('该审批单尚未批准，不能执行', 'APPROVAL_REJECTED', id, row.risk, 409);
-  }
-  try {
-    const result = await runAndRecord(id, row.tool, JSON.parse(row.args_json));
-    if (row.session_kind === 'wechat' && wechatNotifier) {
-      try { await wechatNotifier(row.session_key, { tool: row.tool, result }); } catch { /* 通知失败不改变原回执 */ }
-    }
-    return result;
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    getDb().prepare('UPDATE agent_approvals SET error = ? WHERE id = ?').run(message, id);
-    if (row.session_kind === 'wechat' && wechatNotifier) {
-      try { await wechatNotifier(row.session_key, { tool: row.tool, result: null, error: message }); } catch { /* ignore */ }
-    }
-    throw error;
-  }
+export interface ApprovalConfirmation {
+  scopeId: string;
+  targetDigest: string;
+  confirmationToken: string;
 }
 
-/** 仅工作台 UI 调用：批准并按原参数执行。重复批准幂等，不重复执行。 */
-export async function approveAgentApproval(id: string, decidedBy: string): Promise<unknown> {
-  expireStalePending();
-  const db = getDb();
-  let claimNeeded = false;
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const row = getRow(id);
-    if (!row) throw new AgentApprovalError('审批单不存在', 'APPROVAL_REJECTED', id, 'high', 404);
-    if (row.status === 'approved' && row.result_json) {
-      db.exec('COMMIT');
-      return JSON.parse(row.result_json);
-    }
-    if (row.status === 'approved' && !row.result_json) {
-      throw new AgentApprovalError('已批准，执行结果待核实；不会重复执行', 'APPROVAL_RESULT_UNKNOWN', id, row.risk, 409);
-    }
-    if (row.status !== 'pending') {
-      throw new AgentApprovalError('该审批单已处理，不能重复批准', 'APPROVAL_REJECTED', id, row.risk, 409);
-    }
-    const target = db.prepare('SELECT execution_state FROM ux_approval_targets WHERE approval_id=?').get(id) as { execution_state?: string } | undefined;
-    if (target && target.execution_state !== 'unclaimed') {
-      const code = target.execution_state === 'executing' ? 'APPROVAL_EXECUTING' : 'APPROVAL_RESULT_UNKNOWN';
-      throw new AgentApprovalError(code === 'APPROVAL_EXECUTING' ? '审批正在执行，请稍后回查' : '已批准，执行结果待核实；不会重复执行', code, id, row.risk, 409);
-    }
-    const now = nowIso();
-    const decided = db.prepare("UPDATE agent_approvals SET status = 'approved', decided_at = ?, decided_by = ?, error = NULL WHERE id = ? AND status = 'pending'")
-      .run(now, decidedBy, id);
-    if (decided.changes !== 1) throw new AgentApprovalError('该审批单已处理，不能重复批准', 'APPROVAL_REJECTED', id, row.risk, 409);
-    if (target) {
-      const claimed = db.prepare("UPDATE ux_approval_targets SET execution_state='executing',claim_id=?,claimed_at=? WHERE approval_id=? AND execution_state='unclaimed'")
-        .run(crypto.randomUUID(), now, id);
-      if (claimed.changes !== 1) throw new AgentApprovalError('审批正在执行或结果待核实', 'APPROVAL_EXECUTING', id, row.risk, 409);
-      claimNeeded = true;
-    }
-    db.exec('COMMIT');
-  } catch (error) {
-    if (db.isTransaction) db.exec('ROLLBACK');
-    throw error;
+/** 只有取得新占用的调用能进入执行器；其他调用最多读取原结果。 */
+export async function approveAgentApproval(id: string, decidedBy: string, confirmation?: ApprovalConfirmation): Promise<unknown> {
+  const row = getAgentApproval(id);
+  if (!row || (confirmation && !approvalVisible(id, confirmation.scopeId))) {
+    throw new AgentApprovalError('审批单不存在或不可见', 'APPROVAL_REJECTED', id, 'high', 404);
   }
+  if (row.status !== 'pending') {
+    if (confirmation && row.result_json) throw new AgentApprovalError('审批已完成，请查看原结果', 'APPROVAL_EXPIRED', id, row.risk, 409);
+    return existingResult(row);
+  }
+  if (!confirmation) throw Object.assign(new Error('请先核对实际对象'), { statusCode: 409, code: 'CONFIRMATION_REQUIRED' });
+  if (row.risk !== 'high' || classifyAgentTool(row.tool) === 'critical' || !executors.has(row.tool)) {
+    throw new AgentApprovalError('该工具不允许批准', 'APPROVAL_CRITICAL', id, row.risk, 403);
+  }
+  assertV2AgentBoundary(row.tool, JSON.parse(row.args_json));
+  const claim = claimApprovalTargetExecution(id, confirmation.scopeId, confirmation.targetDigest, confirmation.confirmationToken, decidedBy);
+  let result: unknown;
   try {
-    const result = await executeApprovedAgentApproval(id);
-    if (claimNeeded) {
-      getDb().prepare("UPDATE ux_approval_targets SET execution_state='committed',completed_at=? WHERE approval_id=? AND execution_state='executing'")
-        .run(nowIso(), id);
-    }
-    return result;
+    result = await runAndRecord(row, claim.targets);
   } catch (error) {
-    if (claimNeeded) {
-      getDb().prepare("UPDATE ux_approval_targets SET execution_state='unknown',completed_at=?,error_code='EXECUTION_RESULT_UNKNOWN' WHERE approval_id=? AND execution_state='executing'")
-        .run(nowIso(), id);
+    if (row.session_kind === 'wechat' && wechatNotifier) {
+      try { await wechatNotifier(row.session_key, { tool: row.tool, result: null, error: '执行结果待核实' }); } catch { /* 不变更回执 */ }
     }
     throw error;
   }
+  if (row.session_kind === 'wechat' && wechatNotifier) {
+    try { await wechatNotifier(row.session_key, { tool: row.tool, result }); } catch { /* 不变更回执 */ }
+  }
+  return result;
 }
 
-export function rejectAgentApproval(id: string, decidedBy: string, reason = ''): void {
+export function rejectAgentApproval(id: string, decidedBy: string, reason = '', scopeId?: string): void {
   expireStalePending();
   const db = getDb();
   db.exec('BEGIN IMMEDIATE');
   let row: AgentApprovalRow | undefined;
   try {
     row = getRow(id);
-    if (!row) throw new AgentApprovalError('审批单不存在', 'APPROVAL_REJECTED', id, 'high', 404);
+    if (!row || (scopeId && !approvalVisible(id, scopeId))) throw new AgentApprovalError('审批单不存在', 'APPROVAL_REJECTED', id, 'high', 404);
     if (row.status === 'rejected') { db.exec('COMMIT'); return; }
     if (row.status !== 'pending') {
       throw new AgentApprovalError('只有待审批的单据才能拒绝', 'APPROVAL_REJECTED', id, row.risk, 409);
@@ -346,8 +325,9 @@ export function rejectAgentApproval(id: string, decidedBy: string, reason = ''):
       .run(now, decidedBy, reason || '律师拒绝', id);
     if (changed.changes !== 1) throw new AgentApprovalError('该审批单已处理', 'APPROVAL_REJECTED', id, row.risk, 409);
     if (target) {
-      db.prepare("UPDATE ux_approval_targets SET execution_state='blocked',completed_at=?,error_code='REJECTED' WHERE approval_id=? AND execution_state='unclaimed'")
+      const blocked = db.prepare("UPDATE ux_approval_targets SET execution_state='blocked',completed_at=?,error_code='REJECTED' WHERE approval_id=? AND execution_state='unclaimed'")
         .run(now, id);
+      if (blocked.changes !== 1) throw new AgentApprovalError('审批状态已变化', 'APPROVAL_REJECTED', id, row.risk, 409);
     }
     db.exec('COMMIT');
   } catch (error) {
@@ -355,6 +335,6 @@ export function rejectAgentApproval(id: string, decidedBy: string, reason = ''):
     throw error;
   }
   if (row.session_kind === 'wechat' && wechatNotifier) {
-    void Promise.resolve(wechatNotifier(row.session_key, { tool: row.tool, result: null, error: reason || '律师已拒绝该操作' })).catch(() => undefined);
+    void Promise.resolve().then(() => wechatNotifier?.(row!.session_key, { tool: row!.tool, result: null, error: reason || '律师已拒绝该操作' })).catch(() => undefined);
   }
 }

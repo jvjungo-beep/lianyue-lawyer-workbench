@@ -167,7 +167,7 @@ test('共享待办详情与删除只读取经鉴权上游，本地覆盖可清�
   const deadlineUrl = '/api/deadlines/shared-17';
   assert.equal((await app.inject({ method: 'POST', url: `${caseUrl}/bind-ledger`, headers })).statusCode, 200);
   const workbench = await bootstrapTestWorkbenchSession(app);
-  const authHeaders = { ...headers, ...workbench, cookie: `${workbench.cookie}; dash_session=fixture` };
+  const authHeaders = { ...headers, ...workbench, 'x-litigation-direct-user': '1', cookie: `${workbench.cookie}; dash_session=fixture` };
   const list = async () => (await app.inject({ url: `${caseUrl}/deadlines`, headers: authHeaders })).json().deadlines;
   const edit = (expectedUpdatedAt: string, changes: object) => app.inject({
     method: 'PATCH', url: `${deadlineUrl}/details`, headers: authHeaders, payload: { expectedUpdatedAt, ...changes }
@@ -202,7 +202,15 @@ test('共享待办详情与删除只读取经鉴权上游，本地覆盖可清�
     headers: { ...headers, 'x-litigation-workbench': '1' },
     payload: { expectedUpdatedAt: current.updatedAt, confirmed: true, targetDigest: 'x', confirmationToken: 'y' }
   });
-  assert.equal(noSession.statusCode, 403);
+  assert.equal(noSession.statusCode, 409);
+  assert.equal(noSession.json().code, 'APPROVAL_REQUIRED');
+  const staticOnly = await app.inject({ method: 'DELETE', url: deadlineUrl,
+    headers: { ...headers, 'x-litigation-direct-user': '1' }, payload: { expectedUpdatedAt: current.updatedAt } });
+  assert.equal(staticOnly.statusCode, 403);
+  assert.equal(staticOnly.json().code, 'WORKBENCH_SESSION_REQUIRED');
+  const unconfirmed = await app.inject({ method: 'DELETE', url: deadlineUrl, headers: authHeaders, payload: { expectedUpdatedAt: current.updatedAt } });
+  assert.equal(unconfirmed.statusCode, 409);
+  assert.equal(unconfirmed.json().code, 'CONFIRMATION_REQUIRED');
 
   const calls = upstream.mock.callCount();
   assert.equal((await remove(current.updatedAt, { ...authHeaders, cookie: workbench.cookie })).statusCode, 401);
@@ -232,7 +240,22 @@ test('共享待办详情与删除只读取经鉴权上游，本地覆盖可清�
   assert.deepEqual(afterDenied.legacyScheduleOverride, { eventDate: '2099-01-01', eventTime: '08:00' });
 
   const [latest] = await list();
-  assert.equal((await remove(latest.updatedAt)).statusCode, 200);
+  const preview = async () => (await app.inject({ method: 'POST', url: deadlineUrl + '/delete-preview', headers: authHeaders,
+    payload: { expectedUpdatedAt: (await list())[0].updatedAt } })).json();
+  const hide = (p: any) => app.inject({ method: 'DELETE', url: deadlineUrl, headers: authHeaders,
+    payload: { expectedUpdatedAt: p.targets[0].updatedAt, confirmed: true, targetDigest: p.targetDigest, confirmationToken: p.confirmationToken } });
+  const stale = await preview();
+  assert.equal(stale.targets[0].updatedAt, latest.updatedAt);
+  assert.equal(stale.targets[0].sourceKind, 'shared');
+  assert.equal(stale.targets[0].impact, '从工作台隐藏共享节点，业务总控源文件不变');
+  node.updated_at = '2026-12-03T10:00:00.000Z';
+  assert.equal((await hide(stale)).json().code, 'TARGET_CHANGED');
+  const checked = await preview();
+  assert.equal((await hide(checked)).statusCode, 200);
+  const replay = await hide(checked);
+  assert.equal(replay.statusCode, 409);
+  assert.equal(replay.json().code, 'APPROVAL_EXPIRED');
+  assert.ok(upstream.mock.calls.every(call => call.arguments[1]?.method === 'GET'));
   assert.deepEqual(await list(), []);
   assert.equal(node.notes, '原共享备注');
   assert.equal(node.status, 'pending');
@@ -255,7 +278,7 @@ test('17 全局节点查询显式 includeClosed 返回已办结和已取消，�
 
 test('未立项待办路由支持版本化延期、完成和删除审批边界', async () => {
   const { createStandaloneTodo, getStandaloneTodo } = await import('../standaloneTodoService.js');
-  const directHeaders = { 'x-litigation-workbench': '1', 'x-litigation-direct-user': '1' };
+  const directHeaders = { ...await bootstrapTestWorkbenchSession(app), 'x-litigation-direct-user': '1' };
   const todo = createStandaloneTodo({ title: '路由改期完成', eventDate: '2099-01-10' });
   const patch = (expectedUpdatedAt: string, eventDate = '2099-01-12') => app.inject({
     method: 'PATCH', url: `/api/standalone-todos/${todo.id}`, headers: directHeaders,

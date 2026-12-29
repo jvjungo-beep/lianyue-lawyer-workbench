@@ -31,11 +31,12 @@ import {
   recordDailyCaseLog,
   updateCaseLog
 } from '../caseLogService.js';
-import { applyCaseTodosLogsBatch, getCaseTodosAndLogsSnapshot, validateAndBuildDeleteSummary } from '../caseTodosLogsBatchService.js';
+import { applyCaseTodosLogsBatch, getCaseTodosAndLogsSnapshot, normalizedDeleteRequest, validateAndBuildDeleteSummary } from '../caseTodosLogsBatchService.js';
 import { exportCaseWorkLogs } from '../caseLogExporter.js';
 import { AgentApprovalError, withAgentApproval } from '../agentApprovals.js';
+import { safeApprovalText } from '../modules/system/approvalTargets.js';
 import { privateScopeForRequest } from '../modules/system/privateScope.js';
-import { consumeDeadlineDeleteConfirmation } from '../modules/caseManagement/deadlineDeletePreview.js';
+import { stableOperationUuid } from '../modules/teamCollab/operationIds.js';
 import {
   addTeamTodoEvent,
   bindWechatUser,
@@ -439,78 +440,78 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
       if (collabMode() === 'remote') return reply.code(426).send({ code: 'CLIENT_UPGRADE_REQUIRED', error: '远程模式禁止旧批量删除本机写入口' });
       const userDirect = req.headers['x-litigation-direct-user'] === '1';
       const body = (req.body || {}) as CaseTodosLogsDeleteInput;
-      let summary: ReturnType<typeof validateAndBuildDeleteSummary>;
-      try {
-        summary = validateAndBuildDeleteSummary(req.params.caseId, body);
-      } catch (error) {
-        if (error instanceof CaseLogError) {
-          return reply.code(error.statusCode).send({
-            error: error.message,
-            ...(error.code ? { code: error.code } : {})
-          });
-        }
-        throw error;
+      const scope = userDirect ? privateScopeForRequest(req) : null;
+      if (userDirect && !scope) return reply.code(403).send({ code: 'WORKBENCH_SESSION_REQUIRED', error: '需要有效的工作台会话' });
+      if (body.operationId != null && (typeof body.operationId !== 'string' || !body.operationId.trim() || body.operationId.length > 200)) {
+        return reply.code(400).send({ code: 'INVALID_OPERATION_ID', error: '批次操作号无效' });
       }
-      // 人工直连必须持有已校验的桌面会话并逐项核销 delete-preview 的一次性确认凭证；
-      // 仅凭静态直连头或代理请求都不能跳过审批闸门。
-      if (userDirect) {
-        const scope = privateScopeForRequest(req);
-        if (!scope) return reply.code(403).send({ code: 'WORKBENCH_SESSION_REQUIRED', error: '需要有效的工作台会话' });
-        const supplied = body.deadlineTargets || [];
-        for (const deadlineId of summary.deadlineIds) {
-          const target = supplied.find((item) => item.deadlineId === deadlineId);
-          if (!target || !target.expectedUpdatedAt || !target.targetDigest || !target.confirmationToken) {
-            return reply.code(409).send({ code: 'CONFIRMATION_REQUIRED', error: '批量删除待办必须逐项核对影响清单并二次确认' });
-          }
-          try {
-            consumeDeadlineDeleteConfirmation({
-              deadlineId, expectedUpdatedAt: target.expectedUpdatedAt, scopeId: scope.scopeId,
-              targetDigest: target.targetDigest, confirmationToken: target.confirmationToken,
-              confirmed: body.confirmed === true
-            });
-          } catch (error) {
-            const typed = error as { statusCode?: number; code?: string };
-            return reply.code(typed.statusCode || 409).send({ code: typed.code, error: error instanceof Error ? error.message : String(error) });
-          }
-        }
-      }
+      const caseId = req.params.caseId;
+      const db = getDb();
+      assertLocalCaseLogWritableV2(db, caseId);
+      const { deadlineIds, logIds } = normalizedDeleteRequest(caseId, body);
+      const supplied = body.deadlineTargets || [];
       let logTargets = body.logTargets || [];
+      let operationId = body.operationId?.trim();
+      for (const id of logIds) assertLocalLogNotTakenOverV2(db, id);
+      // 先绑定原请求，不能因待办已经删除而丢失回执，或以同一批次号另建审批。
+      const intent = createHash('sha256').update(JSON.stringify({
+        caseId, deadlineIds, logIds, reason: body.reason,
+        deadlines: supplied.map(t => [t.deadlineId, t.expectedUpdatedAt]).sort(),
+        logs: logTargets.map(t => [t.logId, t.expectedRevision]).sort()
+      })).digest('hex');
+      if (!userDirect) {
+        const prior = db.prepare(`SELECT args_json FROM agent_approvals WHERE tool='delete_case_todos_logs'
+          AND session_key=? AND session_kind='mcp' AND json_valid(args_json)
+          AND ((? IS NOT NULL AND json_extract(args_json,'$.operationId')=?)
+            OR (? IS NULL AND json_extract(args_json,'$.derived')=1 AND json_extract(args_json,'$.intent')=? AND status='approved'))
+          ORDER BY created_at DESC LIMIT 1`).get(caseId, operationId ?? null, operationId ?? null, operationId ?? null, intent);
+        if (prior) {
+          const args = JSON.parse(String(prior.args_json));
+          if (args.intent !== intent) return reply.code(409).send({ code: 'OPERATION_CONFLICT', error: '批次操作号已绑定其他目标或版本' });
+          try {
+            return await withAgentApproval({ tool: 'delete_case_todos_logs', sessionKind: 'mcp', sessionKey: caseId, args });
+          } catch (error) {
+            if (!(error instanceof AgentApprovalError) || error.code !== 'APPROVAL_REQUIRED') throw error;
+            return reply.code(409).send({ code: error.code, approvalId: error.approvalId, risk: error.risk, error: error.message, items: args.items });
+          }
+        }
+      }
+      const summary = validateAndBuildDeleteSummary(caseId, body);
       const deadlineTargets = summary.deadlineTargets;
+      const items = summary.items.map(item => ({ ...item, title: safeApprovalText(item.title, 48) }));
       if (userDirect) {
-        const valid = logTargets.length === summary.logIds.length && summary.logIds.every(id => {
-          const target = logTargets.find(item => item.logId === id);
-          return target?.expectedRevision && target.operationId && target.confirmationId;
-        });
-        if (!valid) return reply.code(426).send({ code: 'VERSION_AND_CONFIRMATION_REQUIRED', error: '批量日志删除必须逐条绑定版本、操作号和一次性确认' });
+        if (supplied.length !== deadlineIds.length || (deadlineIds.length && body.confirmed !== true)
+          || supplied.some(t => !t.targetDigest || !t.confirmationToken || !t.expectedUpdatedAt)) {
+          return reply.code(409).send({ code: 'CONFIRMATION_REQUIRED', error: '批量删除待办必须逐项核对影响清单并二次确认' });
+        }
+        if (logTargets.length !== logIds.length || logTargets.some(t => !t.expectedRevision || !t.operationId || !t.confirmationId)) {
+          return reply.code(426).send({ code: 'VERSION_AND_CONFIRMATION_REQUIRED', error: '批量日志删除必须逐条绑定版本、操作号和一次性确认' });
+        }
       } else {
-        // 代理调用按同一批次号与日志 ID 稳定派生操作号，重复提议复用同一审批指纹。
-        const operationId = body.operationId?.trim()
-          || `batch-del:${createHash('sha256').update(JSON.stringify({ caseId: req.params.caseId, deadlineIds: summary.deadlineIds, logIds: summary.logIds, deadlineTargets })).digest('hex').slice(0, 24)}`;
-        logTargets = summary.logIds.map(logId => {
-          const existing = logTargets.find(item => item.logId === logId);
-          if (existing) return existing;
-          if (currentLocalLogRevision(getDb(), logId) === 0) establishLocalLogBaseline(req.params.caseId, logId);
-          return { logId, expectedRevision: currentLocalLogRevision(getDb(), logId), operationId: `${operationId}:log:${logId}` };
+        const revisions = logIds.map(logId => {
+          if (currentLocalLogRevision(db, logId) === 0) establishLocalLogBaseline(caseId, logId);
+          return { logId, expectedRevision: currentLocalLogRevision(db, logId) };
         });
+        if (logTargets.some(t => t.expectedRevision !== revisions.find(item => item.logId === t.logId)?.expectedRevision)) {
+          return reply.code(409).send({ code: 'REVISION_CONFLICT', error: '日志版本已变化，请重新核对' });
+        }
+        operationId ??= 'batch-del:' + createHash('sha256').update(JSON.stringify({ caseId, deadlineIds, deadlineTargets, revisions })).digest('hex');
+        logTargets = revisions.map(t => ({ ...t, operationId: stableOperationUuid(JSON.stringify([caseId, operationId, t.logId])) }));
       }
       try {
         const result = await withAgentApproval({
           tool: 'delete_case_todos_logs',
           sessionKind: 'mcp',
           sessionKey: req.params.caseId,
-          args: {
-            caseId: req.params.caseId,
-            deadlineIds: summary.deadlineIds,
-            deadlineTargets,
-            logIds: summary.logIds,
-            logTargets,
-            items: summary.items,
-            ...(body.operationId?.trim() ? { operationId: body.operationId.trim() } : {}),
+          args: { caseId, deadlineIds, deadlineTargets, logIds, logTargets, items, operationId, intent, derived: !body.operationId,
+            ...(scope ? { directConfirmation: { scopeId: scope.scopeId, confirmed: body.confirmed === true, targets: supplied } } : {}),
             reason: body.reason
           },
           userDirect
         });
-        caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'todos_logs_updated' });
+        if (userDirect) {
+          try { caseEvents.emit('case_update', { caseId, type: 'todos_logs_updated' }); } catch { /* 已提交 */ }
+        }
         return result;
       } catch (error) {
         if (error instanceof AgentApprovalError && error.code === 'APPROVAL_REQUIRED') {
@@ -519,7 +520,7 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
             approvalId: error.approvalId,
             risk: error.risk,
             error: error.message,
-            items: summary.items
+            items
           });
         }
         throw error;

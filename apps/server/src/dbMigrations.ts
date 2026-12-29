@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite';
 import { assertSafeLocalSqliteRoot } from './nutstoreGuard.js';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -145,7 +145,26 @@ function createPreMigrationBackup(db: DatabaseSync, dbPath: string, customBackup
 }
 
 export function createConsistentSqliteBackup(db: DatabaseSync, dbPath: string, customBackupDir?: string): string {
-  return createPreMigrationBackup(db, dbPath, customBackupDir);
+  const backup = createPreMigrationBackup(db, dbPath, customBackupDir);
+  // 旧库常规升级与后续 UX 侧表共用同一份快照，必须在第一处 DDL 之前验证它。
+  if (process.platform !== 'win32' && (fs.statSync(backup).mode & 0o077)) throw new Error('数据库备份权限不安全');
+  const readOnly = new DatabaseSync(backup, { readOnly: true });
+  try {
+    const checks = readOnly.prepare('PRAGMA quick_check').all();
+    if (checks.length !== 1 || checks[0]?.quick_check !== 'ok'
+      || readOnly.prepare('PRAGMA schema_version').get() == null
+      || readOnly.prepare('SELECT COUNT(*) AS n FROM sqlite_master').get()?.n !== db.prepare('SELECT COUNT(*) AS n FROM sqlite_master').get()?.n) {
+      throw new Error('数据库备份完整性检查未通过，已中止迁移');
+    }
+  } finally { readOnly.close(); }
+  return backup;
+}
+
+// getDb 只在空库或本轮已有前置备份时传入 backupBeforeMigrate=false。
+// 连接级标记只供紧随其后的 UX 初始化消费一次，不能跳过后续单独缺表或缺索引升级。
+const preparedConnections = new WeakSet<DatabaseSync>();
+export function takeMigrationPreparation(db: DatabaseSync): boolean {
+  return preparedConnections.delete(db);
 }
 
 /**
@@ -181,6 +200,7 @@ export function runDbMigrations(db: DatabaseSync, options: RunDbMigrationsOption
   }
 
   const pending = pendingFiles.map((item) => item.version);
+  if (!dryRun && options.dbPath && options.backupBeforeMigrate === false) preparedConnections.add(db);
   if (dryRun || pendingFiles.length === 0) {
     return {
       dryRun,
@@ -196,7 +216,8 @@ export function runDbMigrations(db: DatabaseSync, options: RunDbMigrationsOption
   if (shouldBackup && options.dbPath && options.dbPath !== ':memory:') {
     const resolvedDbPath = path.resolve(options.dbPath);
     if (fs.existsSync(resolvedDbPath) && fs.statSync(resolvedDbPath).size > 0) {
-      backupPath = createPreMigrationBackup(db, resolvedDbPath, options.backupDir);
+      backupPath = createConsistentSqliteBackup(db, resolvedDbPath, options.backupDir);
+      preparedConnections.add(db);
     }
   }
 

@@ -1,8 +1,9 @@
 import type { TaskApprovalSummary, TaskOverview } from '@litigation/shared';
+import { approvalVisible, publicApproval } from './approvalTargets.js';
 import { listAgentApprovals } from '../../agentApprovals.js';
 import { getDb, withDocumentTransaction } from '../../db.js';
 import { getTaskRun } from '../../workflowService.js';
-import { visibleCaseIds, visibleTaskRows } from './taskAccess.js';
+import { visibleTaskRows } from './taskAccess.js';
 
 type Bucket = 'active' | 'pendingApprovals' | 'unseenDone' | 'failed' | 'all';
 interface Cursor { bucket: Bucket; createdAt: string; id: string }
@@ -31,34 +32,27 @@ function page<T>(items: T[], key: (item: T) => [string, string], limit: number, 
   return { records, nextCursor: Buffer.from(JSON.stringify({ bucket, createdAt, id })).toString('base64url') };
 }
 
-function pendingApprovals(scopeId: string, visibleTasks: Map<string, string>) {
+function pendingApprovals(scopeId: string, _visibleTasks: Map<string, string>) {
   const db = getDb();
   const summaries: TaskApprovalSummary[] = [];
   const pendingTaskIds = new Set<string>();
-  const cases = visibleCaseIds();
   const links = db.prepare(`SELECT task_id FROM ux_task_approvals WHERE approval_id=? ORDER BY task_id`);
-  const target = db.prepare('SELECT scope_id FROM ux_approval_targets WHERE approval_id=?');
-  const name = db.prepare('SELECT name FROM cases WHERE id=?');
-  const labels: Record<string, string> = {
-    delete_document: '删除文件', delete_deadline: '删除待办', delete_standalone_todo: '取消未立项待办',
-    delete_case_log: '删除日志', delete_case_todos_logs: '批量删除待办或日志'
-  };
-  // 沿用审批中心的过期核对，按真实待审单计数，不要求每张审批都来自聊天。
+  const approvalLinks = db.prepare('SELECT task_id,approval_id FROM ux_task_approvals').all() as Array<{ task_id: string; approval_id: string }>;
+  // 以真实已授权待审审批为准，按审批 ID 去重；只返回安全摘要，不暴露原始参数或会话键。
   for (const approval of new Map(listAgentApprovals('pending').map(a => [a.id, a])).values()) {
-    const owner = target.get(approval.id)?.scope_id;
-    if (owner && owner !== scopeId) continue;
-    const caseName = name.get(approval.session_key)?.name;
-    if ((caseName || approval.session_key.startsWith('case_')) && !cases.has(approval.session_key)) continue;
+    if (!approvalVisible(approval.id, scopeId)) continue;
     const linked = links.all(approval.id).map(row => String(row.task_id));
-    const allowed = linked.filter(id => visibleTasks.get(id) === approval.session_key);
-    if (linked.length && !allowed.length) continue;
-    for (const id of allowed) pendingTaskIds.add(id);
-    const action = labels[approval.tool] || '待确认操作';
+    for (const id of linked) pendingTaskIds.add(id);
+    const safe = publicApproval(approval);
     summaries.push({
       approvalId: approval.id, tool: approval.tool, risk: approval.risk,
-      summary: caseName ? `${action} · ${caseName}` : action, createdAt: approval.created_at,
-      ...(allowed.length === 1 ? { taskId: allowed[0] } : {})
+      summary: safe.summary || '待核对审批对象', createdAt: approval.created_at,
+      ...(linked.length === 1 ? { taskId: linked[0] } : {})
     });
+  }
+  for (const link of approvalLinks) {
+    if (!summaries.some(item => item.approvalId === link.approval_id)) continue;
+    pendingTaskIds.add(link.task_id);
   }
   summaries.sort((a, b) => a.createdAt === b.createdAt
     ? a.approvalId < b.approvalId ? 1 : -1 : a.createdAt < b.createdAt ? 1 : -1);
@@ -88,7 +82,7 @@ export function getTaskOverview(input: { scopeId: string; bucket?: Bucket; curso
     const result = page(pending?.summaries || [], a => [a.createdAt, a.approvalId], limit, bucket, cursor);
     const taskIds = new Set(result.records.map(a => a.taskId));
     return { ...base, approvals: result.records, nextCursor: result.nextCursor,
-      items: rows.filter(row => taskIds.has(row.id)).map(row => getTaskRun(row.id, input.scopeId)!) };
+      items: rows.filter(row => taskIds.has(row.id)).map(row => getTaskRun(row.id, input.scopeId)!).filter(Boolean) };
   }
   const selected = { active, failed, unseenDone: unseen, all: rows }[bucket];
   const result = page(selected, row => [row.created_at, row.id], limit, bucket, cursor);
@@ -99,6 +93,11 @@ export function getTaskOverview(input: { scopeId: string; bucket?: Bucket; curso
 
 export function markTaskSeen(scopeId: string, taskId: string, revision: number, assistantMessageId?: string) {
   return withDocumentTransaction(() => {
+    const context = getDb().prepare('SELECT scope_id, revision, assistant_message_id FROM ux_task_context WHERE task_id=?')
+      .get(taskId) as { scope_id?: string | null; revision?: number; assistant_message_id?: string | null } | undefined;
+    if (context?.scope_id && context.scope_id !== scopeId) {
+      throw Object.assign(new Error('无权标记其他分区的任务'), { statusCode: 403, code: 'TASK_SCOPE_FORBIDDEN' });
+    }
     const task = getTaskRun(taskId, scopeId);
     if (!task) throw Object.assign(new Error('任务不存在或不可用'), { statusCode: 404, code: 'TASK_NOT_FOUND' });
     if (!scopeId || task.status !== 'done' || !task.assistantMessageId || task.revision !== revision ||

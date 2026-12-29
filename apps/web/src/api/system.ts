@@ -13,7 +13,7 @@ import type {
   TaskOverview,
   PrivateDraftRecord,
   AgentApprovalItem, PrivateDraftSummary } from '@litigation/shared';
-import { BASE, ensureWorkbenchCsrfToken, ApiError, CHAT_CANCEL_REQUEST_FAILED, CHAT_CASE_ACTIVATION_ABORT, req, type LedgerStatus } from './client';
+import { BASE, ApiError, CHAT_CANCEL_REQUEST_FAILED, CHAT_CASE_ACTIVATION_ABORT, req, request, type LedgerStatus } from './client';
 import { commandDraftOwnerKey } from '../commandDraft';
 
 const privateDraftHeaders = () => ({ 'X-Litigation-Work-Author': commandDraftOwnerKey() });
@@ -217,13 +217,9 @@ export const systemApi = {
     };
     let terminalOutcome: 'done' | 'cancelled' | 'error' | null = null;
     try {
-      const author = privateDraftHeaders();
-      const csrf = await ensureWorkbenchCsrfToken();
-      const res = await fetch(`/api/cases/${encodeURIComponent(caseId)}/chat`, {
+      const res = await request(`/api/cases/${encodeURIComponent(caseId)}/chat`, {
         method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json', 'X-Litigation-Workbench': '1', ...author,
-          ...(csrf ? { 'X-Litigation-CSRF-Token': csrf } : {}) },
+        headers: { 'Content-Type': 'application/json', ...privateDraftHeaders() },
         body: JSON.stringify(payload),
         signal
       });
@@ -363,7 +359,7 @@ export const systemApi = {
       method: 'PUT', headers: { 'Content-Type': 'application/json', ...privateDraftHeaders() }, body: JSON.stringify(input)
     }),
   settlePrivateDraft: (draftId: string, input: Record<string, unknown>) =>
-    req<{ draftId: string; state: string; version: number }>(`/api/workbench/drafts/${encodeURIComponent(draftId)}/settle`, {
+    req<{ draftId: string; state: 'pending_verification' | 'submitted' | 'discarded'; version: number }>(`/api/workbench/drafts/${encodeURIComponent(draftId)}/settle`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', ...privateDraftHeaders() }, body: JSON.stringify(input)
     })
 };

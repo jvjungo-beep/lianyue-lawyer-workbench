@@ -8,8 +8,7 @@ import {
   QWEN_REASONING_EFFORTS,
   type CaseDocument,
   type ChatMessageChannel,
-  type QwenReasoningEffort,
-  type AgentApprovalItem
+  type QwenReasoningEffort
 } from '@litigation/shared';
 import {
   expandHome,
@@ -26,6 +25,8 @@ import {
   getDocument,
   getDocumentPages,
   getDb,
+  listChatMessages,
+  listChatThreads,
   listDocuments,
   renameChatThread,
   saveDocumentPages,
@@ -65,11 +66,9 @@ import { findBusyThreadTask, getChatTaskProgress, reportCancelling, startChatRun
 import { privateScopeForRequest } from '../modules/system/privateScope.js';
 import { getPrivateDraft, listActivePrivateDraftSummaries, putPrivateDraft, settlePrivateDraft } from '../modules/system/privateDrafts.js';
 import { getTaskOverview, markTaskSeen } from '../modules/system/taskOverview.js';
-import { claimApprovalTargetExecution, completeApprovalTargetExecution, getApprovalTargetReview } from '../modules/system/approvalTargets.js';
+import { approvalVisible, publicApproval, getApprovalTargetReview } from '../modules/system/approvalTargets.js';
 import {
   approveAgentApproval,
-  countPendingAgentApprovals,
-  executeApprovedAgentApproval,
   getAgentApproval,
   listAgentApprovals,
   rejectAgentApproval,
@@ -389,25 +388,21 @@ export function registerSystemRoutes(app: FastifyInstance): void {
 
 
   // ─── Agent 高危操作审批中心：列表/批准/拒绝，仅工作台 UI 使用（不注册到任何 agent 工具面）
-  app.get('/api/agent-approvals', async (req) => {
+  app.get('/api/agent-approvals', async (req, reply) => {
+    const scope = privateScopeForRequest(req);
+    if (!scope) return reply.code(403).send({ code: 'WORKBENCH_SESSION_REQUIRED', error: '需要有效的工作台会话' });
     const status = (req.query as { status?: string }).status;
     const allowed: AgentApprovalStatus[] = ['pending', 'approved', 'rejected', 'expired'];
     const filter = allowed.includes(status as AgentApprovalStatus) ? (status as AgentApprovalStatus) : undefined;
-    const approvals = listAgentApprovals(filter).map((item) => {
-      const target = getDb().prepare('SELECT execution_state FROM ux_approval_targets WHERE approval_id=?').get(item.id) as { execution_state?: AgentApprovalItem['executionState'] } | undefined;
-      const executionState = target?.execution_state || 'unclaimed';
-      return {
-        ...item, executionState, canReview: Boolean(target),
-        canApprove: item.status === 'pending' && Boolean(target) && executionState === 'unclaimed',
-        ...(target ? {} : { blockedReason: '旧审批缺少可信对象快照，只能拒绝或人工核查' })
-      };
-    });
-    return { approvals, pendingCount: countPendingAgentApprovals() };
+    const visible = (item: { id: string }) => approvalVisible(item.id, scope.scopeId);
+    const approvals = listAgentApprovals(filter).filter(visible).map(publicApproval);
+    return { approvals, pendingCount: filter === 'pending' ? approvals.length : listAgentApprovals('pending').filter(visible).length };
   });
   app.get<{ Params: { id: string } }>('/api/agent-approvals/:id', async (req, reply) => {
     const scope = privateScopeForRequest(req);
     if (!scope) return reply.code(403).send({ code: 'WORKBENCH_SESSION_REQUIRED', error: '需要有效的工作台会话' });
     try {
+      getAgentApproval(req.params.id); // 惰性过期检查
       const review = getApprovalTargetReview(req.params.id, scope.scopeId);
       return { approval: review.approval, targets: review.targets, targetDigest: review.targetDigest,
         canApprove: review.canApprove, blockedReason: review.blockedReason,
@@ -425,25 +420,21 @@ export function registerSystemRoutes(app: FastifyInstance): void {
         return reply.code(409).send({ code: 'CONFIRMATION_REQUIRED', error: '请先逐项核对对象并确认' });
       }
       const decidedBy = (req.body?.decidedBy || '律师').slice(0, 40);
-      claimApprovalTargetExecution(req.params.id, scope.scopeId, req.body.targetDigest, req.body.confirmationToken, decidedBy);
       const row = getAgentApproval(req.params.id);
-      let result: unknown;
-      try {
-        result = await executeApprovedAgentApproval(req.params.id);
-      } catch (error) {
-        completeApprovalTargetExecution(req.params.id, 'unknown', 'EXECUTION_RESULT_UNKNOWN');
-        throw error;
-      }
-      completeApprovalTargetExecution(req.params.id, 'committed');
-      if (row?.session_key && ['delete_case_todos_logs', 'delete_case_log', 'delete_deadline'].includes(row.tool)) {
-        try { caseEvents.emit('case_update', { caseId: row.session_key, type: 'todos_logs_updated' }); } catch { /* 通知失败不改写已提交回执 */ }
+      const result = await approveAgentApproval(req.params.id, decidedBy, {
+        scopeId: scope.scopeId, targetDigest: req.body.targetDigest, confirmationToken: req.body.confirmationToken
+      });
+      // 文件、数据库及审批回执已提交，通知失败只影响刷新。
+      const caseId = row?.session_key || (result as { caseId?: string })?.caseId;
+      if (caseId && row && ['delete_case_todos_logs', 'delete_case_log', 'delete_deadline'].includes(row.tool)) {
+        try { caseEvents.emit('case_update', { caseId, type: 'todos_logs_updated' }); } catch { /* 不重发工具 */ }
       }
       return { result, executionState: 'committed' };
     } catch (error) {
       const typed = error as { statusCode?: number; code?: string };
-      const status = typed.statusCode || (typed.code && typed.code.startsWith('APPROVAL_') ? 409 : 500);
+      const status = typed.statusCode || (typed.code === 'APPROVAL_REJECTED' ? 403 : 409);
       return reply.code(status).send({
-        code: typed.code || 'APPROVAL_RESULT_UNKNOWN', error: error instanceof Error ? error.message : String(error)
+        code: typed.code || 'APPROVAL_RESULT_UNKNOWN', error: typed.statusCode && error instanceof Error ? error.message : '审批执行受阻，请核实原单'
       });
     }
   });
@@ -451,7 +442,7 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     const scope = privateScopeForRequest(req);
     if (!scope) return reply.code(403).send({ code: 'WORKBENCH_SESSION_REQUIRED', error: '需要有效的工作台会话' });
     try {
-      rejectAgentApproval(req.params.id, (req.body?.decidedBy || '律师').slice(0, 40), (req.body?.reason || '').slice(0, 200));
+      rejectAgentApproval(req.params.id, (req.body?.decidedBy || '律师').slice(0, 40), (req.body?.reason || '').slice(0, 200), scope.scopeId);
       return { ok: true };
     } catch (error) {
       const typed = error as { statusCode?: number; code?: string };

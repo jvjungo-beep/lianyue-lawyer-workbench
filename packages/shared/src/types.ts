@@ -2223,6 +2223,7 @@ export interface AgentApprovalItem {
   summary?: string;
   executionState?: 'unclaimed' | 'executing' | 'committed' | 'blocked' | 'unknown';
   canReview?: boolean;
+  canApprove?: boolean;
   blockedReason?: string;
 }
 
@@ -2383,12 +2384,19 @@ export interface CaseTodosLogsBatchResult {
   logs: CaseLogEntry[];
 }
 
+export interface DeadlineDeleteTargetInput {
+  deadlineId: string;
+  expectedUpdatedAt: string;
+  targetDigest?: string;
+  /** 只限已认证的桌面直连请求。 */
+  confirmationToken?: string;
+}
 export interface CaseTodosLogsDeleteInput {
   deadlineIds?: string[];
   logIds?: string[];
   logTargets?: Array<{ logId: string; expectedRevision: number; operationId: string; confirmationId?: string }>;
   /** 人工直连批量删除须逐项绑定 delete-preview 的核对凭证；代理提议由服务端冻结完整集合与版本。 */
-  deadlineTargets?: Array<{ deadlineId: string; expectedUpdatedAt: string; targetDigest?: string; confirmationToken?: string }>;
+  deadlineTargets?: DeadlineDeleteTargetInput[];
   operationId?: string;
   confirmed?: boolean;
   reason?: string;

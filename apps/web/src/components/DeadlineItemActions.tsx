@@ -14,6 +14,7 @@ import { buildDeadlineCompletion, deadlineCompletionReceiptMessage, isDeadlineCo
 
 type ActionPanel = 'reschedule' | 'more' | 'delete' | 'restore';
 type BusyKey = 'complete' | 'reschedule' | 'moreComplete' | 'cancel' | 'delete' | 'restore';
+type DeadlineDeletePreview = Awaited<ReturnType<typeof api.previewDeadlineDelete>>;
 
 export interface DeadlineRescheduleRequest {
   date: string;
@@ -67,12 +68,7 @@ export function useDeadlineItemActions(
   const [resultDraft, setResultDraft] = useState('');
   const [nextDraft, setNextDraft] = useState({ title: '', eventDate: '' });
   const [completionVerification, setCompletionVerification] = useState<{ operationId: string; message: string } | null>(null);
-  const [deletePreview, setDeletePreview] = useState<{
-    targets: Array<DeadlineRecord & { impact?: string }>;
-    targetDigest: string;
-    confirmationToken: string;
-    expiresAt: string;
-  } | null>(null);
+  const [deletePreview, setDeletePreview] = useState<DeadlineDeletePreview | null>(null);
   const [deletePreviewError, setDeletePreviewError] = useState('');
   const nextDateRef = useRef<HTMLInputElement>(null);
   const moreCompleteButtonRef = useRef<HTMLButtonElement>(null);

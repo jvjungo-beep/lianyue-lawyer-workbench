@@ -1,3 +1,5 @@
+import { requiresWorkbenchSession } from '@litigation/shared';
+import { commandDraftOwnerKey } from '../commandDraft';
 import type { CaseDocument, RetainerFieldIssue } from '@litigation/shared';
 
 export interface LedgerStatus {
@@ -162,31 +164,30 @@ export async function ensureWorkbenchCsrfToken(): Promise<string> {
 }
 
 export function isV2WorkbenchUrl(url: string, method = 'GET'): boolean {
-  const path = url.split('?')[0];
-  return path.startsWith('/api/team-collab/v2/')
-    || path === '/api/workbench/drafts' || path.startsWith('/api/workbench/drafts/')
-    || path === '/api/tasks/overview' || /^\/api\/tasks\/[^/]+\/(?:seen|progress|cancel)$/.test(path)
-    || path === '/api/agent-approvals' || /^\/api\/agent-approvals\/[^/]+(?:\/(?:approve|reject))?$/.test(path)
-    || /^\/api\/deadlines\/[^/]+\/delete-preview$/.test(path)
-    || /^\/api\/deadlines\/[^/]+\/completions\/[^/]+$/.test(path)
-    || (method.toUpperCase() === 'DELETE' && /^\/api\/deadlines\/[^/]+$/.test(path))
-    || /^\/api\/cases\/create-operations\/[^/]+$/.test(path)
-    || /^\/api\/cases\/[^/]+\/export\/evidence-list\/operations\/[^/]+$/.test(path)
-    || /^\/api\/cases\/[^/]+\/logs\/export-v2(?:\/timeline)?$/.test(path);
+  return requiresWorkbenchSession(method.toUpperCase(), url, true);
 }
 
-const workbenchHeaders = (init?: RequestInit, csrfToken?: string) => ({
-  'X-Litigation-Workbench': '1',
-  'X-Litigation-Direct-User': '1',
-  ...(csrfToken ? { 'X-Litigation-CSRF-Token': csrfToken } : {}),
-  ...(init?.headers || {}),
-});
-
-async function request(url: string, init?: RequestInit): Promise<Response> {
+export async function request(url: string, init?: RequestInit): Promise<Response> {
   try {
-    const csrfToken = isV2WorkbenchUrl(url, init?.method) ? await ensureWorkbenchCsrfToken() : undefined;
+    const method = init?.method?.toUpperCase() || 'GET';
+    // 常规桌面请求同样携带会话，确保任务、建案和证据写入与后续回查同属一个分区。
+    const headers = new Headers(init?.headers);
+    const direct = headers.get('x-litigation-direct-user') !== '0';
+    const author = commandDraftOwnerKey();
+    const authenticated = direct || requiresWorkbenchSession(method, url, direct);
+    const csrfToken = authenticated ? await ensureWorkbenchCsrfToken() : undefined;
+    if (author !== commandDraftOwnerKey()) throw new DOMException('署名已切换', 'AbortError');
+    const extra: Record<string, string> = {};
+    headers.forEach((value, name) => {
+      if (!['x-litigation-workbench', 'x-litigation-direct-user', 'x-litigation-work-author', 'x-litigation-csrf-token'].includes(name)) {
+        extra[name] = value;
+      }
+    });
     return await fetch(`${BASE}${url}`, {
-      ...init, credentials: init?.credentials ?? 'same-origin', headers: workbenchHeaders(init, csrfToken)
+      ...init, credentials: authenticated ? 'include' : 'same-origin', headers: {
+        ...extra, 'X-Litigation-Workbench': '1', 'X-Litigation-Direct-User': direct ? '1' : '0',
+        'X-Litigation-Work-Author': author, ...(csrfToken ? { 'X-Litigation-CSRF-Token': csrfToken } : {})
+      }
     });
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') throw error;
