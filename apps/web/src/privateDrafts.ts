@@ -22,9 +22,23 @@ export function createPrivateDraftController(deps: ControllerDeps) {
   let error = '';
   let writeChain: Promise<void> = Promise.resolve();
   let operationId: string | undefined;
+  let loading: Promise<void> | undefined;
+  let restoredAt: string | undefined;
+  let locked = false;
+  const serialize = <T>(work: () => Promise<T>): Promise<T> => {
+    const next = writeChain.then(work, work);
+    writeChain = next.then(() => {}, () => {});
+    return next;
+  };
 
   const saveNow = async () => {
     if (!dirty) return;
+    await loading;
+    if (locked) {
+      memoryOnly = true;
+      error = '原操作待核实，未覆盖冻结草稿';
+      return;
+    }
     const revision = localRevision;
     const draft: PrivateDraftRecord = {
       draftId, kind: deps.kind, subjectKey: deps.subjectKey, editorId: deps.editorId,
@@ -36,6 +50,9 @@ export function createPrivateDraftController(deps: ControllerDeps) {
         draftId, kind: deps.kind, subjectKey: deps.subjectKey, editorId: deps.editorId,
         expectedVersion: savedVersion, payload, state: 'editing', ...(operationId ? { operationId } : {}), draft
       });
+      if (saved.kind !== deps.kind || saved.subjectKey !== deps.subjectKey || saved.draftId !== draftId || saved.version <= savedVersion) {
+        throw new Error('草稿回执不匹配');
+      }
       draftId = saved.draftId;
       savedVersion = saved.version;
       if (localRevision === revision) dirty = false;
@@ -49,20 +66,25 @@ export function createPrivateDraftController(deps: ControllerDeps) {
 
   return {
     async start(initial: Record<string, unknown>) {
-      payload = initial;
-      try {
-        const loaded = await deps.load();
-        if (loaded?.draft && localRevision === 0) {
-          draftId = loaded.draft.draftId;
-          savedVersion = loaded.draft.version;
-          payload = loaded.draft.payload;
-          operationId = loaded.draft.operationId;
-          dirty = false;
-        }
-      } catch (cause) {
-        memoryOnly = true;
-        error = cause instanceof Error ? cause.message : String(cause);
+      if (!loading) {
+        if (!localRevision) payload = initial;
+        loading = deps.load().then(loaded => {
+          const draft = loaded?.draft;
+          if (!draft || localRevision) return;
+          if (draft.kind !== deps.kind || draft.subjectKey !== deps.subjectKey ||
+            !['editing', 'pending_verification'].includes(draft.state)) throw new Error('草稿归属已变，请重新读取');
+          draftId = draft.draftId;
+          savedVersion = draft.version;
+          payload = draft.payload;
+          operationId = draft.operationId;
+          restoredAt = draft.updatedAt;
+          locked = draft.state === 'pending_verification';
+        }).catch(cause => {
+          memoryOnly = true;
+          error = cause instanceof Error ? cause.message : String(cause);
+        });
       }
+      await loading;
       return payload;
     },
     update(next: Record<string, unknown>) {
@@ -70,12 +92,41 @@ export function createPrivateDraftController(deps: ControllerDeps) {
       payload = next;
       dirty = true;
     },
-    flush() {
-      writeChain = writeChain.then(saveNow, saveNow);
-      return writeChain;
-    },
+    flush() { return serialize(saveNow); },
     setOperationId(next: string | undefined) { operationId = next; dirty = true; },
+    settle(action: 'submitted' | 'discarded', expectedRevision: number, settle: (draftId: string, input: Record<string, unknown>) => Promise<{ state: string; version: number }>) {
+      return serialize(async () => {
+        await loading;
+        if (localRevision !== expectedRevision || (locked && action === 'discarded')) return false;
+        if (action === 'submitted') await saveNow();
+        if (localRevision !== expectedRevision || (action === 'submitted' && dirty)) return false;
+        if (savedVersion) {
+          const result = await settle(draftId, {
+            action, expectedVersion: savedVersion, subjectKey: deps.subjectKey,
+            ...(action === 'discarded' ? { confirmed: true } : { operationId })
+          });
+          savedVersion = result.version;
+          if (result.state !== action) {
+            locked = true;
+            error = '原操作待核实，草稿仍保留';
+            return false;
+          }
+        }
+        // 结清请求飞行期间继续输入时，新稿必须使用新 ID，不能写回终态记录。
+        savedVersion = 0;
+        restoredAt = undefined;
+        draftId = `draft-${crypto.randomUUID()}`;
+        operationId = undefined;
+        locked = false;
+        if (localRevision !== expectedRevision) { dirty = true; return false; }
+        payload = {};
+        dirty = false;
+        memoryOnly = false;
+        error = '';
+        return true;
+      });
+    },
     getPayload() { return payload; },
-    getState() { return { draftId, localRevision, savedVersion, dirty, memoryOnly, error, operationId }; }
+    getState() { return { draftId, localRevision, savedVersion, dirty, memoryOnly, error, operationId, restoredAt, locked }; }
   };
 }

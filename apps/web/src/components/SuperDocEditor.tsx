@@ -3,6 +3,7 @@ import { Loader2, Save } from 'lucide-react';
 import { SuperDoc } from 'superdoc';
 import type { CaseDocument } from '@litigation/shared';
 import { ApiError, api } from '../api';
+import { leaveGuard, protectDirtyPreview } from '../leaveGuard';
 import 'superdoc/style.css';
 import './SuperDocEditor.css';
 
@@ -25,6 +26,9 @@ export const SuperDocEditor: React.FC<SuperDocEditorProps> = ({ doc, onSaved, on
   const [reloadSeq, setReloadSeq] = useState(0);
   const sourceShaRef = useRef('');
   const editVersionRef = useRef(0);
+  const editorId = useRef(crypto.randomUUID()).current;
+  const savingRef = useRef(false);
+  const [revision, setRevision] = useState(0);
 
   useEffect(() => {
     onDirtyChange?.(dirty);
@@ -101,8 +105,9 @@ export const SuperDocEditor: React.FC<SuperDocEditorProps> = ({ doc, onSaved, on
           setReady(true);
         },
         onEditorUpdate: () => {
-          editVersionRef.current += 1;
-          if (!cancelled) setDirty(true);
+          if (cancelled) return;
+          setRevision(++editVersionRef.current);
+          setDirty(true);
         },
         onContentError: () => {
           if (!cancelled) setError('文档读取失败，请改用右侧预览或 WPS／Word 打开');
@@ -117,12 +122,16 @@ export const SuperDocEditor: React.FC<SuperDocEditorProps> = ({ doc, onSaved, on
       instanceRef.current?.destroy();
       instanceRef.current = null;
     };
-  }, [doc.id, doc.fileName, reloadSeq]);
+  }, [doc.id, reloadSeq]);
 
-  const handleSave = async () => {
+  const handleSave = async (rethrow = false) => {
     const instance = instanceRef.current;
     const expectedSha = sourceShaRef.current;
-    if (!instance || !ready || saving || !expectedSha) return;
+    if (!instance || !ready || savingRef.current || conflict || !expectedSha) {
+      if (rethrow) throw new Error('请先核实 Word 当前版本');
+      return;
+    }
+    savingRef.current = true;
     setSaving(true);
     setError('');
     setConflict(false);
@@ -130,7 +139,12 @@ export const SuperDocEditor: React.FC<SuperDocEditorProps> = ({ doc, onSaved, on
     try {
       const blob = await instance.export({ triggerDownload: false, exportedName: doc.fileName.replace(/\.docx$/i, '') });
       const result = await api.saveSuperDocFile(doc.id, blob, expectedSha);
-      sourceShaRef.current = result.document.sha256;
+      const current = await api.loadSuperDocFile(doc.id, doc.fileName, new AbortController().signal);
+      if (instanceRef.current !== instance || result.document.id !== doc.id || !result.backupPath ||
+          (!current.sourceSha || (doc.ext.toLowerCase() === '.docx' && current.sourceSha !== result.document.sha256))) {
+        throw new Error('版本或备份未能回读确认');
+      }
+      sourceShaRef.current = current.sourceSha;
       onSaved(result.document);
       if (editVersionRef.current === saveVersion) {
         setDirty(false);
@@ -143,13 +157,24 @@ export const SuperDocEditor: React.FC<SuperDocEditorProps> = ({ doc, onSaved, on
         setConflict(true);
         setError(`保存冲突：${message}。未覆盖原件，请重新加载文档。`);
       } else {
-        setError(message);
+        setConflict(true);
+        setError('保存结果待核实，当前修改仍保留。' + message);
       }
-      onNotify(`轻量编辑保存失败：${message}`);
+      onNotify(isConflict ? '版本冲突，未覆盖原件' : '保存结果待核实');
+      if (rethrow) throw err;
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
+
+  React.useLayoutEffect(() => {
+    leaveGuard.register({
+      editorId, caseId: doc.caseId, docId: doc.id, fileName: doc.fileName,
+      mode: 'office', dirty, saving, revision: editVersionRef.current, save: () => handleSave(true)
+    });
+    return () => leaveGuard.unregister(editorId);
+  }, [editorId, doc.id, dirty, revision, saving, ready, conflict]);
 
   return (
     <div className="superdoc-editor-shell flex h-full min-h-0 flex-col bg-white">
@@ -164,7 +189,7 @@ export const SuperDocEditor: React.FC<SuperDocEditorProps> = ({ doc, onSaved, on
         <button
           type="button"
           aria-label="保存轻量编辑"
-          disabled={!ready || saving || !dirty}
+          disabled={!ready || saving || !dirty || conflict}
           onClick={() => void handleSave()}
           className="word-save-button flex shrink-0 items-center gap-1.5 rounded px-3 py-1.5 cursor-pointer disabled:cursor-default"
         >
@@ -175,10 +200,12 @@ export const SuperDocEditor: React.FC<SuperDocEditorProps> = ({ doc, onSaved, on
       {error && (
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
           <span>{error}</span>
+          {conflict && <><button onClick={() => void api.openDocumentLocal(doc.id, false).catch(() => onNotify('打开失败'))}>查看当前版本</button>
+            <button onClick={() => void navigator.clipboard.writeText(hostRef.current?.innerText || '').catch(() => onNotify('请手工复制文字'))}>复制我的文字</button></>}
           {conflict && (
             <button
               type="button"
-              onClick={() => setReloadSeq((n) => n + 1)}
+              onClick={async () => { if (await protectDirtyPreview(onNotify)) setReloadSeq((n) => n + 1); }}
               className="shrink-0 rounded border border-rose-300 bg-white px-2.5 py-1 text-[11px] font-medium text-rose-800 hover:bg-rose-100 cursor-pointer"
             >
               重新加载文档

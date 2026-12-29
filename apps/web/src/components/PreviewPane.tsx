@@ -20,7 +20,7 @@ import { isInvalidDocxBlobError, normalizeDocxNestedPageBreakRuns, readBlobPrefi
 import { PdfContinuousViewer } from './PdfContinuousViewer';
 import { useProtectedDraft } from '../useProtectedDraft';
 import { draftSubjectKey } from '../privateDrafts';
-import { leaveGuard } from '../leaveGuard';
+import { leaveGuard, protectDirtyPreview } from '../leaveGuard';
 
 const SuperDocEditor = React.lazy(() => import('./SuperDocEditor'));
 
@@ -87,16 +87,27 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   const activeDocIdRef = useRef<string | null>(doc?.id ?? null);
   activeDocIdRef.current = doc?.id ?? null;
   const editRevisionRef = useRef(0);
+  const editorId = useRef(crypto.randomUUID()).current;
+  const [readback, setReadback] = useState<string | null>(null);
+  const [verifySave, setVerifySave] = useState(false);
+  const savingRef = useRef(false);
+  const carry = useRef<{ sha: string; text: string } | null>(null);
+  const mode = ['.md', '.txt'].includes(doc?.ext.toLowerCase() || '') ? 'text' : 'word-text';
   const textDraft = useProtectedDraft({
-    kind: 'document-text', subjectKey: draftSubjectKey({ caseId: doc?.caseId, docId: doc?.id, mode: 'text', sourceSha }),
-    editorId: 'preview-pane-text', initialPayload: { text: '' }
+    kind: 'document-text', subjectKey: draftSubjectKey({ caseId: doc?.caseId, docId: doc?.id, mode, sourceSha }),
+    editorId, initialPayload: {}, enabled: Boolean(doc && sourceSha && viewMode === 'word')
   });
   useEffect(() => {
-    if (textDraft.state.localRevision === 0 && typeof textDraft.payload.text === 'string' && textDraft.payload.text && viewMode === 'word') {
+    if (!textDraft.loaded || textDraft.state.localRevision || viewMode !== 'word') return;
+    if (carry.current?.sha === sourceSha) {
+      textDraft.update({ text: carry.current.text });
+      carry.current = null;
+    } else if (typeof textDraft.payload.text === 'string' && textDraft.payload.text !== loadedWordDraft) {
       setWordDraft(textDraft.payload.text);
-      setLoadedWordDraft(textDraft.payload.text);
+      setWordNotice('已恢复本机草稿，原件未改。请核对后保存。');
+      editRevisionRef.current += 1;
     }
-  }, [textDraft.payload, viewMode]);
+  }, [textDraft.loaded, textDraft.payload, viewMode, sourceSha]);
 
   const isEditorDirty = (viewMode === 'word' && wordDraft !== loadedWordDraft) || (viewMode === 'office' && officeDirty);
 
@@ -163,6 +174,8 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     if (!doc || (!isDocx && !isText) || viewMode !== 'word') return;
     let cancelled = false;
     setLoadingWord(true);
+    setVerifySave(false);
+    setReadback(null);
     setSourceSha('');
     setRenderError(null);
     const request = isText ? api.getTextContent(doc.id) : api.getWordContent(doc.id);
@@ -311,42 +324,17 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     }
   };
 
-  const guardEditorLeave = async (): Promise<boolean> => {
-    if (!isEditorDirty) return true;
-    const docName = doc?.fileName || '当前文档';
-    if (window.confirm(`《${docName}》有未保存修改。确定＝保存并继续；取消＝选择保留草稿、放弃或留在本文档。`)) {
-      if (viewMode === 'office') { onNotify('请先在轻量 Word 编辑器内保存，当前实例不能直接卸载'); return false; }
-      if (!sourceSha) { onNotify('文档版本尚未读取完成，暂不能保存，请稍后重试'); return false; }
-      try { await handleSaveWord(true); } catch { return false; }
-      return true;
-    }
-    if (window.confirm('确定＝保留草稿后离开；取消＝选择放弃修改或留在本文档。')) {
-      if (viewMode === 'word') {
-        const saved = await textDraft.flush();
-        if (saved.dirty) { onNotify('草稿未能保存在本机，已留在当前编辑器'); return false; }
-        return true;
-      }
-      onNotify('当前编辑器仅内存保留，无法保留草稿；请先保存或放弃修改');
-      return false;
-    }
-    if (!window.confirm('确定＝放弃修改；取消＝留在本文档。')) return false;
-    if (!window.confirm(`再次确认放弃《${docName}》的未保存修改？原件不变，这些修改将无法恢复。`)) return false;
-    try { await textDraft.discard(); } catch { /* 无服务端草稿时忽略 */ }
-    if (viewMode === 'office') setOfficeDirty(false);
-    else { setWordDraft(loadedWordDraft); setSourceSha(sourceSha); }
-    return true;
-  };
-
   const handleViewModeChange = async (mode: 'native' | 'word' | 'office') => {
     if (mode === viewMode) return;
-    if (!(await guardEditorLeave())) return;
+    if (!(await protectDirtyPreview(onNotify))) return;
+    setSourceSha('');
     if (viewMode === 'office') setOfficeDirty(false);
     setViewMode(mode);
     setOpenAction(mode === 'office' ? 'office' : mode === 'word' ? 'editor' : 'preview');
   };
 
   const handleOpenAction = async (action: 'preview' | 'editor' | 'office' | 'local' | 'folder') => {
-    setOpenAction(action);
+    if (action === 'folder' || action === 'local') setOpenAction(action);
     if (action === 'office') {
       await handleViewModeChange('office');
     } else if (action === 'editor') {
@@ -366,58 +354,70 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   };
 
   const handleSaveWord = async (rethrow = false) => {
-    if (!doc || !sourceSha) return;
+    if (!doc || !sourceSha || savingRef.current || verifySave) {
+      if (rethrow) throw new Error('请先核实当前版本');
+      return;
+    }
     const targetDocId = doc.id;
+    const revision = editRevisionRef.current;
     const savedDraft = wordDraftRef.current;
+    savingRef.current = true;
     setSavingWord(true);
     try {
       const result = isText
         ? await api.saveTextContent(targetDocId, savedDraft, sourceSha)
         : await api.saveWordContent(targetDocId, savedDraft, sourceSha);
-      if (activeDocIdRef.current !== targetDocId) return;
+      if (activeDocIdRef.current !== targetDocId || result.document.id !== targetDocId) throw new Error('保存文档不匹配');
+      // 旧 DOC 编辑的是转换副本，其版本不能取原件的 document.sha256。
+      const latest = await (isText ? api.getTextContent(targetDocId) : api.getWordContent(targetDocId));
+      if (!latest.sourceSha || !result.backupPath || (['.docx', '.txt', '.md'].includes(ext) && latest.sourceSha !== result.document.sha256)) {
+        throw new Error('写后版本或备份未核实');
+      }
+      if (activeDocIdRef.current !== targetDocId) throw new Error('编辑器已变化');
+      if (editRevisionRef.current !== revision) carry.current = { sha: latest.sourceSha, text: wordDraftRef.current };
       setPages(result.pages);
-      setSourceSha(result.document.sha256);
-      setLoadedWordDraft(savedDraft);
+      setSourceSha(latest.sourceSha);
+      setLoadedWordDraft(latest.text);
+      if (editRevisionRef.current === revision) setWordDraft(latest.text);
+      setReadback(null);
       setWordNotice(result.formatNotice);
       onReparseDone(result.document);
-      onNotify(isText ? '文本已保存，原件已自动备份，右侧预览与行号索引已刷新' : 'Word 正文已保存，原件已自动备份，右侧预览与检索索引已刷新');
+      onNotify(editRevisionRef.current === revision ? '已保存并回读，原件已自动备份' : '已保存上一版，后续修改仍在编辑器中');
     } catch (err) {
-      if (activeDocIdRef.current !== targetDocId) return;
-      const message = err instanceof Error ? err.message : String(err);
-      setWordNotice(`保存未写入：${message}。当前草稿仍保留，请重新读取后再决定是否保存。`);
-      onNotify(`${isText ? '文本' : 'Word'}保存失败：${message}`);
+      if (activeDocIdRef.current !== targetDocId) { if (rethrow) throw err; return; }
+      const message = (err as { status?: number }).status === 409 ? '版本冲突，未覆盖原件' : '保存结果待核实';
+      setVerifySave(true);
+      setWordNotice(message + '。本机文字已保留，请先查看当前版本。');
+      onNotify(message);
       if (rethrow) throw err;
     } finally {
-      if (activeDocIdRef.current === targetDocId) {
-        setSavingWord(false);
-      }
+      savingRef.current = false;
+      if (activeDocIdRef.current === targetDocId) setSavingWord(false);
     }
   };
 
   const registerCurrentEditor = (forceDirty?: boolean) => {
-    if (!doc) return;
-    const editorId = `preview-${doc.id}`;
+    if (!doc || viewMode !== 'word') return;
     leaveGuard.register({
-      editorId, caseId: doc.caseId, docId: doc.id, mode: viewMode,
+      editorId, caseId: doc.caseId, docId: doc.id, fileName: doc.fileName, mode, saving: savingRef.current,
       dirty: forceDirty ?? isEditorDirty, revision: editRevisionRef.current,
-      save: async () => {
-        if (viewMode === 'office') throw new Error('请先在 SuperDoc 编辑器内保存，当前实例不能安全卸载');
-        await handleSaveWord(true);
-      },
-      flushDraft: viewMode === 'word' ? async () => !(await textDraft.flush()).dirty : undefined,
+      save: () => handleSaveWord(true),
+      flushDraft: sourceSha && !textDraft.state.memoryOnly ? async () => {
+        const saved = await textDraft.flush();
+        return !saved.dirty && !saved.memoryOnly && saved.savedVersion > 0;
+      } : undefined,
       discard: async () => {
-        if (viewMode === 'word') {
-          try { await textDraft.discard(); } catch { /* ignore */ }
-        }
+        if (!await textDraft.discard()) throw new Error('草稿已变化，未放弃');
+        setWordDraft(loadedWordDraft);
       }
     });
     return editorId;
   };
 
-  useEffect(() => {
-    const editorId = registerCurrentEditor();
-    return () => { if (editorId) leaveGuard.unregister(editorId); };
-  }, [doc?.id, isEditorDirty, wordDraft, officeDirty, sourceSha, viewMode]);
+  React.useLayoutEffect(() => {
+    const id = registerCurrentEditor();
+    return () => { if (id) leaveGuard.unregister(id); };
+  }, [doc?.id, isEditorDirty, wordDraft, sourceSha, viewMode, savingWord, textDraft.state.memoryOnly, verifySave]);
 
   useEffect(() => {
     if (!isEditorDirty) return;
@@ -429,6 +429,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   const handleForceReparse = async (forceMineru: boolean) => {
     if (!doc) return;
     const targetDocId = doc.id;
+    if (leaveGuard.hasDirtyEditor() && !(await protectDirtyPreview(onNotify))) return;
     setReparsing(true);
     try {
       const res = await api.reparseDocument(targetDocId, forceMineru);
@@ -579,7 +580,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       <div ref={previewBodyRef} className={`flex-1 min-h-0 ${viewMode === 'office' ? 'overflow-hidden bg-white' : 'overflow-auto thin-scroll bg-[#edf0f4] p-4'} ${isDocx && viewMode === 'native' ? 'word-preview-body' : ''}`}>
         {viewMode === 'office' ? (
           <React.Suspense fallback={<div className="flex h-full items-center justify-center gap-2 text-xs text-slate-500"><Loader2 className="h-4 w-4 animate-spin" />正在加载轻量编辑器…</div>}>
-            <SuperDocEditor key={doc.id} doc={doc} onSaved={onReparseDone} onNotify={onNotify} onDirtyChange={(dirty) => { editRevisionRef.current += 1; setOfficeDirty(dirty); }} />
+            <SuperDocEditor key={doc.id} doc={doc} onSaved={onReparseDone} onNotify={onNotify} onDirtyChange={setOfficeDirty} />
           </React.Suspense>
         ) : viewMode === 'word' ? (
           <div className="max-w-3xl mx-auto rounded-lg bg-white border border-slate-200 p-4 space-y-3 shadow-xs">
@@ -594,8 +595,11 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
               <textarea
                 rows={22}
                 value={wordDraft}
+                disabled={!textDraft.loaded || !sourceSha}
+                onBlur={() => void textDraft.onBlur()}
                 onChange={(event) => {
                   editRevisionRef.current += 1;
+                  wordDraftRef.current = event.target.value;
                   setWordDraft(event.target.value);
                   onDirtyChange?.(true);
                   registerCurrentEditor(true);
@@ -607,9 +611,21 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
               />
             )}
             <p className="text-[11px] leading-5 text-slate-500">{wordNotice}</p>
+            {textDraft.state.memoryOnly && <p role="alert">草稿仅保留在当前窗口，请复制文字或保存原件。</p>}
+            {(verifySave || externalModifiedNotice || !sourceSha || textDraft.state.memoryOnly) && <div className="space-x-3 text-xs">
+              <button onClick={async () => {
+                try {
+                  const latest = await (isText ? api.getTextContent(doc.id) : api.getWordContent(doc.id));
+                  setReadback(latest.text);
+                  if (latest.sourceSha === sourceSha) setVerifySave(false);
+                } catch { onNotify('读取当前版本失败，本机修改仍保留'); }
+              }}>查看当前版本</button>
+              <button onClick={() => void navigator.clipboard.writeText(wordDraft).catch(() => onNotify('请手工复制文字'))}>复制我的文字</button>
+              {readback !== null && <pre className="max-h-40 overflow-auto whitespace-pre-wrap">{readback}</pre>}
+            </div>}
             <div className="flex justify-end">
               <button
-                disabled={savingWord || loadingWord || !sourceSha}
+                disabled={savingWord || loadingWord || !sourceSha || verifySave || !textDraft.loaded}
                 onClick={() => void handleSaveWord()}
                 aria-label={isText ? '保存纯文本' : '保存 Word 正文'}
                 className="brand-primary flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50 cursor-pointer"

@@ -1,3 +1,4 @@
+import { commandDraftOwnerKey } from '../commandDraft';
 import type {
   BusinessControlSourceInfo,
   BusinessControlSyncResult,
@@ -109,7 +110,7 @@ export const casesAndDashboardApi = {
   }) =>
     req<{ profile: CaseProfile; rootPath: string }>('/api/cases', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-Litigation-Work-Author': commandDraftOwnerKey() },
       body: JSON.stringify(payload)
     }),
   createDemoCase: () => req<{ profile: CaseProfile; rootPath: string }>('/api/cases/demo', { method: 'POST' }),
@@ -135,7 +136,7 @@ export const casesAndDashboardApi = {
       { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }
     ),
   getCaseCreateOperation: (operationId: string) =>
-    req<{ state: 'committed' | 'unknown'; caseId?: string; requestHash?: string }>(`/api/cases/create-operations/${encodeURIComponent(operationId)}`),
+    req<{ state: 'committed' | 'unknown'; caseId?: string; requestHash?: string }>(`/api/cases/create-operations/${encodeURIComponent(operationId)}`, { headers: { 'X-Litigation-Work-Author': commandDraftOwnerKey() } }),
   updateCaseProfile: (caseId: string, patch: Partial<CaseProfile>, options?: { confirmRemovedParties?: string[]; expectedUpdatedAt?: string; expectedValues?: Partial<CaseProfile> }) =>
     req<{ profile: CaseProfile }>(`/api/cases/${encodeURIComponent(caseId)}/profile`, {
       method: 'PATCH',

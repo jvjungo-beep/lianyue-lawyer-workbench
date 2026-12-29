@@ -4,34 +4,31 @@ import type { CaseDocument, CriminalReviewOperationView, QwenReasoningEffort } f
 import type { ExternalFileRef } from '../externalFileRefs';
 import { CASE_QUICK_COMMANDS } from '../caseWorkspace';
 import { CriminalReviewPanel } from './CriminalReviewPanel';
-import {
-  clearCommandDraftIfRevision,
-  commandCardsKey,
-  commandDraftId,
-  commandDraftKey,
-  commandDraftOwnerKey,
-  readCommandDraft,
-  readStoredCommandCards,
-  writeCommandDraft,
-  writeStoredCommandCards,
-  type CommandDraft
-} from '../commandDraft';
+import { commandDraftKey, commandDraftOwnerKey, readCommandDraft } from '../commandDraft';
+import { type FrozenCard, phaseLabel } from '../caseCommandController';
+import { cardEvent, createFrozenWriter, loadCards } from '../frozenDraft';
 import { api } from '../api';
 import { applyCommandPrefill, resolveCommandPrefill, type CommandPrefillRequest } from '../commandPrefill';
 import { useProtectedDraft } from '../useProtectedDraft';
 import { draftSubjectKey } from '../privateDrafts';
 import { verifyCommandReceipt } from '../commandReceipt';
 
-export interface CommandClientContext {
-  caseId: string;
-  threadId?: string;
-  draftId?: string;
-  draftRevision?: number;
-  operationId?: string;
+export interface CommandOptions {
   referencedDocIds?: string[];
+  externalReferences?: ExternalFileRef[];
+  reasoningEffort?: QwenReasoningEffort;
+  activationEpoch: number;
+  sourceVersions?: Record<string, string>;
+  retryEvidence?: boolean;
+  clientContext: { caseId: string; threadId: string; draftId: string; draftRevision: number; operationId: string; referencedDocIds: string[] };
+  write: ReturnType<typeof createFrozenWriter>;
+  onAccepted: (taskId: string) => void;
 }
 
 interface CommandCard {
+  phase: FrozenCard['phase'];
+  sourceVersions?: Record<string, string>;
+  reselectFiles?: boolean;
   id: string;
   key: string;
   caseId: string;
@@ -62,12 +59,9 @@ export const CaseCommandBar: React.FC<{
   caseId: string;
   /** 当前会话线程：草稿与迟到结果按 案件 + 会话 隔离。 */
   threadId?: string;
-  onCommand: (text: string, options?: {
-    referencedDocIds?: string[];
-    externalReferences?: ExternalFileRef[];
-    reasoningEffort?: QwenReasoningEffort;
-    clientContext?: CommandClientContext;
-  }) => Promise<void>;
+  blocked?: boolean;
+  onCancelRouting?: (operationId: string) => boolean;
+  onCommand: (text: string, options: CommandOptions) => Promise<'done' | 'accepted' | 'review'>;
   selectedDoc?: CaseDocument | null;
   externalRefs?: ExternalFileRef[];
   onReferenceFiles?: (files: File[], transfer: DataTransfer) => void;
@@ -92,7 +86,7 @@ export const CaseCommandBar: React.FC<{
 }> = ({
   caseId,
   threadId,
-  onCommand,
+  onCommand, blocked = false, onCancelRouting,
   selectedDoc,
   externalRefs = [],
   onReferenceFiles,
@@ -115,26 +109,22 @@ export const CaseCommandBar: React.FC<{
   onAbandonCriminalReview,
   onResumeCriminalReview
 }) => {
-  const [input, setInput] = useState('');
+  const [undo, setUndo] = useState<string>();
   const [running, setRunning] = useState(false);
   const [verifyingId, setVerifyingId] = useState<string | null>(null);
   const [cards, setCards] = useState<CommandCard[]>([]);
   const [cardStorageError, setCardStorageError] = useState('');
-  /** 卡片实际归属键：切案首轮渲染时 activeKey 已变而 cards 仍是旧案，禁止把旧卡写入新案键。 */
-  const [cardsKey, setCardsKey] = useState('');
   const [clearing, setClearing] = useState(false);
   const [confirmClearChat, setConfirmClearChat] = useState(false);
   const [clearError, setClearError] = useState('');
   const [dragging, setDragging] = useState(false);
-  const [pendingPrefill, setPendingPrefill] = useState<{ text: string; nonce: number } | null>(null);
+  const [pendingPrefill, setPendingPrefill] = useState<CommandPrefillRequest | null>(null);
   const [attachDoc, setAttachDoc] = useState(false);
   const [deepThinking, setDeepThinking] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const commandSequence = useRef(0);
-  const draftRef = useRef<CommandDraft | null>(null);
+  const sending = useRef(false);
   const currentKeyRef = useRef('');
-  const latestInputRef = useRef('');
-  latestInputRef.current = input;
+  const writers = useRef(new Map<string, ReturnType<typeof createFrozenWriter>>());
   const ownerKey = commandDraftOwnerKey();
   const activeKey = commandDraftKey(ownerKey, caseId, threadId);
   currentKeyRef.current = activeKey;
@@ -142,175 +132,139 @@ export const CaseCommandBar: React.FC<{
     kind: 'command', subjectKey: draftSubjectKey({ ownerKey, caseId, channel: 'assistant', threadId: threadId || 'default', originTab: 'assistant' }),
     editorId: 'case-command-bar', initialPayload: { text: '' }
   });
-  useEffect(() => {
-    if (!protectedDraft.loaded || protectedDraft.state.localRevision !== 0) return;
-    if (typeof protectedDraft.payload.text === 'string') setInput(protectedDraft.payload.text);
-  }, [protectedDraft.loaded, protectedDraft.payload]);
+  const input = typeof protectedDraft.payload.text === 'string' ? protectedDraft.payload.text : '';
+  const persistDraft = (value: string) => protectedDraft.update({ text: value });
+  const legacy = readCommandDraft(activeKey);
+  const importable = ownerKey !== 'unattributed' && legacy && legacy.ownerKey === ownerKey && legacy.caseId === caseId &&
+    legacy.threadId === (threadId || 'default') && legacy.text.trim() && legacy.revision > 0;
   const reviewBusy = ['preflight', 'ocr', 'running'].includes(reviewOperation?.status || 'idle');
-
-  const persistDraft = (value: string): CommandDraft | null => {
-    const saved = writeCommandDraft({
-      key: activeKey,
-      draftId: commandDraftId(ownerKey, caseId, threadId),
-      ownerKey,
-      caseId,
-      threadId,
-      text: value,
-      previous: draftRef.current
-    });
-    draftRef.current = saved;
-    protectedDraft.update({ text: value });
-    return saved;
+  const [localPrefill, setLocalPrefill] = useState<CommandPrefillRequest>();
+  const target = { scopeKey: ownerKey, caseId, threadId: threadId || 'default', channel: 'assistant' as const,
+    originTab: 'assistant' as const, activationEpoch: currentActivationEpoch ?? -1 };
+  const queuePrefill = (text: string, doc?: CaseDocument) => setLocalPrefill({ ...target, text, nonce: Date.now(),
+    ...(doc ? { docId: doc.id, sourceSha: doc.sha256 } : {}) });
+  const request = localPrefill || prefillRequest;
+  const prefillHandledRef = useRef<number | null>(null);
+  const consume = (nonce: number) => {
+    if (localPrefill?.nonce === nonce) setLocalPrefill(undefined);
+    onPrefillConsumed?.(nonce);
+    setPendingPrefill(null);
+  };
+  const matchesDocument = (item: CommandPrefillRequest) => !item.docId ||
+    (selectedDoc?.caseId === caseId && selectedDoc.id === item.docId && selectedDoc.sha256 === item.sourceSha);
+  useEffect(() => {
+    if (!request?.text || !protectedDraft.loaded || protectedDraft.state.memoryOnly || prefillHandledRef.current === request.nonce) return;
+    const resolution = resolveCommandPrefill(request, { ...target, input, revision: protectedDraft.state.localRevision });
+    prefillHandledRef.current = request.nonce;
+    if (resolution === 'wrong_target' || !matchesDocument(request)) { consume(request.nonce); return; }
+    if (resolution === 'preview') { setPendingPrefill(request); return; }
+    persistDraft(request.text);
+    if (request.docId) setAttachDoc(true);
+    consume(request.nonce);
+    window.requestAnimationFrame(() => inputRef.current?.focus());
+  }, [request?.nonce, protectedDraft.loaded, activeKey, currentActivationEpoch, protectedDraft.state.memoryOnly]);
+  useEffect(() => { setAttachDoc(false); }, [selectedDoc?.id, selectedDoc?.sha256]);
+  const applyPrefill = (action: 'insert' | 'replace') => {
+    if (!pendingPrefill || !protectedDraft.loaded) return;
+    if (!matchesDocument(pendingPrefill) || resolveCommandPrefill(pendingPrefill, { ...target, input, revision: protectedDraft.state.localRevision }) === 'wrong_target') {
+      consume(pendingPrefill.nonce);
+      return;
+    }
+    if (action === 'replace' && !window.confirm('确认替换当前原文？可撤回这次替换。')) return;
+    const result = applyCommandPrefill({ input, revision: protectedDraft.state.localRevision,
+      selectionStart: inputRef.current?.selectionStart, selectionEnd: inputRef.current?.selectionEnd }, pendingPrefill.text, action, true);
+    if (action === 'replace') setUndo(result.previousText);
+    if (pendingPrefill.docId) setAttachDoc(true);
+    persistDraft(result.text);
+    consume(pendingPrefill.nonce);
   };
 
+  // 切案或切会话只读取本分区的冻结卡。刷新时只查回执，不自动发送。
   useEffect(() => {
-    commandSequence.current += 1;
-    // 切案或切会话：草稿由 4.3 私有草稿层按 案件+会话 恢复；旧 localStorage 草稿只提供显式导入，不自动混用。
-    const legacy = readCommandDraft(activeKey);
-    draftRef.current = legacy && !legacy.text ? legacy : null;
-    setInput('');
-    setAttachDoc(false);
-    setRunning(false);
-    // 恢复该会话的未决/失败卡片；缺主体/错案/错线程的历史卡不得混入当前会话。
-    const storedCards = readStoredCommandCards<CommandCard>(commandCardsKey(activeKey))
-      .filter((card) => card &&
-        typeof card.id === 'string' &&
-        typeof card.operationId === 'string' &&
-        typeof card.text === 'string' &&
-        card.key === activeKey &&
-        card.caseId === caseId &&
-        (card.threadId || 'default') === (threadId || 'default'))
-      .map((card) =>
-        card.state === 'running'
-          ? { ...card, state: 'failed' as const, error: '页面已切换或刷新，原请求结果待核实；请点「核实结果」' }
-          : card);
-    setCardsKey(activeKey);
-    setCards(storedCards);
-    setCardStorageError('');
-    setConfirmClearChat(false);
-    setClearError('');
-  }, [caseId, threadId, activeKey]);
-  useEffect(() => {
-    if (!cardsKey || cardsKey !== activeKey) return;
-    writeStoredCommandCards(commandCardsKey(cardsKey), cards);
-  }, [cards, cardsKey, activeKey]);
-  useEffect(() => setAttachDoc(false), [selectedDoc?.id]);
-  const prefillHandledRef = useRef<number | null>(null);
-  useEffect(() => {
-    if (!prefillRequest?.text) return;
-    if (prefillHandledRef.current === prefillRequest.nonce) return;
-    // 必须等待私有草稿加载完成后再消费预填，避免慢加载时把历史草稿误判为空而覆盖。
-    if (!protectedDraft.loaded) return;
-    const resolution = resolveCommandPrefill(prefillRequest, {
-      scopeKey: ownerKey, caseId, channel: 'assistant', threadId: threadId || 'default', originTab: 'assistant',
-      activationEpoch: currentActivationEpoch ?? -1, input, revision: draftRef.current?.revision || 0
-    });
-    prefillHandledRef.current = prefillRequest.nonce;
-    if (resolution === 'wrong_target') { onPrefillConsumed?.(prefillRequest.nonce); return; }
-    if (resolution === 'preview') { setPendingPrefill({ text: prefillRequest.text, nonce: prefillRequest.nonce }); return; }
-    setInput(prefillRequest.text);
-    persistDraft(prefillRequest.text);
-    onPrefillConsumed?.(prefillRequest.nonce);
-    window.requestAnimationFrame(() => inputRef.current?.focus());
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prefillRequest?.nonce, protectedDraft.loaded, activeKey]);
+    let alive = true;
+    const renderCard = (card: FrozenCard, restored: boolean) => {
+      if (!alive || card.caseId !== caseId || card.threadId !== target.threadId || card.originTab !== 'assistant') return;
+      const next: CommandCard = {
+        id: card.operationId, key: activeKey, caseId, threadId: card.threadId, text: card.text, rawInput: card.rawInput,
+        refs: card.referencedDocIds, operationId: card.operationId, draftKey: activeKey, draftId: card.draftId,
+        draftRevision: card.draftVersion, reasoningEffort: card.reasoningEffort === 'high' ? 'high' : 'off',
+        phase: card.phase, kind: card.kind === 'evidence-list' ? 'evidence-list' : 'assistant',
+        sourceVersions: card.sourceVersions, reselectFiles: card.reselectFiles,
+        state: !restored && ['routing','routed','submitting'].includes(card.phase) ? 'running' : 'failed',
+        error: card.error || phaseLabel(card.phase, restored)
+      };
+      setCards(prev => {
+        const rest = prev.filter(item => item.id !== next.id);
+        return card.phase === 'done' ? rest : [next, ...rest];
+      });
+      if (restored && ['accepted','submitting','pending_verification'].includes(card.phase)) void verifyAndRetry(next);
+    };
+    const changed = new Set<string>();
+    const listener = (event: Event) => {
+      const card = (event as CustomEvent<FrozenCard>).detail;
+      changed.add(card.operationId);
+      renderCard(card, false);
+    };
+    window.addEventListener(cardEvent, listener);
+    void loadCards(target).then(list => list.forEach(card => {
+      if (!changed.has(card.operationId)) renderCard(card, true);
+    })).catch(() => { if (alive) setCardStorageError('未读到上次请求，请先核对任务记录'); });
+    return () => { alive = false; window.removeEventListener(cardEvent, listener); };
+  }, [activeKey]);
 
   const runCard = async (card: CommandCard) => {
+    if (sending.current || blocked || !protectedDraft.loaded) return;
+    sending.current = true;
     setRunning(true);
-    setCards((prev) => prev.map((item) => (item.id === card.id ? { ...item, state: 'running', error: undefined } : item)));
+    const revision = protectedDraft.getState().localRevision;
     try {
-      await onCommand(card.text, {
-        ...(card.refs.length ? { referencedDocIds: card.refs } : {}),
-        ...(card.externalRefs?.length ? { externalReferences: card.externalRefs } : {}),
-        reasoningEffort: card.reasoningEffort,
-        clientContext: {
-          caseId: card.caseId,
-          threadId: card.threadId,
-          draftId: card.draftId,
-          draftRevision: card.draftRevision,
-          operationId: card.operationId,
-          referencedDocIds: card.refs
+      if (!card.notApplied) {
+        protectedDraft.setOperationId(card.operationId);
+        const saved = await protectedDraft.flush();
+        if (saved.dirty || saved.memoryOnly) throw new Error('草稿保存失败，尚未提交');
+        card.draftId = saved.draftId;
+        card.draftRevision = saved.savedVersion;
+      }
+      const write = writers.current.get(card.id) || createFrozenWriter({
+        ...target, phase: 'routing', operationId: card.operationId, rawInput: card.rawInput, text: card.text,
+        draftId: card.draftId, draftVersion: card.draftRevision, referencedDocIds: card.refs,
+        reasoningEffort: card.reasoningEffort, reselectFiles: Boolean(card.externalRefs?.length)
+      });
+      writers.current.set(card.id, write);
+      const outcome = await onCommand(card.text, {
+        write, activationEpoch: target.activationEpoch, referencedDocIds: card.refs.length ? card.refs : undefined,
+        externalReferences: card.externalRefs, reasoningEffort: card.reasoningEffort, sourceVersions: card.sourceVersions,
+        retryEvidence: card.notApplied && card.kind === 'evidence-list',
+        clientContext: { caseId, threadId: card.threadId, draftId: card.draftId, draftRevision: card.draftRevision,
+          operationId: card.operationId, referencedDocIds: card.refs },
+        onAccepted: taskId => {
+          void write({ phase: 'accepted', taskId }).catch(() => setCardStorageError('接单回执待核实'));
+          if (!card.notApplied) void protectedDraft.submitted(revision).catch(() => setCardStorageError('原稿版本待核实，未清除新输入'));
+          setAttachDoc(false);
         }
       });
-      if (currentKeyRef.current !== card.key) return;
-      // 提交时已为下一段开启独立草稿；迟到结果只移除本卡片，绝不清空当前输入。
-      setCards((prev) => {
-        const next = prev.filter((item) => item.id !== card.id);
-        writeStoredCommandCards(commandCardsKey(card.key), next);
-        return next;
-      });
-      if (latestInputRef.current === card.rawInput) {
-        clearCommandDraftIfRevision(card.key, card.draftRevision, card.rawInput);
-        if (draftRef.current?.text === card.rawInput) draftRef.current = null;
-        setInput((current) => (current === card.rawInput ? '' : current));
-      }
+      if (outcome !== 'accepted') await write({ phase: outcome });
+      if (outcome === 'done') writers.current.delete(card.id);
       setCardStorageError('');
     } catch (err) {
-      if (currentKeyRef.current !== card.key) return;
-      const message = err instanceof Error ? err.message : String(err);
-      setCards((prev) => {
-        const next = prev.map((item) => (item.id === card.id
-          ? { ...item, state: 'failed' as const, error: message, kind: (err as { operationKind?: CommandCard['kind'] }).operationKind || item.kind }
-          : item));
-        const saved = writeStoredCommandCards(commandCardsKey(card.key), next);
-        if (!saved) {
-          setCardStorageError('失败卡未能写入本机存储：原稿仍保留在输入框或当前卡片中，可复制保存。');
-          // 原键没有留下可恢复卡片时，尽量把原文放回空白输入框，绝不覆盖用户已输入的新段落。
-          if (!latestInputRef.current.trim()) {
-            setInput(card.rawInput);
-            persistDraft(card.rawInput);
-          }
-        }
-        return next;
-      });
+      if (currentKeyRef.current === card.key) setCardStorageError((err instanceof Error ? err.message : String(err)) + '。原稿或冻结卡已保留。');
     } finally {
+      sending.current = false;
       if (currentKeyRef.current === card.key) setRunning(false);
     }
   };
-
   const submit = async () => {
-    const raw = input;
-    const text = raw.trim();
-    if (!text || running || reviewBusy) return;
-    commandSequence.current += 1;
-    const persisted = persistDraft(raw) || draftRef.current;
-    const draftRevision = persisted?.revision ?? 0;
-    const draftId = persisted?.draftId || commandDraftId(ownerKey, caseId, threadId);
-    const refs = attachDoc && selectedDoc ? [selectedDoc.id] : [];
-    const reasoningEffort: QwenReasoningEffort = deepThinking ? 'high' : 'off';
-    const card: CommandCard = {
-      id: `cmd-card-${crypto.randomUUID()}`,
-      key: activeKey,
-      caseId,
-      threadId: threadId || 'default',
-      rawInput: raw,
-      text,
-      refs,
-      ...(externalRefs.length ? { externalRefs: externalRefs.map((ref) => ({ ...ref })) } : {}),
-      reasoningEffort,
-      operationId: `cmd:${crypto.randomUUID()}`,
-      draftKey: activeKey,
-      draftId,
-      draftRevision,
-      state: 'running'
-    };
-    // 先持久化冻结卡片并读回确认，再只清对应版本的草稿与输入；存储失败时保留原稿可复制。
-    const nextCards = [...cards, card];
-    const cardSaved = writeStoredCommandCards(commandCardsKey(activeKey), nextCards);
-    setAttachDoc(false);
-    setCards(nextCards);
-    setCardStorageError(cardSaved ? '' : '卡片未能写入本机存储：原稿继续保留在输入框，不会丢失。');
-    if (cardSaved && latestInputRef.current === raw) {
-      clearCommandDraftIfRevision(activeKey, draftRevision, raw);
-      draftRef.current = null;
-      setInput('');
-    }
-    await runCard(card);
+    if (!input.trim() || blocked || running || reviewBusy || clearing || !protectedDraft.loaded) return;
+    const operationId = `cmd:${crypto.randomUUID()}`;
+    await runCard({
+      id: operationId, key: activeKey, caseId, threadId: target.threadId, text: input.trim(), rawInput: input,
+      refs: attachDoc && selectedDoc?.caseId === caseId ? [selectedDoc.id] : [],
+      externalRefs: externalRefs.map(ref => ({ ...ref })), reasoningEffort: deepThinking ? 'high' : 'off',
+      operationId, draftKey: activeKey, draftId: protectedDraft.state.draftId,
+      draftRevision: protectedDraft.state.savedVersion, state: 'running', phase: 'routing'
+    });
   };
-
-  const removeCard = (cardId: string) => {
-    setCards((prev) => prev.filter((item) => item.id !== cardId));
-  };
+  const removeCard = (id: string) => setCards(prev => prev.filter(card => card.id !== id));
 
   const copyCard = async (card: CommandCard) => {
     try {
@@ -327,11 +281,15 @@ export const CaseCommandBar: React.FC<{
     setVerifyingId(card.id);
     try {
       const receipt = await verifyCommandReceipt({ kind: card.kind || 'assistant', caseId: card.caseId, operationId: card.operationId }, {
-        getTask: async (operationId) => (await api.getTaskByOperation(card.operationId)).task,
+        getTask: async () => {
+          const { task } = await api.getTaskByOperation(card.operationId);
+          return task?.caseId === caseId && task.operationId === card.operationId && (!task.threadId || task.threadId === target.threadId) ? task : null;
+        },
         getEvidence: (caseId, operationId) => api.getEvidenceListOperation(caseId, operationId),
         getCaseCreate: (operationId) => api.getCaseCreateOperation(operationId)
       });
       if (!stillCurrent()) return;
+      if (['done','committed'].includes(receipt.state)) { removeCard(card.id); return; }
       if (receipt.state !== 'unknown' && receipt.state !== 'not_applied') {
         setCards((prev) => prev.map((item) => (item.id === card.id
           ? { ...item, verify: `原请求状态 ${receipt.state}${receipt.taskId ? `（任务 ${receipt.taskId}）` : ''}；不会重复执行。`, verifiedNotFound: false, taskStarted: true }
@@ -353,7 +311,7 @@ export const CaseCommandBar: React.FC<{
   };
 
   const retryOriginal = async (card: CommandCard) => {
-    if (!card.notApplied || running) return;
+    if (!card.notApplied || running || !writers.current.has(card.id)) return;
     await runCard({ ...card, operationId: card.operationId, state: 'running', error: undefined, verify: '仅按原操作号与原载荷重试，不换号。' });
   };
 
@@ -418,9 +376,7 @@ export const CaseCommandBar: React.FC<{
               disabled={reviewBusy || ('requireDoc' in item && item.requireDoc && !selectedDoc)}
               title={'requireDoc' in item && item.requireDoc && !selectedDoc ? '请先在左侧选择并预览一份材料' : '填入输入框，确认后再发送'}
               onClick={() => {
-                if ('requireDoc' in item && item.requireDoc && selectedDoc) setAttachDoc(true);
-                if (input.trim()) setPendingPrefill({ text: item.prompt, nonce: Date.now() });
-                else { setInput(item.prompt); persistDraft(item.prompt); }
+                queuePrefill(item.prompt, 'requireDoc' in item && item.requireDoc ? selectedDoc || undefined : undefined);
                 inputRef.current?.focus();
               }}
               className="rounded-md border border-[#dfe4eb] bg-[#fafbfc] px-2.5 py-1.5 text-xs text-[#52647c] hover:border-[#e2bdc8] hover:bg-[#f9edf0] hover:text-[#9f1e3a] disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
@@ -498,25 +454,20 @@ export const CaseCommandBar: React.FC<{
         {cardStorageError && <p role="alert" className="mb-2 text-xs text-amber-800">{cardStorageError}</p>}
 
         {protectedDraft.state.memoryOnly && <p role="alert" className="mb-2 text-xs text-amber-800">只保留在当前窗口：{protectedDraft.state.error}</p>}
+        {importable && <button className="text-xs underline" onClick={() => queuePrefill(legacy.text)}>导入旧草稿</button>}
+        {undo !== undefined && <button className="text-xs underline" onClick={() => { persistDraft(undo); setUndo(undefined); }}>撤回替换</button>}
         {pendingPrefill && (
           <div className="mb-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-xs text-amber-950" data-testid="command-prefill-preview">
             <div className="mb-1 whitespace-pre-wrap">当前输入非空，快捷内容预览：{pendingPrefill.text}</div>
             <div className="flex gap-1.5">
-              <button type="button" onClick={() => {
-                const result = applyCommandPrefill({ input, revision: draftRef.current?.revision || 0 }, pendingPrefill.text, 'insert', false);
-                setInput(result.text); persistDraft(result.text); onPrefillConsumed?.(pendingPrefill.nonce); setPendingPrefill(null);
-              }} className="rounded border border-amber-300 bg-white px-2 py-1 cursor-pointer">插入光标处</button>
-              <button type="button" onClick={() => {
-                if (!window.confirm('确认用快捷内容替换当前原文？旧稿已按上一版本保留。')) return;
-                const result = applyCommandPrefill({ input, revision: draftRef.current?.revision || 0 }, pendingPrefill.text, 'replace', true);
-                setInput(result.text); persistDraft(result.text); onPrefillConsumed?.(pendingPrefill.nonce); setPendingPrefill(null);
-              }} className="rounded border border-amber-300 bg-white px-2 py-1 cursor-pointer">替换原文</button>
-              <button type="button" onClick={() => { onPrefillConsumed?.(pendingPrefill.nonce); setPendingPrefill(null); }} className="rounded border border-slate-300 bg-white px-2 py-1 cursor-pointer">取消</button>
+              <button type="button" onClick={() => applyPrefill('insert')}>插入光标处</button>
+              <button type="button" onClick={() => applyPrefill('replace')}>替换原文</button>
+              <button type="button" onClick={() => consume(pendingPrefill.nonce)}>取消</button>
             </div>
           </div>
         )}
         {cards.length > 0 && (
-          <div className="mb-2 space-y-1.5" aria-label="已提交的请求">
+          <div className="mb-2 max-h-36 overflow-auto space-y-1.5" aria-label="已提交的请求">
             {cards.map((card) => (
               <div
                 key={card.id}
@@ -524,19 +475,30 @@ export const CaseCommandBar: React.FC<{
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="min-w-0 truncate">
-                    {card.state === 'failed' ? '本次请求未完成：' : '正在办理：'}
+                    {card.state === 'running' ? phaseLabel(card.phase) : card.error || '本次请求未完成'} ·
                     {card.expanded ? card.text : card.text.slice(0, 80)}
                   </span>
                   <span className="flex shrink-0 items-center gap-1.5">
                     <button type="button" onClick={() => setCards((prev) => prev.map((item) => item.id === card.id ? { ...item, expanded: !item.expanded } : item))} className="rounded border border-slate-300 bg-white px-1.5 py-0.5 cursor-pointer">{card.expanded ? '收起' : '展开'}</button>
                     <button type="button" onClick={() => void copyCard(card)} className="rounded border border-slate-300 bg-white px-1.5 py-0.5 cursor-pointer">复制</button>
+                    {card.state === 'running' && card.phase === 'routing' && <button onClick={() => {
+                      if (onCancelRouting?.(card.operationId)) {
+                        void writers.current.get(card.id)?.({ phase: 'cancelled' }).catch(() => setCardStorageError('取消状态未保存'));
+                        setRunning(false);
+                      }
+                    }}>取消识别</button>}
                     {card.state === 'failed' && (
                       <>
+                        <button disabled={running} onClick={() => {
+                          if (card.reselectFiles) setCardStorageError('请重新选择原外部文件');
+                          if (input !== card.rawInput) queuePrefill(card.rawInput);
+                          inputRef.current?.focus();
+                        }}>继续编辑</button>
                         {!card.taskStarted && (
                           <button type="button" disabled={running || verifyingId === card.id} onClick={() => void verifyAndRetry(card)} className="rounded border border-[#e2bdc8] bg-[#f9edf0] px-1.5 py-0.5 font-medium text-[#9f1e3a] cursor-pointer disabled:opacity-45">{verifyingId === card.id ? '核实中…' : '核实结果'}</button>
                         )}
-                        {card.verifiedNotFound && (
-                          <button type="button" disabled={!card.notApplied || running} title="只有服务端确证原请求未应用时才可按原号重试" onClick={() => void retryOriginal(card)} className="rounded border border-slate-300 bg-white px-1.5 py-0.5 cursor-pointer disabled:opacity-45">按原请求重试</button>
+                        {(card.verifiedNotFound || card.notApplied) && (
+                          <button type="button" disabled={!card.notApplied || running || !writers.current.has(card.id)} title="只有服务端确证原请求未应用时才可按原号重试" onClick={() => void retryOriginal(card)} className="rounded border border-slate-300 bg-white px-1.5 py-0.5 cursor-pointer disabled:opacity-45">按原请求重试</button>
                         )}
                         <button type="button" disabled={running} onClick={() => removeCard(card.id)} className="rounded border border-slate-300 bg-white px-1.5 py-0.5 cursor-pointer disabled:opacity-45">关闭</button>
                       </>
@@ -589,7 +551,6 @@ export const CaseCommandBar: React.FC<{
             rows={2}
             onChange={(event) => {
               const value = event.target.value;
-              setInput(value);
               persistDraft(value);
             }}
             onKeyDown={(event) => {
@@ -599,7 +560,8 @@ export const CaseCommandBar: React.FC<{
                 void submit();
               }
             }}
-            disabled={reviewBusy}
+            onBlur={() => void protectedDraft.onBlur()}
+            disabled={reviewBusy || !protectedDraft.loaded}
             aria-label="直接说出要办理的事项"
             placeholder="直接说要办什么；Enter 发送，Shift+Enter 换行"
             className="min-w-0 flex-1 resize-none bg-transparent py-1 text-[13px] leading-6 text-slate-800 outline-none placeholder:text-slate-400"
@@ -607,7 +569,7 @@ export const CaseCommandBar: React.FC<{
           <button
             type="button"
             onClick={() => void submit()}
-            disabled={!input.trim() || running || clearing || reviewBusy}
+            disabled={!input.trim() || blocked || running || clearing || reviewBusy || !protectedDraft.loaded}
             className="brand-primary flex shrink-0 items-center gap-1.5 px-4 py-2 text-xs font-medium text-white disabled:opacity-40 cursor-pointer"
           >
             {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}

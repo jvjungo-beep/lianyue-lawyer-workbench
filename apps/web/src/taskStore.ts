@@ -1,8 +1,7 @@
 import type { TaskOverview, TaskRunRecord } from '@litigation/shared';
 import { beginRead, createReadState, failRead, succeedRead, type ReadState } from './readState';
 
-const BACKOFF_MS = [5_000, 10_000, 20_000, 30_000];
-const SLOW_THRESHOLD_MS = 5_000;
+export const retryDelay = (failures: number) => [5000, 10000, 20000, 30000][Math.min(3, Math.max(0, failures - 1))];
 
 interface TaskStoreState {
   overview?: TaskOverview;
@@ -15,126 +14,102 @@ interface TaskStoreState {
 }
 
 export function createTaskStore(deps: {
-  loadOverview: (bucket?: string) => Promise<TaskOverview>;
+  loadOverview: (bucket?: string, cursor?: string) => Promise<TaskOverview>;
   now?: () => number;
 }) {
   let state: TaskStoreState = {
-    itemsByBucket: {},
-    activeBucket: 'active',
-    readState: createReadState<TaskOverview>('workbench-tasks'),
-    readStateByBucket: {},
-    slow: false
+    itemsByBucket: {}, activeBucket: 'active', readState: createReadState('workbench-tasks'),
+    readStateByBucket: {}, slow: false
   };
   let requestSeq = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let failures = 0;
   let disposed = false;
+  let visible: (() => boolean) | undefined;
+  const pending = new Map<string, ReturnType<typeof setTimeout>>();
   const listeners = new Set<() => void>();
-  const emit = () => { for (const listener of listeners) listener(); };
-  const setState = (next: TaskStoreState) => { state = next; emit(); };
-
-  const getState = () => state;
-
-  const scheduleNext = (isVisible: () => boolean) => {
-    if (disposed) return;
-    if (timer) clearTimeout(timer);
-    const delay = BACKOFF_MS[Math.min(failures, BACKOFF_MS.length - 1)];
+  const update = (patch: Partial<TaskStoreState>) => {
+    state = { ...state, ...patch };
+    listeners.forEach(listener => listener());
+  };
+  const currentRead = (bucket: string) => state.readStateByBucket[bucket] || createReadState<TaskOverview>('workbench-tasks:' + bucket);
+  const scheduleNext = () => {
+    clearTimeout(timer);
+    timer = undefined;
+    if (disposed || !visible?.() || pending.has(state.activeBucket)) return;
     timer = setTimeout(() => {
       timer = undefined;
-      if (disposed) return;
-      if (isVisible()) void refresh(getState().activeBucket).finally(() => scheduleNext(isVisible));
-      else scheduleNext(isVisible);
-    }, delay);
+      if (visible?.()) void refresh();
+    }, retryDelay(failures));
   };
-
-  const refresh = async (bucket = getState().activeBucket, _options: { fromPolling?: boolean } = {}) => {
-    const targetBucket = bucket || 'active';
+  const refresh = async (bucket = state.activeBucket, cursor?: string) => {
+    if (disposed) return;
     const seq = ++requestSeq;
-    const previousBucketState = getState().readStateByBucket[targetBucket] || createReadState<TaskOverview>(`workbench-tasks:${targetBucket}`);
-    const nextBucketState = beginRead(previousBucketState, seq);
-    const base = getState();
-    setState({
-      ...base,
-      activeBucket: targetBucket,
-      readStateByBucket: { ...base.readStateByBucket, [targetBucket]: nextBucketState },
-      readState: beginRead(base.readState, seq),
-      slow: false
-    });
-    const slowTimer = setTimeout(() => {
-      if (seq === requestSeq) setState({ ...getState(), slow: true });
-    }, SLOW_THRESHOLD_MS);
+    const read = beginRead(currentRead(bucket), seq);
+    const latest = () => !disposed && currentRead(bucket).requestSeq === seq;
+    const primary = () => bucket === state.activeBucket;
+    clearTimeout(pending.get(bucket));
+    pending.set(bucket, setTimeout(() => {
+      if (latest() && primary()) update({ slow: true });
+    }, 5000));
+    if (primary()) clearTimeout(timer);
+    update({ readStateByBucket: { ...state.readStateByBucket, [bucket]: read },
+      readState: beginRead(state.readState, seq), ...(primary() ? { slow: false } : {}) });
     try {
-      const overview = await deps.loadOverview(targetBucket);
-      clearTimeout(slowTimer);
-      if (seq !== requestSeq) return;
-      failures = 0;
-      const current = getState();
-      const itemsByBucket = { ...current.itemsByBucket, [targetBucket]: overview.items };
-      const succeededBucket = succeedRead(nextBucketState, seq, overview, overview.asOf, overview.missingSources);
-      const combined: TaskOverview = {
-        ...overview,
-        items: current.activeBucket === targetBucket ? overview.items : (current.itemsByBucket[current.activeBucket] || [])
-      };
-      setState({
-        ...current,
-        overview: combined,
-        counts: overview.counts,
-        itemsByBucket,
-        readStateByBucket: { ...current.readStateByBucket, [targetBucket]: succeededBucket },
-        readState: succeedRead(current.readState, seq, combined, overview.asOf, overview.missingSources),
-        slow: false
+      const response = await deps.loadOverview(bucket, cursor);
+      if (!latest()) return;
+      if (!response?.counts || !Array.isArray(response.items) || !response.asOf) throw new Error('任务快照无效');
+      const previous = new Map((state.itemsByBucket[bucket] || []).map(item => [item.id, item]));
+      const merged = cursor ? new Map(previous) : new Map<string, TaskRunRecord>();
+      for (const item of response.items) {
+        const old = previous.get(item.id);
+        merged.set(item.id, old && (old.revision || 0) > (item.revision || 0) ? old : item);
+      }
+      const overview = { ...response, items: [...merged.values()] };
+      const result = succeedRead(read, seq, overview, overview.asOf, overview.missingSources);
+      if (primary()) failures = 0;
+      update({
+        itemsByBucket: { ...state.itemsByBucket, [bucket]: overview.items },
+        readStateByBucket: { ...state.readStateByBucket, [bucket]: result },
+        ...(primary() ? { overview, slow: false } : {}),
+        ...(seq === requestSeq ? { counts: overview.counts, readState: succeedRead(state.readState, seq, overview, overview.asOf, overview.missingSources) } : {})
       });
     } catch (error) {
-      clearTimeout(slowTimer);
-      if (seq !== requestSeq) return;
-      failures += 1;
-      const current = getState();
-      const failedBucket = failRead(nextBucketState, seq, error);
-      const failedCombined = failRead(current.readState, seq, error);
-      const forbidden = failedCombined.phase === 'forbidden';
-      setState({
-        ...current,
-        overview: forbidden ? undefined : current.overview,
-        counts: forbidden ? undefined : current.counts,
-        itemsByBucket: forbidden ? {} : current.itemsByBucket,
-        readStateByBucket: { ...current.readStateByBucket, [targetBucket]: failedBucket },
-        readState: forbidden ? failedCombined : { ...failedCombined, phase: current.readState.data ? 'stale' : 'error' },
-        slow: false
-      });
+      if (!latest()) return;
+      const failed = failRead(read, seq, error);
+      if (primary()) failures++;
+      if (failed.phase === 'forbidden') {
+        pending.forEach(clearTimeout);
+        pending.clear();
+        update({ overview: undefined, counts: undefined, itemsByBucket: {}, readState: failed, slow: false, readStateByBucket: { [bucket]: failed } });
+      } else {
+        update({ readStateByBucket: { ...state.readStateByBucket, [bucket]: failed },
+          ...(primary() ? { slow: false } : {}), readState: failRead(state.readState, seq, error) });
+      }
+    } finally {
+      if (latest()) {
+        clearTimeout(pending.get(bucket));
+        pending.delete(bucket);
+        if (primary() || !timer) scheduleNext();
+      }
     }
   };
-
+  const stopPolling = () => { visible = undefined; clearTimeout(timer); timer = undefined; };
   return {
-    getState,
-    subscribe(listener: () => void) {
-      listeners.add(listener);
-      return () => { listeners.delete(listener); };
-    },
+    getState: () => state,
+    subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     refresh,
     setBucket(bucket: string) {
-      const current = getState();
-      if (current.activeBucket === bucket) return;
-      const items = current.itemsByBucket[bucket];
-      setState({
-        ...current,
-        activeBucket: bucket,
-        overview: current.overview ? { ...current.overview, items: items || [] } : current.overview
-      });
+      if (state.activeBucket === bucket) return;
+      failures = 0;
+      update({ activeBucket: bucket, overview: currentRead(bucket).data, slow: false });
+      scheduleNext();
     },
-    getBucketItems(bucket: string) {
-      const current = getState();
-      return current.itemsByBucket[bucket] || (current.activeBucket === bucket ? current.overview?.items || [] : []);
-    },
-    startPolling(isVisible: () => boolean) {
-      if (timer || disposed || !isVisible()) return;
-      scheduleNext(isVisible);
-    },
-    stopPolling() {
-      disposed = true;
-      if (timer) clearTimeout(timer);
-      timer = undefined;
-    },
-    getTask(taskId: string) { return getState().overview?.items.find((item) => item.id === taskId); }
+    getBucketItems: (bucket: string) => state.itemsByBucket[bucket] || [],
+    startPolling(isVisible: () => boolean) { visible = isVisible; scheduleNext(); },
+    stopPolling,
+    dispose() { disposed = true; stopPolling(); pending.forEach(clearTimeout); pending.clear(); listeners.clear(); },
+    getTask: (id: string) => Object.values(state.itemsByBucket).flat().find(t => t.id === id)
   };
 }
 

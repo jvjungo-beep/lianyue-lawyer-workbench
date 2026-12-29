@@ -32,3 +32,29 @@ test('任务后台订阅跨视图保留，轮询失败显示上次成功时间�
   assert.equal(reads, before, '隐藏页面不启动普通轮询');
   store.stopPolling();
 });
+
+test('顶部刷新不抢任务页，慢旧请求被手动重读抢占，403 清空全部快照', async () => {
+  let reply: (data: any) => void = () => {};
+  let delayed = false;
+  let forbidden = false;
+  const snapshot = (id: string) => ({ items: [{ id }], counts: {}, asOf: id } as any);
+  const store = createTaskStore({ loadOverview: async bucket => {
+    if (forbidden) throw Object.assign(new Error('无权'), { status: 403 });
+    return delayed ? new Promise(resolve => { reply = resolve; }) : snapshot(bucket!);
+  } });
+  store.setBucket('all');
+  delayed = true;
+  const pending = store.refresh();
+  delayed = false;
+  await store.refresh();
+  await store.refresh('active');
+  reply(snapshot('old'));
+  await pending;
+  assert.equal(store.getState().activeBucket, 'all');
+  assert.equal(store.getBucketItems('all')[0].id, 'all');
+  assert.equal(store.getBucketItems('active')[0].id, 'active');
+  forbidden = true;
+  await store.refresh();
+  assert.deepEqual(store.getBucketItems('active'), []);
+  assert.equal(store.getState().readStateByBucket.active?.data, undefined);
+});

@@ -16,7 +16,7 @@ export function createReadState<T>(scopeKey: string): ReadState<T> {
 
 export function beginRead<T>(state: ReadState<T>, requestSeq: number): ReadState<T> {
   if (requestSeq <= state.requestSeq) return state;
-  return { ...state, requestSeq, phase: state.data === undefined && state.phase === 'idle' ? 'loading' : state.phase === 'idle' ? 'loading' : state.phase };
+  return { ...state, requestSeq, phase: state.phase === 'idle' ? 'loading' : state.phase };
 }
 
 export function succeedRead<T>(state: ReadState<T>, requestSeq: number, data: T, asOf: string, missingSources?: string[]): ReadState<T> {
@@ -28,6 +28,6 @@ export function failRead<T>(state: ReadState<T>, requestSeq: number, error: unkn
   if (requestSeq !== state.requestSeq) return state;
   const status = (error as { status?: number })?.status;
   const message = error instanceof Error ? error.message : String(error);
-  if (status === 403) return { ...state, phase: 'forbidden', data: undefined, error: message, missingSources: undefined };
+  if (status === 403 || status === 401) return { ...state, phase: 'forbidden', data: undefined, error: message, missingSources: undefined };
   return { ...state, phase: state.data === undefined ? 'error' : 'stale', error: message };
 }

@@ -1,4 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { exactTask } from '../caseConversationLoad';
+import { markSeen } from '../useTaskRun';
+import React, { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { RefreshCw } from 'lucide-react';
 import type { CaseSummary, TaskRunRecord } from '@litigation/shared';
 import { api } from '../api';
@@ -22,84 +24,27 @@ export const TaskCenter: React.FC<{
   caseId?: string;
   onEnterCase: (id: string) => void;
   onOpenTask?: (task: TaskRunRecord) => void | Promise<void>;
-  store?: WorkbenchTaskStore;
+  store: WorkbenchTaskStore;
 }> = ({ cases, caseId, onEnterCase, onOpenTask, store }) => {
-  const [tasks, setTasks] = useState<TaskRunRecord[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [bucket, setBucket] = useState('all');
+  const storeState = useSyncExternalStore(store.subscribe, store.getState, store.getState);
+  const read = storeState.readStateByBucket[bucket];
+  const loading = !read || read.phase === 'loading';
+  const visibleTasks = store.getBucketItems(bucket).filter(task => !caseId || task.caseId === caseId);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const caseMap = useMemo(() => new Map(cases.map((c) => [c.id, c.name])), [cases]);
   const caseIds = useMemo(() => new Set(cases.map((c) => c.id)), [cases]);
-  const lastSeqRef = useRef(0);
-  const mountedRef = useRef(true);
-  const loadingRef = useRef(false);
-  const [, setStoreRevision] = useState(0);
-  useEffect(() => store?.subscribe(() => setStoreRevision((value) => value + 1)), [store]);
-  const storeState = store?.getState();
-  const visibleTasks = store ? store.getBucketItems('all') : tasks;
-
-  const mergeTasks = useCallback((incoming: TaskRunRecord[]) => {
-    setTasks((previous) => {
-      const map = new Map(previous.map((task) => [task.id, task]));
-      for (const task of incoming) {
-        const existing = map.get(task.id);
-        if (!existing || (task.eventSeq || 0) >= (existing.eventSeq || 0)) map.set(task.id, task);
-      }
-      const next = Array.from(map.values()).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
-      const maxSeq = next.reduce((max, task) => Math.max(max, task.eventSeq || 0), 0);
-      lastSeqRef.current = Math.max(lastSeqRef.current, maxSeq);
-      return next;
-    });
-  }, []);
-
-  const load = useCallback(async (incremental = false) => {
-    if (loadingRef.current) return;
-    loadingRef.current = true;
-    if (!incremental) { setLoading(true); setError(''); }
-    try {
-      const res = await api.listTasks(caseId, incremental ? lastSeqRef.current : undefined);
-      if (!mountedRef.current) return;
-      if (incremental && res.tasks.length === 0) return;
-      mergeTasks(res.tasks);
-    } catch (err) {
-      if (mountedRef.current && !incremental) setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      loadingRef.current = false;
-      if (mountedRef.current && !incremental) setLoading(false);
-    }
-  }, [caseId, mergeTasks]);
-
   useEffect(() => {
-    mountedRef.current = true;
-    lastSeqRef.current = 0;
-    if (store) {
-      store.setBucket('all');
-      void store.refresh('all');
-      return () => {
-        mountedRef.current = false;
-        store.setBucket('active');
-      };
-    }
-    void load(false);
-    // R20：前台只在本视图内按最多每 5 秒补查一次；离开立即停止，返回页面按最后事件序号补查。
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void load(true);
-    }, 5000);
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') void load(true);
-    };
-    document.addEventListener('visibilitychange', onVisible);
-    return () => {
-      mountedRef.current = false;
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', onVisible);
-    };
-  }, [caseId, load, store]);
+    store.setBucket(bucket);
+    void store.refresh(bucket);
+    return () => { store.setBucket('active'); };
+  }, [store, bucket]);
 
   const openTask = async (task: TaskRunRecord) => {
     setNotice('');
     setError('');
-    if (task.locationState === 'legacy_readonly') {
+    if (!exactTask(task)) {
       setError('该旧任务缺少原线程/操作号定位，只能只读查看，不会跳到相邻会话或猜测成果。');
       return;
     }
@@ -118,8 +63,7 @@ export const TaskCenter: React.FC<{
     try {
       const result = await api.cancelTask(task.id);
       setNotice(`任务取消：${result.status || '已受理'}${result.message ? ` · ${result.message}` : ''}；已保持原检查点，未自动删除成果。`);
-      if (store) await store.refresh('all');
-      else await load(false);
+      await store.refresh(bucket);
     } catch (err) {
       setError(`取消任务失败：${err instanceof Error ? err.message : String(err)}；原状态保持不变，请刷新核对。`);
     }
@@ -130,25 +74,33 @@ export const TaskCenter: React.FC<{
       <div className="max-w-5xl mx-auto rounded-xl bg-white border border-slate-200 overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
           <div><h2 className="text-sm font-semibold text-slate-900">任务记录</h2><p className="text-[11px] text-slate-500 mt-0.5">每次运行保留原线程、审批、成果定位与事件序号；返回按序号补查，不跳相邻会话。</p></div>
-          <button type="button" aria-label="刷新任务记录" onClick={() => void (store ? store.refresh('all') : load(false))} disabled={loading} className="p-2 rounded border border-slate-200 cursor-pointer disabled:opacity-50"><RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /></button>
+          <select value={bucket} onChange={e => setBucket(e.target.value)} aria-label="筛选任务">
+            <option value="all">全部记录</option><option value="active">AI 工作中</option>
+            <option value="unseenDone">已完成未查看</option><option value="failed">失败</option>
+          </select>
+          <button type="button" aria-label="刷新任务记录" onClick={() => void store.refresh(bucket)} className="p-2 rounded border border-slate-200 cursor-pointer disabled:opacity-50">立即刷新<RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /></button>
         </div>
-        {(error || storeState?.readState.error) && <p role="alert" className="bg-rose-50 px-4 py-3 text-xs text-rose-800">{error || storeState?.readState.error}；任务状态未更新{storeState?.readState.lastSuccessAt ? `，上次成功 ${storeState.readState.lastSuccessAt}` : ''}</p>}
+        {error && <p role="alert" className="p-3 text-rose-800">{error}</p>}
+        {read?.error && <p role="alert" className="bg-rose-50 px-4 py-3 text-xs text-rose-800">
+          任务状态未更新，{read.lastSuccessAt ? '上次成功 ' + new Date(read.lastSuccessAt).toLocaleTimeString('zh-CN', { hour12: false }) : '尚未读到任务'} · {read.error}
+        </p>}
+        {read?.phase === 'partial' && <p role="status">部分来源不可用 · {read.missingSources?.join('、')}</p>}
         {storeState?.slow && <p role="status" className="bg-amber-50 px-4 py-3 text-xs text-amber-800">任务状态更新较慢，仍保留上次成功结果；可点右上角手动刷新。</p>}
         {notice && <p role="status" className="bg-emerald-50 px-4 py-3 text-xs text-emerald-800">{notice}</p>}
         <div className="divide-y divide-slate-100">
           {visibleTasks.map((task) => {
-            const legacy = task.locationState === 'legacy_readonly';
+            const legacy = !exactTask(task);
             const caseVisible = caseIds.has(task.caseId);
-            const threadId = task.threadId || 'default';
+            const threadId = task.threadId || '未记录';
             return (
               <div key={task.id} className="px-4 py-3">
                 <button type="button" disabled={legacy} onClick={() => void openTask(task)} className="w-full text-left cursor-pointer disabled:cursor-not-allowed disabled:opacity-70">
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-xs font-medium text-slate-800 truncate">{task.title}</span>
-                    <span className={`text-[11px] shrink-0 ${task.status === 'failed' ? 'text-rose-600' : task.status === 'done' ? 'text-emerald-700' : 'text-amber-700'}`}>{STATUS_LABELS[task.status]}</span>
+                    <span className={`text-[11px] shrink-0 ${task.status === 'failed' ? 'text-rose-600' : task.status === 'done' ? 'text-emerald-700' : 'text-amber-700'}`}>{read?.error && task.status === 'running' ? '上次为运行中' : STATUS_LABELS[task.status]}</span>
                   </div>
                   <div className="text-[11px] text-slate-500 mt-1 truncate">
-                    {caseMap.get(task.caseId) || task.caseId} · {task.modelLabel || '模型未记录'} · 任务 {task.taskId || task.id} · 线程 {threadId}
+                    {caseMap.get(task.caseId) || task.caseId} · {task.originTab === 'logs' ? '日志' : task.originTab === 'todos' ? '待办' : task.originTab === 'assistant' ? '办案' : '来源未知'} · {task.modelLabel || '模型未记录'} · 任务 {task.taskId || task.id} · 线程 {threadId}
                   </div>
                   {(task.outputSummary || task.errorMessage) && <div className="text-[11px] text-slate-400 mt-1 line-clamp-2">{task.errorMessage || task.outputSummary}</div>}
                   <div className="text-[10px] text-slate-400 font-mono mt-1 flex flex-wrap gap-x-3 gap-y-0.5">
@@ -164,13 +116,21 @@ export const TaskCenter: React.FC<{
                     {(task.allowedActions || []).map((action) => <span key={action} className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5">{ACTION_LABELS[action] || action}</span>)}
                   </div>
                 </button>
-                {task.allowedActions?.includes('cancel') && (
+                {!legacy && task.status === 'done' && task.assistantMessageId && task.revision && <button className="btn-secondary mt-1.5 px-2 py-1 text-xs" onClick={async () => {
+                  try { await markSeen(task); setNotice('已标为查看'); }
+                  catch { setError('结果已变化或标记失败，请核实后重试'); }
+                }}>标为已查看</button>}
+                {!legacy && (task.approvalIds || (task.approvalId ? [task.approvalId] : [])).map(focusApprovalId =>
+                  <button key={focusApprovalId} onClick={() => window.dispatchEvent(new CustomEvent('litigation:open-approvals', { detail: { focusApprovalId } }))}
+                    className="ml-2 underline text-xs">查看审批 {focusApprovalId}</button>)}
+                {!legacy && task.allowedActions?.includes('cancel') && (
                   <button type="button" onClick={() => void cancelTask(task)} className="btn-secondary mt-1.5 px-2 py-1 text-[11px] cursor-pointer">取消任务（保留检查点）</button>
                 )}
               </div>
             );
           })}
-          {!loading && !error && !storeState?.readState.error && visibleTasks.length === 0 && <div className="p-12 text-center text-xs text-slate-400">暂无任务记录</div>}
+          {read?.data?.nextCursor && <button className="p-3" onClick={() => void store.refresh(bucket, read.data?.nextCursor)}>加载更多</button>}
+          {read?.phase === 'ready' && !error && visibleTasks.length === 0 && <div className="p-12 text-center text-xs text-slate-400">暂无任务记录</div>}
         </div>
       </div>
     </div>
