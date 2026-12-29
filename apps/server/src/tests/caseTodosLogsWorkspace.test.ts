@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { DeepSeekHarness } from '@deepseek-ai/dsh-sdk-client';
-import { approveWithReview } from './helpers/approvalSession.js';
+import { approveWithReview, bootstrapTestWorkbenchSession } from './helpers/approvalSession.js';
 
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-todos-logs-'));
 process.env.CASE_STORAGE_ROOT = path.join(sandbox, 'case-storage');
@@ -451,4 +451,54 @@ test('todos_logs 对话不凭正文编号猜测审批关联，全局审批按明
     await closeCaseRuntime(caseAId, '测试清理', { channel: 'todos_logs' });
     Object.assign(runtimeConfig, snapshot);
   }
+});
+
+test('批量删除静态头零执行，代理有号与无号申请分别稳定去重，冻结后任一变动整批拒绝', async () => {
+  const dl = (title: string) => createDeadline({ caseId: caseAId, eventType: '其他', title, eventDate: '2026-12-28' });
+  const a = dl('甲待办');
+  const b = dl('乙待办');
+  const log = (await app.inject({ method: 'POST', url: `/api/cases/${caseAId}/logs`, headers: UI_HEADERS,
+    payload: { date: '2026-12-28', content: '模拟批量日志', operationId: 'fake-log-test', authorId: lawyerId } })).json();
+  const url = `/api/cases/${caseAId}/todos-logs/delete`;
+  const send = (headers: Record<string,string>, operationId?: string, reverse = false) =>
+    app.inject({ method: 'POST', url, headers, payload: { deadlineIds: reverse ? [b.id, a.id] : [a.id,b.id], logIds: [log.id], operationId } });
+  const denied = await send(UI_HEADERS);
+  assert.equal(denied.statusCode, 403);
+  assert.equal(denied.json().code, 'WORKBENCH_SESSION_REQUIRED');
+  const session = await bootstrapTestWorkbenchSession(app);
+  for (const op of [undefined, 'batch-op']) {
+    const [one, two] = await Promise.all([send(AGENT_HEADERS, op), send(AGENT_HEADERS, op, true)]);
+    assert.equal(one.json().code, 'APPROVAL_REQUIRED', one.body);
+    assert.equal(two.json().approvalId, one.json().approvalId);
+    assert.equal(listAgentApprovals('pending').length, op ? 2 : 1);
+  }
+  const id = listAgentApprovals('pending')[0].id;
+  const details = (await app.inject({ url: '/api/agent-approvals/' + id, headers: session })).json();
+  assert.equal(details.targets.length, 3);
+  getDb().prepare("UPDATE deadlines SET updated_at='next' WHERE id=?").run(b.id);
+  const result = await app.inject({ method: 'POST', url: '/api/agent-approvals/' + id + '/approve', headers: session,
+    payload: { confirmed: true, targetDigest: details.targetDigest, confirmationToken: details.confirmationToken } });
+  assert.equal(result.statusCode, 409);
+  assert.equal(result.json().code, 'TARGET_CHANGED');
+  assert.equal(listCaseLogs(caseAId).length, 1);
+  assert.equal(listDeadlines(caseAId).length, 2);
+});
+
+test('人工逐项确认，同一庭期两行重叠目标只删一次，缺少一项确认整批不动', async () => {
+  const ids = ['庭期甲','庭期乙'].map(title => createDeadline({ caseId: caseAId, title, eventType: '其他', eventDate: '2026-12-28', eventTime: '09:00' }));
+  ids.forEach((item, i) => getDb().prepare('UPDATE deadlines SET event_type=? WHERE id=?').run(i ? '开 庭' : '开庭', item.id));
+  const headers = { ...await bootstrapTestWorkbenchSession(app), 'x-litigation-direct-user': '1' };
+  const targets = await Promise.all(ids.map(async item => {
+    const p = (await app.inject({ method: 'POST', url: '/api/deadlines/' + item.id + '/delete-preview', headers, payload: { expectedUpdatedAt: item.updatedAt } })).json();
+    assert.equal(p.targets.length, 2);
+    return { deadlineId: item.id, expectedUpdatedAt: item.updatedAt, targetDigest: p.targetDigest, confirmationToken: p.confirmationToken };
+  }));
+  const remove = (count: number) => app.inject({ method: 'POST', url: `/api/cases/${caseAId}/todos-logs/delete`, headers,
+    payload: { deadlineIds: ids.map(t => t.id), deadlineTargets: targets.slice(0, count), confirmed: true } });
+  assert.equal((await remove(1)).json().code, 'CONFIRMATION_REQUIRED');
+  assert.equal(getDb().prepare("SELECT COUNT(*) AS count FROM deadlines WHERE case_id=? AND deleted_at IS NULL").get(caseAId)?.count, 2);
+  const ok = await remove(2);
+  assert.equal(ok.statusCode, 200, ok.body);
+  assert.deepEqual(ok.json().deletedDeadlineIds.sort(), ids.map(t => t.id).sort());
+  assert.equal(listDeadlines(caseAId).length, 0);
 });

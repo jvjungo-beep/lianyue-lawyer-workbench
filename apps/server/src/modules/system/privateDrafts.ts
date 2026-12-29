@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { PrivateDraftRecord } from '@litigation/shared';
+import type { PrivateDraftRecord, PrivateDraftSummary } from '@litigation/shared';
 import { getDb } from '../../db.js';
 
 interface DraftRow {
@@ -35,11 +35,15 @@ function fail(message: string, statusCode: number, code: string): never {
 }
 
 function normalize(input: PutPrivateDraftInput): { payloadJson: string; requestHash: string } {
-  if (!input.scopeId || !input.draftId || !input.kind || !input.subjectKey || !input.editorId) fail('草稿身份不完整', 400, 'INVALID_DRAFT');
+  if (![input.scopeId, input.draftId, input.kind, input.subjectKey, input.editorId].every(v => typeof v === 'string' && v.trim())
+    || input.kind === 'case-create-operation' || input.draftId.startsWith('create-op:')
+    || !['editing', 'pending_verification'].includes(input.state) || !input.payload || typeof input.payload !== 'object'
+    || Array.isArray(input.payload) || (input.operationId != null && typeof input.operationId !== 'string')
+    || (input.baseVersion != null && typeof input.baseVersion !== 'string')) fail('草稿身份不完整', 400, 'INVALID_DRAFT');
   if (!Number.isInteger(input.expectedVersion) || input.expectedVersion < 0) fail('草稿版本不合法', 400, 'INVALID_DRAFT_VERSION');
   let payloadJson = '';
   try { payloadJson = JSON.stringify(input.payload); } catch { fail('草稿内容无法序列化', 400, 'INVALID_DRAFT'); }
-  if (!payloadJson || payloadJson.length > 512_000) fail('草稿内容过大', 413, 'DRAFT_TOO_LARGE');
+  if (!payloadJson || Buffer.byteLength(payloadJson) > 512_000) fail('草稿内容过大', 413, 'DRAFT_TOO_LARGE');
   const requestHash = crypto.createHash('sha256').update(JSON.stringify({
     draftId: input.draftId, kind: input.kind, subjectKey: input.subjectKey, editorId: input.editorId,
     expectedVersion: input.expectedVersion, baseVersion: input.baseVersion || null,
@@ -72,6 +76,9 @@ export function putPrivateDraft(input: PutPrivateDraftInput): PrivateDraftRecord
         db.exec('COMMIT');
         return mapDraft(current);
       }
+      if (current.state === 'pending_verification') {
+        fail('请先核实原操作，未决草稿不能覆盖或清除', 409, 'PENDING_VERIFICATION_LOCKED');
+      }
       if (current.subject_key !== input.subjectKey || current.kind !== input.kind) {
         fail('草稿标识已被其他业务对象使用', 409, 'DRAFT_CONFLICT');
       }
@@ -89,11 +96,12 @@ export function putPrivateDraft(input: PutPrivateDraftInput): PrivateDraftRecord
         VALUES (?,?,?,?,?,1,?,?,?,?,?,?)`).run(input.scopeId, input.draftId, input.kind, input.subjectKey, input.editorId,
         input.baseVersion || null, payloadJson, input.state, input.operationId || null, now, requestHash);
     }
+    const saved = mapDraft(rowFor(input.scopeId, input.draftId)!);
     db.exec('COMMIT');
-    return mapDraft(rowFor(input.scopeId, input.draftId)!);
+    return saved;
   } catch (error) {
     if (db.isTransaction) db.exec('ROLLBACK');
-    if (String((error as { code?: string }).code || '').includes('CONSTRAINT')) fail('同一业务对象已有活动草稿，请读取后合并', 409, 'DRAFT_CONFLICT');
+    if ((error as { errcode?: number }).errcode === 2067 || String((error as { code?: string }).code || '').includes('CONSTRAINT')) fail('同一业务对象已有活动草稿，请读取后合并', 409, 'DRAFT_CONFLICT');
     throw error;
   }
 }
@@ -110,16 +118,6 @@ export function listPrivateDrafts(scopeId: string, filter: { kind?: string; subj
   return rows.map(mapDraft);
 }
 
-export interface PrivateDraftSummary {
-  draftId: string;
-  kind: string;
-  subjectKey: string;
-  version: number;
-  updatedAt: string;
-  state: PrivateDraftRecord['state'];
-  editorId: string;
-}
-
 /** 列表仅返回摘要（不含大 payload），且不列出已提交/已放弃的结清记录。 */
 export function listActivePrivateDraftSummaries(scopeId: string, filter: { kind?: string; subjectKey?: string } = {}): PrivateDraftSummary[] {
   const rows = getDb().prepare(`SELECT draft_id,kind,subject_key,version,updated_at,state,editor_id FROM ux_private_drafts WHERE scope_id=?
@@ -133,24 +131,41 @@ export function listActivePrivateDraftSummaries(scopeId: string, filter: { kind?
   }));
 }
 
-/** 服务端按 kind/operationId 核对真实业务回执；无法核实时不得把草稿标为已提交。 */
-export function verifyBusinessReceipt(kind: string, operationId: string): boolean {
-  if (!operationId) return false;
+function draftSubject(subjectKey: string): Record<string, unknown> {
+  try {
+    const parts = JSON.parse(subjectKey);
+    return Array.isArray(parts) ? Object.fromEntries(parts) : parts ?? {};
+  } catch {
+    return { caseId: subjectKey.split('|')[0] };
+  }
+}
+
+/** 只承认冻结操作号、业务对象和当前分区都匹配的真实回执。 */
+function verifyBusinessReceipt(draft: DraftRow, operationId: string): boolean {
+  if (!operationId || draft.operation_id !== operationId) return false;
   const db = getDb();
+  const { kind, scope_id: scope } = draft;
   try {
     if (kind === 'case-intake') {
-      return Boolean(db.prepare('SELECT 1 FROM case_create_operations WHERE operation_id=?').get(operationId));
+      const assigned = getCreateOperationScopeRecord(scope, operationId);
+      return !!assigned && !!db.prepare(`SELECT 1 FROM case_create_operations o JOIN cases c ON c.id=o.case_id
+        WHERE o.operation_id=? AND o.case_id=?`).get(operationId, assigned.caseId);
     }
+    const { caseId, deadlineId } = draftSubject(draft.subject_key);
+    if (typeof caseId !== 'string' || !caseId) return false;
     if (kind === 'evidence-list' || kind === 'evidence') {
-      return Boolean(db.prepare("SELECT 1 FROM ux_evidence_operations WHERE operation_id=? AND state='committed'").get(operationId));
+      return !!db.prepare(`SELECT 1 FROM ux_evidence_operations WHERE operation_id=? AND case_id=? AND state='committed'
+        AND receipt_json IS NOT NULL AND (scope_id IS NULL OR scope_id=?)`).get(operationId, caseId, scope);
     }
     if (kind === 'deadline-complete' || kind === 'deadline') {
-      return Boolean(db.prepare("SELECT 1 FROM ux_deadline_completions WHERE operation_id=? AND state IN ('committed','partial')").get(operationId));
+      return typeof deadlineId === 'string' && !!db.prepare(`SELECT 1 FROM ux_deadline_completions
+        WHERE operation_id=? AND case_id=? AND deadline_id=? AND state='committed' AND receipt_json IS NOT NULL
+        AND (scope_id IS NULL OR scope_id=?)`).get(operationId, caseId, deadlineId, scope);
     }
-    return Boolean(db.prepare('SELECT 1 FROM task_runs WHERE operation_id=?').get(operationId));
-  } catch {
-    return false;
-  }
+    if (!['command','todos-ai','logs-ai'].includes(kind)) return false;
+    return !!db.prepare(`SELECT 1 FROM task_runs r LEFT JOIN ux_task_context c ON c.task_id=r.id
+      WHERE r.operation_id=? AND r.case_id=? AND (c.scope_id IS NULL OR c.scope_id=?)`).get(operationId, caseId, scope);
+  } catch { return false; }
 }
 
 export function settlePrivateDraft(input: {
@@ -167,7 +182,9 @@ export function settlePrivateDraft(input: {
   try {
     const current = rowFor(input.scopeId, input.draftId);
     if (!current) fail('草稿不存在', 404, 'DRAFT_NOT_FOUND');
-    if (current.subject_key !== input.subjectKey || Number(current.version) !== input.expectedVersion) {
+    if (!['submitted','discarded'].includes(input.action)) fail('结清动作无效', 400, 'INVALID_DRAFT');
+    if (!['editing','pending_verification'].includes(current.state)
+      || current.subject_key !== input.subjectKey || Number(current.version) !== input.expectedVersion) {
       fail('草稿对象或版本已变化，请重新确认', 409, 'DRAFT_CONFLICT');
     }
     if (input.action === 'discarded') {
@@ -179,11 +196,11 @@ export function settlePrivateDraft(input: {
     let nextState: 'submitted' | 'discarded' | 'pending_verification' = input.action;
     if (input.action === 'submitted') {
       const matchesOperation = Boolean(input.operationId && input.operationId === current.operation_id);
-      const verified = matchesOperation && verifyBusinessReceipt(current.kind, input.operationId!);
+      const verified = matchesOperation && verifyBusinessReceipt(current, input.operationId!);
       nextState = verified ? 'submitted' : 'pending_verification';
     }
     const version = Number(current.version) + 1;
-    const changed = db.prepare('UPDATE ux_private_drafts SET state=?,version=?,updated_at=? WHERE scope_id=? AND draft_id=? AND version=?')
+    const changed = db.prepare("UPDATE ux_private_drafts SET state=?,version=?,updated_at=?,request_hash='' WHERE scope_id=? AND draft_id=? AND version=?")
       .run(nextState, version, new Date().toISOString(), input.scopeId, input.draftId, input.expectedVersion);
     if (changed.changes !== 1) fail('草稿已在另一窗口更新', 409, 'DRAFT_CONFLICT');
     db.exec('COMMIT');

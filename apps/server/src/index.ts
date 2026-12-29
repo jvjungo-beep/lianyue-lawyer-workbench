@@ -41,6 +41,7 @@ import { verifyRetainerTemplateRegistry } from './templateRegistry.js';
 
 export async function createApp() {
   ensureStorageRoot();
+  await flushLedgerRefresh();
   getDb();
   ensureWorkbenchUxSchema();
   reconcileInterruptedTaskRuns(listActiveAgentRunIds());
@@ -62,7 +63,7 @@ export async function createApp() {
   registerAllAgentExecutors();
   app.setErrorHandler((error, _req, reply) => {
     if (error instanceof AgentApprovalError) {
-      const statusCode = error.code === 'APPROVAL_REQUIRED' ? 409 : 403;
+      const statusCode = error.statusCode ?? (error.code === 'APPROVAL_REQUIRED' ? 409 : 403);
       return reply.code(statusCode).send({
         code: error.code,
         approvalId: error.approvalId,

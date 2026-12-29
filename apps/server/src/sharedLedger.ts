@@ -158,15 +158,37 @@ export async function editSharedDeadline(req: FastifyRequest, id: string, patch:
   return applyOverride(node, { deadline_id: id, case_id: node.caseId, patch_json: patchJson, deleted_at: null, updated_at: now })!;
 }
 
-export async function deleteSharedDeadline(req: FastifyRequest, id: string, expectedUpdatedAt: string): Promise<DeadlineDeleteResult> {
-  const node = (await readBoundNodes(req, bindings())).find(item => item.id === id);
-  if (!node) sharedFailure('该共享待办不存在或已隐藏，请刷新后重试', 404);
-  const override = currentOverride(node, expectedUpdatedAt);
-  const now = nextDeadlineVersion(override?.updated_at || node.updatedAt);
-  getDb().prepare(`INSERT INTO deadline_local_overrides(deadline_id,case_id,patch_json,deleted_at,updated_at) VALUES (?,?,'{}',?,?)
-    ON CONFLICT(deadline_id) DO UPDATE SET case_id=excluded.case_id,deleted_at=excluded.deleted_at,updated_at=excluded.updated_at`)
-    .run(id, node.caseId, now, now);
-  return { id, caseId: node.caseId, deleted: true };
+export async function deleteSharedDeadline(req: FastifyRequest, id: string, expectedUpdatedAt: string,
+  confirm: (targets: DeadlineRecord[]) => void): Promise<DeadlineDeleteResult> {
+  // 只在事务外读取总控；在本机写锁内重新投影当前覆盖，核对唯一目标后仅隐藏本机节点。
+  const selected = bindings();
+  const matches = (await readBoundNodes(req, selected)).filter(item => item.id === id);
+  if (!matches.length) sharedFailure('该共享待办不存在或已隐藏，请刷新后重试', 404);
+  const node = matches[0];
+  const db = getDb();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const externalId = selected.find(item => item.case_id === node.caseId)?.external_id;
+    if (matches.length !== 1 || !bindings().some(item => item.case_id === node.caseId && item.external_id === externalId)) {
+      sharedFailure('共享待办归属已变化，请重新核对', 409, 'TARGET_CHANGED');
+    }
+    const override = db.prepare('SELECT * FROM deadline_local_overrides WHERE deadline_id=?').get(id) as Override | undefined;
+    const current = applyOverride(node, override);
+    if (!current) sharedFailure('该共享待办已隐藏', 404);
+    if ((override && override.case_id !== node.caseId) || current.updatedAt !== expectedUpdatedAt) {
+      sharedFailure('待办版本已变化，请刷新后重试', 409, 'TARGET_CHANGED');
+    }
+    confirm([current]);
+    const now = nextDeadlineVersion(override?.updated_at || node.updatedAt);
+    db.prepare(`INSERT INTO deadline_local_overrides(deadline_id,case_id,patch_json,deleted_at,updated_at) VALUES (?,?,'{}',?,?)
+      ON CONFLICT(deadline_id) DO UPDATE SET deleted_at=excluded.deleted_at,updated_at=excluded.updated_at`)
+      .run(id, node.caseId, now, now);
+    db.exec('COMMIT');
+    return { id, caseId: node.caseId, deleted: true };
+  } catch (error) {
+    if (db.isTransaction) db.exec('ROLLBACK');
+    throw error;
+  }
 }
 
 export async function addSharedNode(req:FastifyRequest,b:Binding,input:DeadlineInput) {

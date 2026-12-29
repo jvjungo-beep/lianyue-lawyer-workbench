@@ -1,3 +1,4 @@
+import { requiresWorkbenchSession } from '@litigation/shared';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import {
   buildWorkbenchSessionCookie, consumeWorkbenchBootstrapTicket, getWorkbenchCsrfTokenForSession,
@@ -20,20 +21,6 @@ export function isLoopbackOrigin(origin: string): boolean {
 
 export function isWorkbenchOrigin(origin: string, host: string | undefined): boolean {
   return Boolean(host && isLoopbackOrigin(origin) && new URL(origin).host === host.toLowerCase());
-}
-
-function isV2WorkbenchPath(method: string, requestPath: string): boolean {
-  if (requestPath.startsWith('/api/team-collab/v2/')) return true;
-  if (requestPath === '/api/workbench/drafts' || requestPath.startsWith('/api/workbench/drafts/')) return true;
-  if (requestPath === '/api/tasks/overview' || /^\/api\/tasks\/[^/]+\/(?:seen|progress|cancel)$/.test(requestPath)) return true;
-  if (requestPath === '/api/agent-approvals' || /^\/api\/agent-approvals\/[^/]+(?:\/(?:approve|reject))?$/.test(requestPath)) return true;
-  if (/^\/api\/deadlines\/[^/]+\/delete-preview$/.test(requestPath)) return true;
-  if (method === 'DELETE' && /^\/api\/deadlines\/[^/]+$/.test(requestPath)) return true;
-  if (method === 'DELETE' && /^\/api\/deadlines\/[^/]+\/complete$/.test(requestPath)) return true;
-  if (/^\/api\/cases\/[^/]+\/export\/evidence-list\/operations\/[^/]+$/.test(requestPath)) return true;
-  if (/^\/api\/cases\/create-operations\/[^/]+$/.test(requestPath)) return true;
-  if (/^\/api\/cases\/[^/]+\/logs\/export-v2(?:\/timeline)?$/.test(requestPath)) return true;
-  return false;
 }
 
 /** 跨站请求基础拒绝；不再把 Origin/Referer 当作会话发放认证依据。 */
@@ -81,7 +68,7 @@ export function registerLocalApiGuard(app: FastifyInstance): void {
     return { csrfToken };
   });
   app.addHook('onRequest', async (req, reply) => {
-    const requestPath = req.url.split('?')[0];
+    const requestPath = req.routeOptions.url ?? req.url.split('?')[0];
     if (!(requestPath === '/api' || requestPath.startsWith('/api/'))) return;
     if (isCrossSiteRequest(req)) {
       return reply.code(403).send({ error: '仅允许本机工作台同源访问接口' });
@@ -89,12 +76,13 @@ export function registerLocalApiGuard(app: FastifyInstance): void {
     // 引导与刷新 CSRF 由路由自身校验一次性票据 / HttpOnly Cookie，不依赖可伪造头。
     if (requestPath === '/api/workbench/session/bootstrap' || requestPath === '/api/workbench/session/csrf') return;
     // V2 工作台会话隔离覆盖 GET 与全部写接口；必须同时具有 HttpOnly Cookie 与页面级 CSRF 令牌。
-    if (isV2WorkbenchPath(req.method, requestPath)) {
+    if (requiresWorkbenchSession(req.method, requestPath, req.headers['x-litigation-direct-user'] === '1')) {
       if (req.method === 'OPTIONS') return;
+      reply.header('Cache-Control', 'no-store');
       if (!isWorkbenchSessionRequest(req)) {
         return reply.code(403).send({
           code: 'WORKBENCH_SESSION_REQUIRED',
-          error: 'V2 个人日志接口仅允许持有桌面票据绑定的工作台会话 Cookie 与 CSRF 令牌的页面访问'
+          error: '该接口仅允许持有桌面票据绑定的工作台会话 Cookie 与 CSRF 令牌的页面访问'
         });
       }
       return;

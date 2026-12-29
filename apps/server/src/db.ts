@@ -1560,34 +1560,30 @@ export function ensureWorkbenchUxSchema(): void {
   const db = getDb();
   const required = [
     'ux_task_context', 'ux_task_reads', 'ux_task_approvals', 'ux_private_drafts',
-    'ux_approval_targets', 'ux_evidence_operations', 'ux_deadline_completions'
+    'ux_approval_targets', 'ux_evidence_operations', 'ux_deadline_completions',
+    'idx_ux_private_drafts_active', 'idx_ux_private_drafts_subject'
   ];
-  const existing = new Set((db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'ux_%'").all() as Array<{ name: string }>).map((row) => row.name));
-  if (required.every((name) => existing.has(name))) return;
-  const dbPath = path.join(runtimeConfig.caseStorageRoot, '.litigation-harness.db');
-  let hasExistingBusinessData = false;
-  const userTables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('cases','documents','case_logs','deadlines','standalone_todos','chat_messages','task_runs','agent_approvals','intake_commit_operations')").all() as Array<{ name: string }>;
-  for (const table of userTables) {
-    const row = db.prepare(`SELECT COUNT(*) AS count FROM "${table.name.replace(/"/g, '""')}"`).get() as { count?: number };
-    if (Number(row.count || 0) > 0) { hasExistingBusinessData = true; break; }
-  }
-  if (!workbenchUxBackupCreatedForCurrentDb && hasExistingBusinessData && fs.existsSync(dbPath) && fs.statSync(dbPath).size > 0) {
-    const backupPath = createConsistentSqliteBackup(db, dbPath);
-    // 备份必须可独立打开并读到结构；校验失败即停，不建立任何侧表。
-    let backupReadable = false;
-    try {
-      const verifyDb = new DatabaseSync(backupPath, { readOnly: true });
+  const existing = new Set(db.prepare(`SELECT name FROM sqlite_master
+    WHERE (type='table' AND name GLOB 'ux_*') OR (type='index' AND name GLOB 'idx_ux_*')`).all().map(row => row.name));
+  if (required.every(name => existing.has(name))) return;
+  // getDb 的旧版结构预检已经备份时只复用一次。部分升级的库即使没有案件也须保护。
+  const hasPriorBackup = workbenchUxBackupCreatedForCurrentDb;
+  workbenchUxBackupCreatedForCurrentDb = false;
+  if (!hasPriorBackup) {
+    const businessTables = ['cases','documents','case_logs','deadlines','standalone_todos','chat_messages',
+      'task_runs','agent_approvals','intake_commit_operations','daily_case_log_batches','case_dismissals'];
+    const hasData = existing.size > 0 || businessTables.some(table =>
+      db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)
+      && db.prepare(`SELECT 1 FROM "${table}" LIMIT 1`).get());
+    if (hasData) {
       try {
-        const row = verifyDb.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type='table'").get() as { count?: number };
-        backupReadable = Number(row?.count || 0) > 0;
-      } finally {
-        verifyDb.close();
+        createConsistentSqliteBackup(db, path.join(runtimeConfig.caseStorageRoot, '.litigation-harness.db'));
+      } catch (error) {
+        // 启动失败不可继续复用 getDb 的半初始化连接。
+        closeDb();
+        throw new Error('UX 侧表升级前备份失败，已中止启动', { cause: error });
       }
-    } catch { backupReadable = false; }
-    if (!backupReadable) {
-      throw new Error('UX 侧表升级前备份文件不可读，已中止且未建立任何侧表');
     }
-    workbenchUxBackupCreatedForCurrentDb = true;
   }
   db.exec('BEGIN IMMEDIATE');
   try {

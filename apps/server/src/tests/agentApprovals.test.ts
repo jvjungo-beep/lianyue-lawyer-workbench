@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { approveWithReview } from './helpers/approvalSession.js';
+import { approveWithReview, bootstrapTestWorkbenchSession } from './helpers/approvalSession.js';
 
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-agent-approvals-'));
 process.env.CASE_STORAGE_ROOT = path.join(sandbox, 'case-storage');
@@ -48,7 +48,13 @@ beforeEach(() => {
 });
 
 test('高危操作批准前只建单不执行，批准后执行且全链路幂等', async () => {
-  const call = { tool: 'test_high_action', risk: 'high' as const, sessionKind: 'mcp' as const, sessionKey: 'case-a', args: { note: '第一次' } };
+  const { createDeadline } = await import('../workflowService.js');
+  const { getApprovalTargetReview } = await import('../modules/system/approvalTargets.js');
+  const caseId = createNewCase({ caseName: '审批幂等测试' }).profile.caseId;
+  const target = createDeadline({ caseId, eventType: '其他', title: '幂等测试', eventDate: '2026-12-30' });
+  registerAgentExecutor('delete_deadline', (args: { note: string }) => ({ executed: true, note: args.note, count: ++counter }));
+  const call = { tool: 'delete_deadline', risk: 'high' as const, sessionKind: 'mcp' as const, sessionKey: caseId,
+    args: { note: '第一次', deadlineId: target.id, expectedUpdatedAt: target.updatedAt } };
   // 首次：创建 pending，不执行
   await assert.rejects(withAgentApproval(call), (err: unknown) => {
     assert.ok(err instanceof AgentApprovalError);
@@ -59,7 +65,7 @@ test('高危操作批准前只建单不执行，批准后执行且全链路幂�
   assert.equal(counter, 0);
   assert.equal(countPendingAgentApprovals(), 1);
   const [pending] = listAgentApprovals('pending');
-  assert.equal(pending.tool, 'test_high_action');
+  assert.equal(pending.tool, 'delete_deadline');
 
   // 同指纹重复发起：不重复建单、仍不执行
   await assert.rejects(withAgentApproval(call), (err: unknown) => (err as { code: string }).code === 'APPROVAL_REQUIRED');
@@ -67,7 +73,11 @@ test('高危操作批准前只建单不执行，批准后执行且全链路幂�
   assert.equal(counter, 0);
 
   // 批准：执行一次并写回结果
-  const result = await approveAgentApproval(pending.id, '测试律师') as { executed: boolean; note: string };
+  await assert.rejects(approveAgentApproval(pending.id, '测试律师'), { code: 'CONFIRMATION_REQUIRED' });
+  const review = getApprovalTargetReview(pending.id, 'scope');
+  const result = await approveAgentApproval(pending.id, '测试律师', {
+    scopeId: 'scope', confirmationToken: review.confirmationToken!, targetDigest: review.targetDigest
+  }) as { executed: boolean; note: string };
   assert.equal(result.executed, true);
   assert.equal(result.note, '第一次');
   assert.equal(counter, 1);

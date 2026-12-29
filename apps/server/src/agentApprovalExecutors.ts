@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import type { ApprovalTarget } from './modules/system/approvalTargets.js';
 import { registerAgentExecutor } from './agentApprovals.js';
 import { bulkDismissCases, dismissCase, previewCaseDismissalImpact, removeDismissal, restoreDismissal } from './caseDismissalService.js';
 import { cancelDailyCaseLogItem, deleteCaseLog } from './caseLogService.js';
@@ -61,6 +62,9 @@ export function registerAllAgentExecutors(): void {
     }
     await closeCaseRuntime(args.caseId);
     await closeCaseWatcher(args.caseId);
+    if (previewCaseDismissalImpact(args.caseId).digest !== args.impactDigest) {
+      throw Object.assign(new Error('删除前影响清单已变化'), { statusCode: 409, code: 'DISMISS_IMPACT_CHANGED' });
+    }
     const db = getDb();
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -153,10 +157,15 @@ export function registerAllAgentExecutors(): void {
     return { ok: true, resolution: 'relocate_existing', portableCaseId: portableId, rootPath: relocated.rootPath };
   });
 
-  registerAgentExecutor('delete_document', (args: { docId: string }) => {
+  registerAgentExecutor('delete_document', (args: { docId: string; approvedTargets?: ApprovalTarget[] }) => {
     // 执行前重新校验登记、所属案、真实路径与磁盘内容，对象失踪不得按成功返回。
     const document = getDocument(args.docId);
     if (!document) throw Object.assign(new Error('待删除文件登记不存在或已变更，无法执行'), { statusCode: 404, code: 'DOCUMENT_NOT_FOUND' });
+    const frozen = args.approvedTargets?.[0];
+    if (!document.sha256 || path.isAbsolute(document.relPath) || document.relPath.split(/[\\/]/).includes('..')
+      || (frozen && (frozen.id !== document.id || frozen.caseId !== document.caseId || frozen.relPath !== document.relPath || frozen.version !== document.sha256))) {
+      throw Object.assign(new Error('文件所属案、路径或登记版本已变化'), { statusCode: 409, code: 'TARGET_CHANGED' });
+    }
     const caseRow = getCaseRowForExecutor(document.caseId);
     if (!caseRow) throw Object.assign(new Error('待删除文件所属案件不存在'), { statusCode: 404, code: 'CASE_NOT_FOUND' });
     let absPath = '';
@@ -171,16 +180,23 @@ export function registerAllAgentExecutors(): void {
     if (!stat.isFile()) throw Object.assign(new Error('待删除对象不是普通文件'), { statusCode: 409, code: 'DOCUMENT_FILE_INVALID' });
     if (document.sha256) {
       const actualSha = computeSha256(fs.readFileSync(absPath));
-      if (actualSha !== document.sha256) {
+      if (actualSha !== document.sha256 || stat.size !== document.sizeBytes) {
         throw Object.assign(new Error('待删除文件磁盘内容与登记版本不一致，请重新核对'), { statusCode: 409, code: 'DOCUMENT_CONTENT_CHANGED' });
       }
     }
-    deleteDocument(document.id);
+    deleteDocument(document.id, { requireExisting: true });
+    if (getDocument(document.id) || fs.existsSync(absPath)) throw Object.assign(new Error('文件移除结果待核实'), { statusCode: 409, code: 'APPROVAL_RESULT_UNKNOWN' });
     return { ok: true, document: { id: document.id, caseId: document.caseId, fileName: document.fileName } };
   });
 
-  registerAgentExecutor('delete_deadline', (args: { deadlineId: string; expectedUpdatedAt: string }) =>
-    deleteDeadline(args.deadlineId, args.expectedUpdatedAt));
+  registerAgentExecutor('delete_deadline', (args: { deadlineId: string; expectedUpdatedAt: string; approvedTargets?: ApprovalTarget[] }) =>
+    deleteDeadline(args.deadlineId, args.expectedUpdatedAt, targets => {
+      const frozen = args.approvedTargets;
+      if (!frozen || frozen.length !== targets.length || targets.some((target, i) =>
+        target.id !== frozen[i].id || target.caseId !== frozen[i].caseId || target.updatedAt !== frozen[i].version)) {
+        throw Object.assign(new Error('审批后待办影响范围已变化'), { statusCode: 409, code: 'TARGET_CHANGED' });
+      }
+    }));
 
   registerAgentExecutor('delete_standalone_todo', (args: { id: string; expectedUpdatedAt: string }) => ({
     todo: cancelStandaloneTodo(args.id, args.expectedUpdatedAt)

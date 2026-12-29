@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite';
 import { assertSafeLocalSqliteRoot } from './nutstoreGuard.js';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -145,7 +145,19 @@ function createPreMigrationBackup(db: DatabaseSync, dbPath: string, customBackup
 }
 
 export function createConsistentSqliteBackup(db: DatabaseSync, dbPath: string, customBackupDir?: string): string {
-  return createPreMigrationBackup(db, dbPath, customBackupDir);
+  const backup = createPreMigrationBackup(db, dbPath, customBackupDir);
+  // 旧库常规升级与后续 UX 侧表共用同一份快照，必须在第一处 DDL 之前验证它。
+  if (process.platform !== 'win32' && (fs.statSync(backup).mode & 0o077)) throw new Error('数据库备份权限不安全');
+  const readOnly = new DatabaseSync(backup, { readOnly: true });
+  try {
+    const checks = readOnly.prepare('PRAGMA quick_check').all();
+    if (checks.length !== 1 || checks[0]?.quick_check !== 'ok'
+      || readOnly.prepare('PRAGMA schema_version').get() == null
+      || readOnly.prepare('SELECT COUNT(*) AS n FROM sqlite_master').get()?.n !== db.prepare('SELECT COUNT(*) AS n FROM sqlite_master').get()?.n) {
+      throw new Error('数据库备份完整性检查未通过，已中止迁移');
+    }
+  } finally { readOnly.close(); }
+  return backup;
 }
 
 /**

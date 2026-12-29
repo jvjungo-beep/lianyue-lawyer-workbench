@@ -360,23 +360,26 @@ export function deleteDeadlineInTx(id: string, expectedUpdatedAt: string): Deadl
   for (const target of targets) {
     const version = target.id === current.id ? now : nextDeadlineVersion(target.updatedAt);
     if (!remove.run(now, version, eventSnapshot(target), target.id, target.updatedAt).changes) {
-      if (target.id === current.id) fail('该待办已被修改，请刷新后重试', 409);
-      continue;
+      fail('待办或同庭期关联记录已变化，请刷新后重试', 409);
     }
     deletedIds.push(target.id);
   }
   return { id, caseId: current.caseId, deleted: true, deletedIds };
 }
 
-export function deleteDeadline(id: string, expectedUpdatedAt: string): DeadlineDeleteResult {
-  const current = getDeadline(id);
-  if (!current) fail('该待办不存在或已删除，请刷新后重试', 404);
-  if (expectedUpdatedAt !== current.updatedAt) fail('该待办已在其他页面修改，请刷新后重试', 409);
+export function deleteDeadline(id: string, expectedUpdatedAt: string, verify?: (targets: DeadlineRecord[]) => void): DeadlineDeleteResult {
   const db = getDb();
   let result: DeadlineDeleteResult;
   db.exec('BEGIN IMMEDIATE');
   try {
+    const current = getDeadline(id);
+    if (!current) fail('该待办不存在或已删除，请刷新后重试', 404);
+    const targets = listDeadlineDeleteTargets(current);
+    verify?.(targets);
     result = deleteDeadlineInTx(id, expectedUpdatedAt);
+    if (result.deletedIds?.length !== targets.length || targets.some(item => !result.deletedIds!.includes(item.id) || getDeadline(item.id))) {
+      fail('待办删除范围不一致，已撤回本次操作', 409);
+    }
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');

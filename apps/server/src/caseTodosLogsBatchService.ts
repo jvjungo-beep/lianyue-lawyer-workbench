@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { consumeDeadlineDeleteConfirmation } from './modules/caseManagement/deadlineDeletePreview.js';
 import type {
   CaseLogEntry,
   CaseProfile,
@@ -358,10 +359,24 @@ export function validateAndBuildDeleteSummary(
   deadlineTargets: Array<{ deadlineId: string; expectedUpdatedAt: string }>;
 } {
   assertRegisteredCase(caseId);
-  const deadlineIds = Array.from(new Set((input.deadlineIds || []).filter((id) => typeof id === 'string' && id.trim())));
-  const logIds = Array.from(new Set([
-    ...(input.logIds || []), ...(input.logTargets || []).map(target => target.logId)
-  ].filter((id) => typeof id === 'string' && id.trim())));
+  for (const ids of [input.deadlineIds, input.logIds]) {
+    if (ids !== undefined && (!Array.isArray(ids) || ids.some(id => typeof id !== 'string' || !id.trim()))) {
+      throw new CaseLogError('批量目标必须逐项给出有效 ID', 400);
+    }
+  }
+  for (const targets of [input.deadlineTargets, input.logTargets]) {
+    if (targets !== undefined && (!Array.isArray(targets) || targets.some(t => !t || typeof t !== 'object'))) {
+      throw new CaseLogError('批量目标格式不正确', 400);
+    }
+  }
+  const supplied = input.deadlineTargets ?? [];
+  const logTargets = input.logTargets ?? [];
+  const deadlineIds = [...new Set(input.deadlineIds ?? supplied.map(t => t.deadlineId))].sort();
+  const logIds = [...new Set(input.logIds ?? logTargets.map(t => t.logId))].sort();
+  if (supplied.some(t => !deadlineIds.includes(t.deadlineId)) || logTargets.some(t => !logIds.includes(t.logId))
+    || new Set(supplied.map(t => t.deadlineId)).size !== supplied.length || new Set(logTargets.map(t => t.logId)).size !== logTargets.length) {
+    throw new CaseLogError('删除目标与确认清单不符', 409, 'TARGET_CHANGED');
+  }
   if (deadlineIds.length === 0 && logIds.length === 0) {
     throw new CaseLogError('请指定要删除的本案待办或日志 ID', 400);
   }
@@ -374,6 +389,10 @@ export function validateAndBuildDeleteSummary(
   const expandedIds = new Set<string>();
   for (const deadlineId of deadlineIds) {
     const deadline = assertOwnedDeadline(caseId, deadlineId);
+    const suppliedVersion = supplied.find(t => t.deadlineId === deadlineId);
+    if (suppliedVersion && suppliedVersion.expectedUpdatedAt !== deadline.updatedAt) {
+      throw new CaseLogError('待办版本已变化，请重新核对', 409, 'TARGET_CHANGED');
+    }
     for (const target of listDeadlineDeleteTargets(deadline)) {
       if (expandedIds.has(target.id)) continue;
       expandedIds.add(target.id);
@@ -393,6 +412,7 @@ export function validateAndBuildDeleteSummary(
       date: log.date
     });
   }
+  if (items.length > MAX_BATCH_OPS) throw new CaseLogError('展开同庭期登记后超过单批上限，请分批核对', 400);
   return { caseId, deadlineIds, logIds, items, deadlineTargets };
 }
 
@@ -403,6 +423,7 @@ export function executeDeleteCaseTodosLogs(args: {
   deadlineTargets?: Array<{ deadlineId: string; expectedUpdatedAt: string }>;
   logTargets?: Array<{ logId: string; expectedRevision: number; operationId: string; confirmationId?: string }>;
   agentApprovalId?: string;
+  directConfirmation?: { scopeId: string; confirmed: boolean; targets: NonNullable<CaseTodosLogsDeleteInput['deadlineTargets']> };
 }): { ok: true; caseId: string; deletedDeadlineIds: string[]; deletedLogIds: string[] } {
   assertRegisteredCase(args.caseId);
   const db = getDb();
@@ -412,6 +433,18 @@ export function executeDeleteCaseTodosLogs(args: {
 
   db.exec('BEGIN IMMEDIATE');
   try {
+    assertRegisteredCase(args.caseId);
+    if (targetMap.size !== (args.deadlineTargets?.length ?? 0) || !Array.isArray(args.deadlineIds) || !Array.isArray(args.logIds)
+      || new Set(args.logIds).size !== args.logIds.length || args.logIds.length !== (args.logTargets?.length ?? 0)) {
+      throw new CaseLogError('目标清单缺失或重复', 409, 'TARGET_CHANGED');
+    }
+    for (const logId of args.logIds) {
+      assertOwnedLog(args.caseId, logId);
+      const target = args.logTargets?.find(item => item.logId === logId);
+      if (!target?.operationId || currentLocalLogRevision(db, logId) !== target.expectedRevision) {
+        throw new CaseLogError('日志版本已变化，请重新核对', 409, 'REVISION_CONFLICT');
+      }
+    }
     // 事务内一次性严格核对全体待办 ID、所属案、所见版本与完整影响集合；不允许跳过或现场替换版本。
     const planned: Array<{ deadlineId: string; expectedUpdatedAt: string }> = [];
     const expectedExpanded = new Set<string>();
@@ -449,11 +482,21 @@ export function executeDeleteCaseTodosLogs(args: {
         throw new CaseLogError('待办影响范围已变化，请重新核对', 409, 'DEADLINE_IMPACT_CHANGED');
       }
     }
+    const direct = args.directConfirmation;
+    if (direct) {
+      for (const { deadlineId } of planned) {
+        const target = direct.targets.find(item => item.deadlineId === deadlineId);
+        if (!target) throw new CaseLogError('请逐项确认待办', 409, 'CONFIRMATION_REQUIRED');
+        consumeDeadlineDeleteConfirmation({ ...target, scopeId: direct.scopeId, confirmed: direct.confirmed },
+          listDeadlineDeleteTargets(assertOwnedDeadline(args.caseId, deadlineId)));
+      }
+    }
     const deletedSet = new Set<string>();
     for (const plan of planned) {
       if (deletedSet.has(plan.deadlineId)) continue;
       const res = deleteDeadlineInTx(plan.deadlineId, plan.expectedUpdatedAt);
-      for (const id of res.deletedIds || [plan.deadlineId]) {
+      for (const id of res.deletedIds || []) {
+        if (!expectedExpanded.has(id) || deletedSet.has(id)) throw new CaseLogError('实际删除清单不一致', 409, 'TARGET_CHANGED');
         deletedSet.add(id);
         deletedDeadlineIds.push(id);
       }
@@ -475,7 +518,10 @@ export function executeDeleteCaseTodosLogs(args: {
       });
       deletedLogIds.push(logId);
     }
-
+    if (deletedSet.size !== expectedExpanded.size || deletedDeadlineIds.some(id => getDeadline(id))
+      || deletedLogIds.length !== args.logIds.length || deletedLogIds.some(id => getCaseLog(id))) {
+      throw new CaseLogError('删除结果回读与确认清单不符，已整批撤回', 409, 'TARGET_CHANGED');
+    }
     db.exec('COMMIT');
   } catch (error) {
     if (db.isTransaction) db.exec('ROLLBACK');

@@ -165,3 +165,24 @@ test('M2.4 V2 个人空间未开放 Agent/MCP 导出：工具被拒绝，响应�
     assert.equal(text.includes(marker), false, `${name} 不得泄露内部正文标记`);
   }
 });
+
+test('批量删除转发固定案与所见版本，有号和无号重放相同载荷，绝不转发人工凭证', async () => {
+  const name = 'request_delete_case_todos_or_logs';
+  for (const operationId of ['batch-1', undefined]) {
+    const args = { deadlineIds: ['dl_1'], deadlineTargets: [{ deadlineId: 'dl_1', expectedUpdatedAt: 'v1', confirmationToken: 'not-allowed' }], operationId };
+    const calls = requests.length;
+    for (let i = 0; i < 2; i++) {
+      const res = await client.callTool({ name, arguments: args });
+      assert.equal(JSON.parse(resultText(res)).approvalId, 'appr_123');
+      const request = requests.at(-1)!;
+      assert.ok(request.url.endsWith('/api/cases/case_fixed_test/todos-logs/delete'));
+      const body = JSON.parse(String(request.init?.body));
+      assert.equal(body.operationId, operationId);
+      assert.deepEqual(body.deadlineTargets, [{ deadlineId: 'dl_1', expectedUpdatedAt: 'v1' }]);
+      assert.equal(new Headers(request.init?.headers).has('x-litigation-direct-user'), false);
+      assert.ok(request.init?.signal);
+    }
+    assert.equal(requests.length, calls + 2);
+    assert.equal(requests[calls].init?.body, requests[calls + 1].init?.body);
+  }
+});

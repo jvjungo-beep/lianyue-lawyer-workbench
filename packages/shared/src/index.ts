@@ -16,3 +16,4 @@ export * from './collabProtocol.js';
 export * from './workLogProtocolV2.js';
 export * from './caseFolderTag.js';
 export * from './retainerFacts.js';
+export * from './workbenchAccess.js';

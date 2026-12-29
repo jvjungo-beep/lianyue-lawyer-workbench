@@ -644,9 +644,12 @@ export function moveOrRenameDocument(
   return updated;
 }
 
-export function deleteDocument(docId: string): void {
+export function deleteDocument(docId: string, options: { requireExisting?: boolean } = {}): void {
   const doc = getDocument(docId);
-  if (!doc) return;
+  if (!doc) {
+    if (options.requireExisting) throw Object.assign(new Error('文件登记不存在'), { statusCode: 404 });
+    return;
+  }
   const caseRow = getCaseRow(doc.caseId);
   if (!caseRow) throw new Error(`Case ${doc.caseId} not found`);
   const abs = resolveSafeCasePath(caseRow.rootPath, doc.relPath);
@@ -655,9 +658,11 @@ export function deleteDocument(docId: string): void {
     fs.mkdirSync(trashDir, { recursive: true });
     const unique = getUniqueFilePath(trashDir, `${doc.id}_${doc.fileName}`);
     fs.renameSync(abs, unique.absPath);
+  } else if (options.requireExisting) {
+    throw Object.assign(new Error('待删除文件已失踪'), { statusCode: 404, code: 'DOCUMENT_FILE_MISSING' });
   }
   deleteDocumentRow(docId);
-  caseEvents.emit('case_update', { caseId: doc.caseId, type: 'doc_deleted', docId });
+  try { caseEvents.emit('case_update', { caseId: doc.caseId, type: 'doc_deleted', docId }); } catch { /* 不重发已提交的删除 */ }
 }
 
 function handleCaseFileChange(caseId: string, rootPath: string, changedAbsPath: string): void {

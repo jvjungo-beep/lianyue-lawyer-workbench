@@ -92,6 +92,7 @@ import {
   completeDeadlineWithNext,
   createDeadline,
   editDeadline,
+  deleteDeadline,
   getDashboardData,
   listDeadlines,
   rescheduleDeadline,
@@ -101,7 +102,7 @@ import {
 import { parseDeadlineCommand, routeCaseCommand } from '../commandRouter.js';
 import { completeDeadlineWithReceipt, completeSharedDeadlineWithReceipt, getDeadlineCompletionReceipt } from '../modules/caseManagement/deadlineCompletion.js';
 import { normalizeNextDeadline } from '../modules/caseManagement/nextDeadline.js';
-import { consumeDeadlineDeleteConfirmation, createDeadlineDeletePreview, createSharedDeadlineDeletePreview } from '../modules/caseManagement/deadlineDeletePreview.js';
+import { checkDeadlineDeleteConfirmation, consumeDeadlineDeleteConfirmation, createDeadlineDeletePreview, createSharedDeadlineDeletePreview } from '../modules/caseManagement/deadlineDeletePreview.js';
 import { getCreateOperationScopeRecord, recordCreateOperationScope } from '../modules/system/privateDrafts.js';
 
 /** 模块 2：案件扫描与管理（案件台账 CRUD、跨机元数据、排除同步根、总控同步、排期看板、待办期限与本地/增量扫描）。 */
@@ -989,43 +990,25 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
   });
 
   app.delete<{ Params: { deadlineId: string }; Body: { expectedUpdatedAt: string; confirmed?: boolean; targetDigest?: string; confirmationToken?: string } }>('/api/deadlines/:deadlineId', async (req, reply) => {
+    const { deadlineId } = req.params;
+    const shared = deadlineId.startsWith('shared-');
+    if (req.headers['x-litigation-direct-user'] !== '1') {
+      if (shared) return reply.code(409).send({ code: 'APPROVAL_REQUIRED', error: '请在工作台核对共享待办并由本人确认隐藏' });
+      return withAgentApproval({
+        tool: 'delete_deadline', sessionKind: 'mcp',
+        args: { deadlineId, expectedUpdatedAt: req.body?.expectedUpdatedAt }
+      });
+    }
     const scope = privateScopeForRequest(req);
     if (!scope) return reply.code(403).send({ code: 'WORKBENCH_SESSION_REQUIRED', error: '需要有效的工作台会话' });
-    if (req.params.deadlineId.startsWith('shared-')) {
-      return runDeadlineMutation(reply, async () => {
-        const node = (await sharedNodes(req, bindings())).find((item) => item.id === req.params.deadlineId);
-        if (!node) throw Object.assign(new Error('共享待办不存在或已隐藏，请刷新后重试'), { statusCode: 404 });
-        consumeDeadlineDeleteConfirmation({
-          deadlineId: node.id, expectedUpdatedAt: req.body?.expectedUpdatedAt, scopeId: scope.scopeId,
-          targetDigest: req.body?.targetDigest || '', confirmationToken: req.body?.confirmationToken || '',
-          confirmed: req.body?.confirmed, kind: 'shared', currentTargets: [node]
-        });
-        return deleteSharedDeadline(req, req.params.deadlineId, req.body?.expectedUpdatedAt);
-      });
-    }
-    // 本地节点：agent 通道先过高危审批（审批错误由全局 setErrorHandler 映射为 409/403），
-    // 其余错误沿用原 runDeadlineMutation 的状态码语义。
-    try {
-      if (req.headers['x-litigation-direct-user'] === '1') {
-        consumeDeadlineDeleteConfirmation({
-          deadlineId: req.params.deadlineId, expectedUpdatedAt: req.body.expectedUpdatedAt, scopeId: scope.scopeId,
-          targetDigest: req.body.targetDigest || '', confirmationToken: req.body.confirmationToken || '', confirmed: req.body.confirmed
-        });
-      }
-      return await withAgentApproval({
-        tool: 'delete_deadline',
-        sessionKind: 'mcp',
-        args: { deadlineId: req.params.deadlineId, expectedUpdatedAt: req.body?.expectedUpdatedAt },
-        userDirect: req.headers['x-litigation-direct-user'] === '1'
-      });
-    } catch (err) {
-      if (err instanceof AgentApprovalError) throw err;
-      const error = err as Error & { statusCode?: number };
-      return reply.code(error.statusCode || 400).send({
-        error: error.message,
-        ...(error.statusCode === 404 ? { code: 'DEADLINE_NOT_FOUND' } : {})
-      });
-    }
+    return runDeadlineMutation(reply, () => {
+      const confirmation = { ...req.body, deadlineId, scopeId: scope.scopeId };
+      checkDeadlineDeleteConfirmation(confirmation);
+      const confirm = (targets: Parameters<typeof consumeDeadlineDeleteConfirmation>[1]) =>
+        consumeDeadlineDeleteConfirmation(confirmation, targets);
+      return shared ? deleteSharedDeadline(req, deadlineId, confirmation.expectedUpdatedAt, confirm)
+        : deleteDeadline(deadlineId, confirmation.expectedUpdatedAt, confirm);
+    });
   });
 
   app.get<{ Params: { deadlineId: string; operationId: string } }>('/api/deadlines/:deadlineId/completions/:operationId', async (req, reply) => {
