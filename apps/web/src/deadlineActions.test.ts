@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { ApiError } from './api';
-import { deadlineActionFailureMessage, shouldRefreshAfterDeadlineFailure } from './deadlineActions';
+import { buildConfirmedDeadlineDelete, deadlineActionFailureMessage, deadlineDisplayStatus, shouldRefreshAfterDeadlineFailure } from './deadlineActions';
 
 test('待办动作失败提示统一口径：409/404 刷新，其余带动作名', () => {
   assert.equal(
@@ -45,7 +45,8 @@ test('首页待办与案件内待办共用同一组图标动作与删除二次�
   assert.match(actionBar, /<Pencil className="h-3\.5 w-3\.5"/);
   assert.match(actionBar, /<Trash2 className="h-3\.5 w-3\.5"/);
   // 删除入口外露：第一次只打开确认条，必须再点「确认删除」才调用接口。
-  assert.match(actionBar, /setPanel\(panel === 'delete' \? null : 'delete'\)/);
+  assert.match(actionBar, /onClick=\{\(\) => void openDeletePanel\(\)\}/);
+  assert.match(actionBar, /const openDeletePanel = async \(\) => \{[\s\S]*?api\.previewDeadlineDelete\(deadline\.id, deadline\.updatedAt\)/);
   assert.match(actionBar, /role="alertdialog"/);
   assert.match(actionBar, /确认删除待办/);
   assert.match(actionBar, /确定删除“\$\{deadline\.title\}”这条案件待办吗？案卷文件不会被删除。/);
@@ -59,4 +60,18 @@ test('首页待办与案件内待办共用同一组图标动作与删除二次�
   assert.doesNotMatch(modal, /api\.deleteDeadline/);
   // 首页旧文案按钮已移除，统一走图标组件。
   assert.doesNotMatch(today, /完成案件待办：|延期案件待办：|删除案件待办：/);
+});
+
+test('删除确认变化、过期、复用均有明确错误，恢复后过期日期立即标逾期', () => {
+  assert.match(deadlineActionFailureMessage('删除', new ApiError('对象变化', 409, 'TARGET_CHANGED')), /重新核对影响清单/);
+  assert.match(deadlineActionFailureMessage('删除', new ApiError('过期', 409, 'APPROVAL_EXPIRED')), /确认已过期/);
+  assert.match(deadlineActionFailureMessage('删除', new ApiError('缺确认', 409, 'CONFIRMATION_REQUIRED')), /重新核对/);
+  assert.equal(deadlineDisplayStatus({ status: 'pending', eventDate: '2026-12-28' } as any, '2026-12-29'), '逾期');
+  assert.equal(deadlineDisplayStatus({ status: 'done', eventDate: '2026-12-28' } as any, '2026-12-29'), '已办结');
+  assert.equal(deadlineDisplayStatus({ status: 'cancelled', eventDate: '2026-12-28' } as any, '2026-12-29'), '已取消');
+  const preview = { targetDigest: 'digest', confirmationToken: 'token', expiresAt: '2026-12-29T01:00:00Z' };
+  assert.deepEqual(buildConfirmedDeadlineDelete(preview, 'v1', Date.parse('2026-12-29T00:59:00Z')), {
+    expectedUpdatedAt: 'v1', confirmed: true, targetDigest: 'digest', confirmationToken: 'token'
+  });
+  assert.throws(() => buildConfirmedDeadlineDelete(preview, 'v1', Date.parse('2026-12-29T01:00:00Z')), /确认已过期/);
 });

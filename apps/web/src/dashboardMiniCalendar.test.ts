@@ -38,16 +38,20 @@ function renderCalendar(options: {
   logsLoading?: boolean;
   logsError?: string;
   sourceNotice?: string;
+  standaloneTodos?: any[];
+  sources?: any;
 } = {}) {
   const caseMap = new Map([['case-1', '某合同纠纷'], ['case-2', '乙案'], ['case-3', '丙案']]);
   const projection = projectSchedule({
-    deadlines: options.items || [], teamTodos: [], members: [], caseMap, today: '2026-12-23'
+    deadlines: options.items || [], standaloneTodos: options.standaloneTodos || [], teamTodos: [], members: [], caseMap, today: '2026-12-23'
   });
   return renderToStaticMarkup(React.createElement(DashboardMiniCalendar, {
     monthAnchor: new Date(2026, 11, 1), today: '2026-12-23',
     selectedDate: options.selectedDate ?? null,
     itemsByDate: projection.byDate, undatedItems: projection.undated,
     sourceNotice: options.sourceNotice || '',
+    sources: options.sources,
+    onOpenStandalone: () => {},
     caseMap,
     logs: options.logs || [], logsLoading: options.logsLoading || false,
     logsError: options.logsError || '', onMonthChange: () => {}, onSelectDate: () => {},
@@ -175,4 +179,21 @@ test('日志前端 API 无参保持今天，有日期时只追加编码后的 da
     globalThis.fetch = originalFetch;
   }
   assert.deepEqual(urls, ['/api/case-logs/daily', '/api/case-logs/daily?date=2026-12-22']);
+});
+
+test('迷你月历未立项按钮可打开操作详情，初读计数不误报为零', () => {
+  const html = renderCalendar({
+    selectedDate: '2026-12-29',
+    standaloneTodos: [{ id: 'standalone-click', title: '独立未立项测试', eventDate: '2026-12-29', eventTime: '09:00', status: 'pending', source: 'manual', createdAt: 't', updatedAt: 'v1' }]
+  });
+  const button = (html.match(/<button[^>]*aria-label="打开事项：未立项 独立未立项测试"[\s\S]*?<\/button>/) || [])[0] || '';
+  assert.ok(button);
+  assert.doesNotMatch(button, /disabled=""/);
+  assert.match(html, /未立项/);
+  const loading = renderCalendar({ selectedDate: '2026-12-29', sources: {
+    local: { state: 'loading' }, shared: { state: 'loading' }, standalone: { state: 'loading' }, team: { state: 'loading' }
+  } });
+  assert.match(loading, /— 项安排/);
+  assert.match(loading, /正在读取日程/);
+  assert.doesNotMatch(loading, /当天没有安排/);
 });

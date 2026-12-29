@@ -13,4 +13,7 @@ test('共享编辑省略日期时间，本机编辑保留，提前天数校验�
   const local = buildDeadlineEditPayload(base, form);
   assert.equal(local.eventDate, '2027-01-01');
   assert.equal(local.eventTime, '10:00');
+  assert.throws(() => buildDeadlineEditPayload(base, { ...form, remindBeforeDays: '0、7' }), /提前提醒天数/);
+  assert.throws(() => buildDeadlineEditPayload(base, { ...form, remindBeforeDays: 'abc' }), /提前提醒天数/);
+  assert.throws(() => buildDeadlineEditPayload(base, { ...form, remindBeforeDays: '366' }), /提前提醒天数/);
 });

@@ -327,10 +327,11 @@ export function projectSchedule(input: ScheduleProjectionInput): ScheduleProject
     });
   }
 
-  entries.sort(compareEntries);
+  const uniqueEntries = Array.from(new Map(entries.map((entry) => [entry.id, entry])).values());
+  uniqueEntries.sort(compareEntries);
   const byDate = new Map<string, ScheduleEntry[]>();
   const undated: ScheduleEntry[] = [];
-  for (const entry of entries) {
+  for (const entry of uniqueEntries) {
     if (!entry.date) {
       undated.push(entry);
       continue;
@@ -357,7 +358,7 @@ export function projectSchedule(input: ScheduleProjectionInput): ScheduleProject
   if (!standaloneStatus.ok) gapNotices.push(`缺少「未立项」来源${standaloneStatus.error ? `（${standaloneStatus.error}）` : ''}`);
 
   return {
-    entries,
+    entries: uniqueEntries,
     byDate,
     undated,
     today: input.today,

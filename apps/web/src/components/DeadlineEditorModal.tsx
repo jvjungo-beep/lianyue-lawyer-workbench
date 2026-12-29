@@ -21,6 +21,15 @@ function mutationFailure(error: unknown): { message: string; refresh?: boolean }
   };
 }
 
+export function parseRemindBeforeDays(value: string): number[] {
+  const parts = value.split(/[、,，\s]+/).filter(Boolean);
+  const days = parts.map(Number);
+  if (days.some((day) => !Number.isInteger(day) || day <= 0 || day > 365)) {
+    throw new Error('提前提醒天数需为 1 至 365 的整数');
+  }
+  return days;
+}
+
 export function buildDeadlineEditPayload(deadline: DeadlineRecord, form: {
   title: string; eventType: string; eventDate: string; eventTime: string; place: string; owner: string;
   notes: string; remindBeforeDays: string; propertySummary: string; preservationCourt: string;
@@ -32,7 +41,7 @@ export function buildDeadlineEditPayload(deadline: DeadlineRecord, form: {
     ...(shared ? {} : { eventDate: form.eventDate, eventTime: form.eventTime || null }),
     place: form.place.trim() || null, owner: form.owner.trim() || null,
     notes: form.notes.trim() || null,
-    remindBeforeDays: form.remindBeforeDays.split(/[、,，\s]+/).filter(Boolean).map(Number).filter(day => Number.isInteger(day) && day > 0 && day <= 365),
+    remindBeforeDays: parseRemindBeforeDays(form.remindBeforeDays),
     propertySummary: form.propertySummary.trim() || null, preservationCourt: form.preservationCourt.trim() || null
   };
 }

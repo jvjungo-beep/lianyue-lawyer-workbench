@@ -2,13 +2,15 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ArrowRight, CalendarClock, Check, ChevronDown, Loader2, Pencil, RotateCcw, Trash2 } from 'lucide-react';
 import type { DeadlineRecord } from '@litigation/shared';
 import { api } from '../api';
+import { ApiError } from '../api/client';
 import {
+  buildConfirmedDeadlineDelete,
   deadlineActionFailureMessage,
   shouldRefreshAfterDeadlineFailure,
   type DeadlineActionVerb
 } from '../deadlineActions';
 import { DeadlineEditorModal } from './DeadlineEditorModal';
-import { buildDeadlineCompletion } from '../deadlineCompletion';
+import { buildDeadlineCompletion, deadlineCompletionReceiptMessage, isDeadlineCompletionReceiptVerified, type DeadlineCompletionReceipt } from '../deadlineCompletion';
 
 type ActionPanel = 'reschedule' | 'more' | 'delete' | 'restore';
 type BusyKey = 'complete' | 'reschedule' | 'moreComplete' | 'cancel' | 'delete' | 'restore';
@@ -64,14 +66,24 @@ export function useDeadlineItemActions(
   const [reschedule, setReschedule] = useState({ date: deadline.eventDate, time: deadline.eventTime || '' });
   const [resultDraft, setResultDraft] = useState('');
   const [nextDraft, setNextDraft] = useState({ title: '', eventDate: '' });
-  const completionOperationRef = useRef<{ key: string; operationId: string } | null>(null);
+  const [completionVerification, setCompletionVerification] = useState<{ operationId: string; message: string } | null>(null);
+  const [deletePreview, setDeletePreview] = useState<{
+    targets: Array<DeadlineRecord & { impact?: string }>;
+    targetDigest: string;
+    confirmationToken: string;
+    expiresAt: string;
+  } | null>(null);
+  const [deletePreviewError, setDeletePreviewError] = useState('');
+  const nextDateRef = useRef<HTMLInputElement>(null);
+  const moreCompleteButtonRef = useRef<HTMLButtonElement>(null);
+  const completionOperationRef = useRef<{ key: string; operationId: string; nextRequested: boolean } | null>(null);
 
   const callbacksRef = useRef({ onChanged: options.onChanged, onNotify: options.onNotify, onError: options.onError });
   callbacksRef.current = { onChanged: options.onChanged, onNotify: options.onNotify, onError: options.onError };
   const expandedChangeRef = useRef(onExpandedChange);
   expandedChangeRef.current = onExpandedChange;
 
-  const expanded = editing || panel !== null;
+  const expanded = editing || panel !== null || completionVerification !== null;
   useEffect(() => {
     expandedChangeRef.current?.(expanded);
     return () => {
@@ -83,6 +95,14 @@ export function useDeadlineItemActions(
     if (deadline.status !== 'pending' && panel && panel !== 'delete' && panel !== 'restore') setPanel(null);
   }, [deadline.status, panel]);
 
+  useEffect(() => {
+    setDeletePreview(null);
+    setDeletePreviewError('');
+    setCompletionVerification(null);
+    completionOperationRef.current = null;
+    setPanel((current) => current === 'delete' ? null : current);
+  }, [deadline.id, deadline.updatedAt]);
+
   const rescheduleToken = rescheduleRequest?.token;
   useEffect(() => {
     if (!rescheduleRequest) return;
@@ -92,9 +112,10 @@ export function useDeadlineItemActions(
   }, [rescheduleToken]);
 
   const reportFailure = async (action: DeadlineActionVerb, error: unknown) => {
-    const message = deadlineActionFailureMessage(action, error);
+    let message = deadlineActionFailureMessage(action, error);
     if (shouldRefreshAfterDeadlineFailure(error)) {
-      await callbacksRef.current.onChanged();
+      try { await callbacksRef.current.onChanged(); }
+      catch { message += '；清单刷新失败，请手动重读，不会自动重发'; }
     }
     (callbacksRef.current.onError ?? callbacksRef.current.onNotify)(message);
   };
@@ -116,10 +137,55 @@ export function useDeadlineItemActions(
     void onConvertToLog(deadline);
   };
 
+  const acceptCompletionReceipt = async (receipt: DeadlineCompletionReceipt, operationId: string) => {
+    const nextRequested = Boolean(completionOperationRef.current?.nextRequested);
+    const verified = isDeadlineCompletionReceiptVerified(receipt, deadline.id);
+    if (receipt.state === 'unknown' || receipt.state === 'running' || !verified) {
+      const message = deadlineCompletionReceiptMessage({ ...receipt, operationId, state: 'unknown' }, Boolean(resultDraft.trim()));
+      setCompletionVerification({ operationId, message });
+      callbacksRef.current.onNotify(message);
+      return;
+    }
+    const message = nextRequested && !receipt.next
+      ? '当前项已办结，下一节点待到总控核实'
+      : deadlineCompletionReceiptMessage({ ...receipt, operationId }, Boolean(resultDraft.trim()));
+    setPanel(null);
+    setResultDraft('');
+    setNextDraft({ title: '', eventDate: '' });
+    completionOperationRef.current = null;
+    setCompletionVerification(null);
+    try {
+      await callbacksRef.current.onChanged();
+      callbacksRef.current.onNotify(message);
+    } catch {
+      callbacksRef.current.onNotify(`${message}；列表未更新，请重试读取`);
+    }
+  };
+
+  const verifyCompletion = async (operationId: string) => {
+    try {
+      const receipt = await api.getDeadlineCompletion(deadline.id, operationId);
+      await acceptCompletionReceipt({ ...receipt, operationId }, operationId);
+    } catch (error) {
+      const message = `办结结果待核实，只读回查未完成：${error instanceof Error ? error.message : String(error)}；操作号 ${operationId}，不会自动重发`;
+      setCompletionVerification({ operationId, message });
+      callbacksRef.current.onNotify(message);
+    }
+  };
+
   const complete = async (withDrafts: boolean) => {
+    if (panel === 'reschedule') {
+      callbacksRef.current.onNotify('请先确认或取消当前改期草稿，再办结；不会清空改期内容');
+      return;
+    }
+    if (completionVerification) {
+      callbacksRef.current.onNotify(completionVerification.message);
+      return;
+    }
     const hasDraft = Boolean(resultDraft.trim() || nextDraft.title.trim() || nextDraft.eventDate.trim());
     if (!withDrafts && hasDraft) {
       setPanel('more');
+      window.requestAnimationFrame(() => moreCompleteButtonRef.current?.focus());
       callbacksRef.current.onNotify('请核对同一份备注和下一节点，再点「保存并办结」；折叠不会丢失草稿');
       return;
     }
@@ -130,40 +196,49 @@ export function useDeadlineItemActions(
       });
     } catch (error) {
       setPanel('more');
+      window.requestAnimationFrame(() => nextDateRef.current?.focus());
       callbacksRef.current.onNotify(error instanceof Error ? error.message : String(error));
       return;
     }
     if (prepared.kind === 'review' || !prepared.payload) {
       setPanel('more');
+      window.requestAnimationFrame(() => nextDateRef.current?.focus());
       callbacksRef.current.onNotify(prepared.reason || '请核对办结内容');
       return;
     }
     const payloadWithoutOperation = { ...prepared.payload };
     const key = JSON.stringify(payloadWithoutOperation);
     if (completionOperationRef.current?.key !== key) {
-      completionOperationRef.current = { key, operationId: `complete:${crypto.randomUUID()}` };
+      completionOperationRef.current = {
+        key,
+        operationId: `complete:${crypto.randomUUID()}`,
+        nextRequested: Boolean(payloadWithoutOperation.next)
+      };
     }
     const operationId = completionOperationRef.current.operationId;
     await runBusy(withDrafts ? 'moreComplete' : 'complete', async () => {
       try {
         const response = await api.completeDeadline(deadline.id, { ...payloadWithoutOperation, operationId });
-        setPanel(null);
-        setResultDraft('');
-        setNextDraft({ title: '', eventDate: '' });
-        completionOperationRef.current = null;
-        callbacksRef.current.onNotify([
-          '已办结',
-          payloadWithoutOperation.result ? '备注已保存' : '',
-          response.next ? `已创建下一节点《${response.next.title}》` : ''
-        ].filter(Boolean).join('，'));
-        await callbacksRef.current.onChanged();
+        await acceptCompletionReceipt(response, operationId);
       } catch (error) {
-        await reportFailure('办结', error);
+        if (error instanceof ApiError && error.status === 400) {
+          setPanel('more');
+          if (error.field?.includes('eventDate')) window.requestAnimationFrame(() => nextDateRef.current?.focus());
+          callbacksRef.current.onNotify(`${error.message}${error.field ? `（字段 ${error.field}）` : ''}`);
+        } else if (shouldRefreshAfterDeadlineFailure(error)) {
+          await reportFailure('办结', error);
+        } else {
+          await verifyCompletion(operationId);
+        }
       }
     });
   };
 
   const submitReschedule = async () => {
+    if (shared || deadline.sourceKind === 'shared') {
+      callbacksRef.current.onNotify('共享节点日期和时间以案件总控为准，请在总控改期；本次未写入。');
+      return;
+    }
     if (!reschedule.date) {
       callbacksRef.current.onNotify('请选择新的日期');
       return;
@@ -197,19 +272,53 @@ export function useDeadlineItemActions(
     });
   };
 
-  const remove = async () => {
+  const openDeletePanel = async () => {
+    if (panel === 'delete') { setPanel(null); return; }
+    setPanel('delete');
+    setDeletePreview(null);
+    setDeletePreviewError('');
     await runBusy('delete', async () => {
       try {
-        const preview = shared ? null : await api.previewDeadlineDelete(deadline.id, deadline.updatedAt);
-        await api.deleteDeadline(deadline.id, {
-          expectedUpdatedAt: deadline.updatedAt,
-          ...(preview ? { confirmed: true, targetDigest: preview.targetDigest, confirmationToken: preview.confirmationToken } : {})
-        });
-        setPanel(null);
-        callbacksRef.current.onNotify(shared ? '已在工作台隐藏该共享待办，业务总控源文件未修改。' : '待办已删除，案卷文件未受影响。');
-        await callbacksRef.current.onChanged();
+        const preview = await api.previewDeadlineDelete(deadline.id, deadline.updatedAt);
+        if (preview.targets.length === 0) {
+          setDeletePreviewError('未读到可核对的删除对象，确认条已作废，请重读待办清单');
+          return;
+        }
+        setDeletePreview(preview);
       } catch (error) {
-        await reportFailure('删除', error);
+        setDeletePreviewError(deadlineActionFailureMessage('删除', error));
+      }
+    });
+  };
+
+  const remove = async () => {
+    if (!deletePreview) return;
+    let payload: ReturnType<typeof buildConfirmedDeadlineDelete>;
+    try {
+      payload = buildConfirmedDeadlineDelete(deletePreview, deadline.updatedAt);
+    } catch (error) {
+      setDeletePreview(null);
+      setDeletePreviewError(error instanceof Error ? error.message : String(error));
+      return;
+    }
+    await runBusy('delete', async () => {
+      try {
+        await api.deleteDeadline(deadline.id, payload);
+        setPanel(null);
+        setDeletePreview(null);
+        const message = shared ? '已在工作台隐藏该共享待办，业务总控源文件未修改。' : '待办已删除，案卷文件未受影响。';
+        try {
+          await callbacksRef.current.onChanged();
+          callbacksRef.current.onNotify(message);
+        } catch {
+          callbacksRef.current.onNotify(`${message}；列表未更新，请重试读取`);
+        }
+      } catch (error) {
+        setDeletePreview(null);
+        setDeletePreviewError(deadlineActionFailureMessage('删除', error));
+        if (shouldRefreshAfterDeadlineFailure(error)) {
+          try { await callbacksRef.current.onChanged(); } catch { /* 保留重新核对入口 */ }
+        }
       }
     });
   };
@@ -219,15 +328,26 @@ export function useDeadlineItemActions(
       try {
         await api.updateDeadline(deadline.id, { status: 'pending', expectedUpdatedAt: deadline.updatedAt });
         setPanel(null);
-        callbacksRef.current.onNotify('已恢复为待办，原日志和后续节点保留；过期日期未改，可另行改期');
-        await callbacksRef.current.onChanged();
+        const message = '已恢复为待办，原日志和后续节点保留；过期日期未改，可另行改期';
+        try {
+          await callbacksRef.current.onChanged();
+          callbacksRef.current.onNotify(message);
+        } catch {
+          callbacksRef.current.onNotify(`${message}；列表未更新，请重试读取`);
+        }
       } catch (error) {
+        if (!(error instanceof ApiError) || ![400, 401, 403, 404, 409].includes(error.status)) {
+          try { await callbacksRef.current.onChanged(); } catch { /* 恢复结果保留待核实 */ }
+          callbacksRef.current.onNotify('恢复结果待核实：已请求重读原节点，不会自动重发');
+          return;
+        }
         await reportFailure('恢复', error);
       }
     });
   };
 
   const pending = deadline.status === 'pending';
+  const hasCompletionDraft = Boolean(resultDraft.trim() || nextDraft.title.trim() || nextDraft.eventDate.trim());
   const iconButton = 'inline-flex h-7 w-7 items-center justify-center rounded-md border transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-45';
   const neutralButton = `${iconButton} border-slate-200 bg-white text-slate-500 hover:border-slate-300 hover:bg-slate-50 hover:text-[#17243a]`;
   const toggledButton = `${iconButton} border-[#e2bdc8] bg-[#f9edf0] text-[#9f1e3a]`;
@@ -258,8 +378,8 @@ export function useDeadlineItemActions(
             type="button"
             disabled={busy !== null}
             onClick={() => void complete(false)}
-            title="直接办结（无需填写具体情况）"
-            aria-label={`办结待办：${deadline.title}`}
+            title={hasCompletionDraft ? '核对并办结' : '直接办结（无需填写具体情况）'}
+            aria-label={`${hasCompletionDraft ? '核对并办结' : '办结待办'}：${deadline.title}`}
             data-deadline-action="complete"
             className="brand-primary inline-flex h-7 w-7 items-center justify-center cursor-pointer disabled:cursor-not-allowed"
           >
@@ -314,7 +434,7 @@ export function useDeadlineItemActions(
       <button
         type="button"
         disabled={busy !== null}
-        onClick={() => setPanel(panel === 'delete' ? null : 'delete')}
+        onClick={() => void openDeletePanel()}
         title="删除待办（需二次确认）"
         aria-label={`删除待办：${deadline.title}`}
         aria-pressed={panel === 'delete'}
@@ -330,6 +450,12 @@ export function useDeadlineItemActions(
 
   const panels = (
     <>
+      {completionVerification && (
+        <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-950">
+          <p>{completionVerification.message}</p>
+          <button type="button" disabled={busy !== null} onClick={() => void runBusy('complete', () => verifyCompletion(completionVerification.operationId))} className="mt-2 rounded border border-amber-300 bg-white px-2.5 py-1 cursor-pointer disabled:opacity-45">核实结果</button>
+        </div>
+      )}
       {pending && panel === 'reschedule' && (
         <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2.5 text-xs" data-deadline-panel="reschedule">
           <input
@@ -383,6 +509,7 @@ export function useDeadlineItemActions(
               className="rounded border border-slate-200 p-2 text-xs"
             />
             <input
+              ref={nextDateRef}
               aria-label="下一节点日期"
               type="date"
               value={nextDraft.eventDate}
@@ -390,6 +517,7 @@ export function useDeadlineItemActions(
               className="rounded border border-slate-200 p-2 text-xs"
             />
           </div>
+          {nextDraft.eventDate && <p className="text-[11px] text-slate-600">下一节点：{nextDraft.title.trim() || (/保全|续封/.test(deadline.eventType) ? '下一次保全到期' : '后续跟进')} · {nextDraft.eventDate}</p>}
           {/保全|续封/.test(deadline.eventType) && nextDraft.eventDate && <p className="text-[11px] text-slate-500">提前天数仅作工作台记录和查看。目前不保证桌面通知或定时推送，请另行安排提醒。</p>}
           <div className="flex justify-end gap-2">
             <button
@@ -401,6 +529,7 @@ export function useDeadlineItemActions(
               {busy === 'cancel' ? '取消中…' : '取消节点'}
             </button>
             <button
+              ref={moreCompleteButtonRef}
               type="button"
               disabled={busy !== null}
               onClick={() => void complete(true)}
@@ -432,14 +561,30 @@ export function useDeadlineItemActions(
               ? `确定从工作台隐藏“${deadline.title}”吗？业务总控源文件不会被修改。`
               : `确定删除“${deadline.title}”这条案件待办吗？案卷文件不会被删除。`}
           </p>
+          {deletePreviewError && (
+            <div role="alert" className="mt-2 rounded bg-white/70 p-2 text-[11px] text-rose-800">
+              <p>{deletePreviewError}</p>
+              <button type="button" disabled={busy !== null} onClick={() => { setPanel(null); window.requestAnimationFrame(() => void openDeletePanel()); }} className="mt-1 underline cursor-pointer">重新核对影响清单</button>
+            </div>
+          )}
+          {deletePreview && (
+            <div className="mt-2 rounded bg-white/70 p-2 text-[11px] text-rose-950">
+              <p className="font-medium">本次影响 {deletePreview.targets.length} 条记录：</p>
+              <ul className="mt-1 space-y-1">
+                {deletePreview.targets.map((target) => (
+                  <li key={target.id}>《{target.title}》 · {target.eventDate} {target.eventTime || ''} · {shared ? '仅从工作台隐藏，业务总控源文件不变' : '删除待办，案卷文件不会删除'}</li>
+                ))}
+              </ul>
+            </div>
+          )}
           <div className="mt-2 flex gap-2">
             <button
               type="button"
-              disabled={busy !== null}
+              disabled={busy !== null || !deletePreview}
               onClick={() => void remove()}
               className="cursor-pointer rounded-md bg-rose-700 px-2.5 py-1 text-[11px] font-medium text-white disabled:opacity-45"
             >
-              {busy === 'delete' ? '删除中…' : '确认删除'}
+              {busy === 'delete' && !deletePreview ? '读取影响…' : busy === 'delete' ? '删除中…' : '确认删除'}
             </button>
             <button
               type="button"

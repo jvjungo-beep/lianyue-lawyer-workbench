@@ -71,6 +71,12 @@ export const DashboardMiniCalendar: React.FC<DashboardMiniCalendarProps> = ({
     const timed = items.filter((entry) => entry.time);
     const untimed = items.filter((entry) => !entry.time);
     const label = selectedDateLabel(selectedDate);
+    const sourceStates = sources ? Object.values(sources).map((source) => source.state) : [];
+    const itemCountLabel = sourceStates.some((state) => state === 'idle' || state === 'loading')
+      ? '— 项安排'
+      : sourceStates.some((state) => state === 'error' || state === 'stale' || state === 'forbidden')
+        ? `已读取 ${items.length} 项安排`
+        : `${items.length} 项安排`;
     const renderEntry = (entry: ScheduleEntry) => (
       <button
         key={entry.id}
@@ -117,7 +123,7 @@ export const DashboardMiniCalendar: React.FC<DashboardMiniCalendarProps> = ({
           </button>
           <div className="mt-1.5 flex items-baseline justify-between gap-3">
             <h3 className="font-serif text-[19px] font-semibold text-[#17243a]">{label.date}</h3>
-            <span className="text-[10px] text-[#9a7d85]">{items.length} 项安排 · {logs.length} 条日志</span>
+            <span className="text-[10px] text-[#9a7d85]">{itemCountLabel} · {logs.length} 条日志</span>
           </div>
           <p className="mt-0.5 text-[10px] text-slate-400">{label.weekday}</p>
         </div>
@@ -130,7 +136,7 @@ export const DashboardMiniCalendar: React.FC<DashboardMiniCalendarProps> = ({
           )}
           <div className="mb-1.5 flex items-center justify-between">
             <h4 className="text-[10.5px] font-semibold text-[#5b4650]">当日全部事项</h4>
-            <span className="text-[9px] text-slate-400">开庭 / 保全到期 / 待办 / 团队任务</span>
+            <span className="text-[9px] text-slate-400">开庭 / 保全到期 / 待办 / 团队任务 / 未立项</span>
           </div>
           {items.length === 0 ? (
             <p role="status" className="rounded-lg border border-dashed border-[#eadde1] bg-white px-2 py-2.5 text-center text-[10.5px] text-slate-400">
@@ -276,7 +282,7 @@ export const DashboardMiniCalendar: React.FC<DashboardMiniCalendarProps> = ({
         </div>
       )}
       <div className="flex h-7 shrink-0 items-center justify-between border-t border-[#f0f2f5] px-2.5 text-[9px] text-slate-400">
-        <span className="inline-flex items-center gap-1"><i className="h-1 w-1 rounded-full bg-[#b42343]" />开庭 / 保全到期 / 待办 / 团队任务</span>
+        <span className="inline-flex items-center gap-1"><i className="h-1 w-1 rounded-full bg-[#b42343]" />开庭 / 保全到期 / 待办 / 团队任务 / 未立项</span>
         <span>点击日期或回车查看当天</span>
       </div>
     </section>

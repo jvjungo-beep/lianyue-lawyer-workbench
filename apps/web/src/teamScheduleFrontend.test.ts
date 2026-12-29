@@ -83,6 +83,7 @@ function renderSchedule(
   options: {
     initialErrorChannels?: ScheduleErrorChannels;
     initialFailedEvents?: Record<string, ScheduleFailedEvent>;
+    sources?: any;
   } = {}
 ): string {
   return renderToStaticMarkup(React.createElement(TeamSchedulePage, {
@@ -92,6 +93,7 @@ function renderSchedule(
     initialTeamOverview,
     initialErrorChannels: options.initialErrorChannels,
     initialFailedEvents: options.initialFailedEvents,
+    sources: options.sources,
     onBack: () => {},
     onEnterCase: () => {},
     onOpenTodoDocument: () => {},
@@ -282,4 +284,16 @@ test('v0.187 P2-4 待分配池中的未分配团队任务卡片提供显式改�
   const reassignButton = (card.match(/<button[^>]*>[\s\S]*?<\/button>/g) || []).find((button) => button.includes('改派')) || '';
   assert.match(reassignButton, />\s*改派\s*<\/button>/);
   assert.doesNotMatch(reassignButton, /disabled=""/);
+});
+
+test('排期详情后续团队刷新失败不会被初始 ready props 掩盖', () => {
+  const readySources = {
+    local: { state: 'ready' }, shared: { state: 'ready' }, standalone: { state: 'ready' }, team: { state: 'ready' }
+  };
+  const html = renderSchedule(makeOverview(), {
+    initialErrorChannels: { readError: '团队 503', operationError: '' },
+    sources: readySources
+  });
+  assert.match(html, /上次读取 .*，当前未更新/);
+  assert.match(html, /团队 503/);
 });

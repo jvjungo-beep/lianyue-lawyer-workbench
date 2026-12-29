@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CalendarClock, Check, GripVertical, RefreshCw, X } from 'lucide-react';
 import type { DeadlineParseResult, DeadlineRecord, NaturalDeadlineDraft } from '@litigation/shared';
 import { api } from '../api';
+import { deadlineDisplayStatus } from '../deadlineActions';
+import { businessDateOf } from '../scheduleProjection';
 import { DEADLINE_DRAG_MIME } from '../caseWorkspace';
 import { useDeadlineItemActions, type DeadlineRescheduleRequest } from './DeadlineItemActions';
 
@@ -250,6 +252,31 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({
     return deadlines.filter((d) => d.status === statusFilter);
   }, [deadlines, statusFilter]);
 
+  const statusFilterButtons = (
+    <div className="flex flex-wrap items-center gap-1.5" aria-label="待办状态筛选">
+      {([
+        ['all', `全部 (${counts.all})`],
+        ['pending', `待办 (${counts.pending})`],
+        ['done', `已办结 (${counts.done})`],
+        ['cancelled', `已取消 (${counts.cancelled})`]
+      ] as const).map(([key, label]) => (
+        <button
+          key={key}
+          type="button"
+          onClick={() => setStatusFilter(key)}
+          aria-pressed={statusFilter === key}
+          className={`rounded-md border px-2 py-0.5 text-[11px] cursor-pointer ${
+            statusFilter === key
+              ? 'border-[#e2bdc8] bg-[#f9edf0] font-medium text-[#9f1e3a]'
+              : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
+          }`}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+
   const containerClass = compactColumn
     ? 'flex h-full min-h-0 flex-col bg-white rounded-xl border border-slate-200 overflow-hidden'
     : embedded
@@ -287,27 +314,7 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({
               </button>
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {([
-              ['all', `全部 (${counts.all})`],
-              ['pending', `待办 (${counts.pending})`],
-              ['done', `已办结 (${counts.done})`],
-              ['cancelled', `已取消 (${counts.cancelled})`]
-            ] as const).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setStatusFilter(key)}
-                className={`rounded-md border px-2 py-0.5 text-[11px] cursor-pointer ${
-                  statusFilter === key
-                    ? 'border-[#e2bdc8] bg-[#f9edf0] font-medium text-[#9f1e3a]'
-                    : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          {statusFilterButtons}
         </header>
       )}
 
@@ -326,6 +333,8 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({
             </div>
           </div>
         )}
+
+        {!compactColumn && statusFilterButtons}
 
         {manual && (() => {
           const isAppealReceiptMode = manual.eventType === '上诉' && !manual.appealDirectDate;
@@ -563,8 +572,9 @@ const DeadlineCard: React.FC<DeadlineCardProps> = ({
   onOpenSource,
   onNotify
 }) => {
+  const displayStatus = deadlineDisplayStatus(d, businessDateOf(new Date().toISOString()) || todayLocalIso());
   const actions = useDeadlineItemActions(d, {
-    shared,
+    shared: shared || d.sourceKind === 'shared',
     converting,
     converted,
     onConvertToLog,
@@ -606,8 +616,8 @@ const DeadlineCard: React.FC<DeadlineCardProps> = ({
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5 flex-wrap">
               <span className="text-xs font-semibold text-slate-900 break-words leading-5">{d.title}</span>
-              <span className={`shrink-0 text-[10px] px-2 py-0.5 rounded ${d.status === 'pending' ? 'bg-amber-100 text-amber-800' : d.status === 'done' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-500'}`}>
-                {d.status === 'pending' ? '待办' : d.status === 'done' ? '已办结' : '已取消'}
+              <span className={`shrink-0 text-[10px] px-2 py-0.5 rounded ${displayStatus === '逾期' ? 'bg-rose-100 text-rose-700' : d.status === 'pending' ? 'bg-amber-100 text-amber-800' : d.status === 'done' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-500'}`}>
+                {displayStatus}
               </span>
               {converted && (
                 <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
@@ -617,7 +627,7 @@ const DeadlineCard: React.FC<DeadlineCardProps> = ({
             </div>
             <div className="text-[11px] text-slate-500 mt-1 flex items-center gap-2 flex-wrap">
               <span className="break-words">{d.eventType} · {d.eventDate}{d.eventTime ? ` ${d.eventTime}` : ''}{d.place ? ` · ${d.place}` : ''}</span>
-              {!!d.remindBeforeDays?.length && <span className="shrink-0 text-[10px] text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded" title="提前天数仅作工作台记录和查看。目前不保证桌面通知或定时推送，请另行安排提醒。">提前 {d.remindBeforeDays.join('、')} 天 · 仅记录，未承诺主动推送</span>}
+              {!!d.remindBeforeDays?.length && <span className="shrink-0 text-[10px] text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded" title="提前天数仅作工作台记录和查看。目前不保证桌面通知或定时推送，请另行安排提醒。">提前 {d.remindBeforeDays.join('、')} 天 · 提前天数仅作工作台记录和查看。目前不保证桌面通知或定时推送，请另行安排提醒。</span>}
             </div>
           </div>
         </div>

@@ -6,6 +6,30 @@ export function validDeadlineDate(value: string): boolean {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
+export interface DeadlineCompletionReceipt {
+  completed?: DeadlineRecord;
+  next?: DeadlineRecord;
+  operationId?: string;
+  state?: 'committed' | 'partial' | 'unknown' | 'running' | string;
+  replayed?: boolean;
+}
+
+export function isDeadlineCompletionReceiptVerified(receipt: DeadlineCompletionReceipt, deadlineId: string): boolean {
+  return receipt.completed?.id === deadlineId && receipt.completed.status === 'done';
+}
+
+export function deadlineCompletionReceiptMessage(receipt: DeadlineCompletionReceipt, hasResult: boolean): string {
+  if (receipt.state === 'partial') return '当前项已办结，下一节点待到总控核实';
+  if (receipt.state === 'unknown' || receipt.state === 'running') {
+    return `办结结果待核实，请按操作号 ${receipt.operationId || '待核对'} 查询；不会自动重发`;
+  }
+  return [
+    '已办结',
+    hasResult ? '备注已保存' : '',
+    receipt.next ? `已创建下一节点《${receipt.next.title}》` : ''
+  ].filter(Boolean).join('，');
+}
+
 export function buildDeadlineCompletion(input: {
   deadline: DeadlineRecord;
   result: string;

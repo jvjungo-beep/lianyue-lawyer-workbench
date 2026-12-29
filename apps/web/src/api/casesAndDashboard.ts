@@ -304,6 +304,10 @@ export const casesAndDashboardApi = {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
   }),
+  getDeadlineCompletion: (deadlineId: string, operationId: string) =>
+    req<{ completed?: DeadlineRecord; next?: DeadlineRecord; operationId: string; state?: string }>(
+      `/api/deadlines/${encodeURIComponent(deadlineId)}/completions/${encodeURIComponent(operationId)}`
+    ),
   listBusinessControlSources: () =>
     req<{ sources: BusinessControlSourceInfo[] }>('/api/sync/business-control/sources'),
   previewBusinessControlSync: (payload: { sourcePath: string; caseOverrides?: Record<string, string>; includePast?: boolean }) =>

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { CalendarClock, Check, ChevronDown, ClipboardList, FilePenLine, FileSpreadsheet, FolderSync, Loader2, MessageCircle, RefreshCw, ScanSearch, Trash2 } from 'lucide-react';
+import { ChevronDown, ClipboardList, FilePenLine, FileSpreadsheet, FolderSync, Loader2, MessageCircle, RefreshCw, ScanSearch } from 'lucide-react';
 import type { BulkDismissResult, CaseLogEntry, CaseSummary, DashboardData, DeadlineRecord, StandaloneTodoRecord, TeamTodoOverview } from '@litigation/shared';
 import { ApiError, api } from '../api';
 import { contractReviewFileError } from '../contractReviewEntry';
@@ -19,7 +19,7 @@ import { ToLogConfirmDialog } from './ToLogConfirmDialog';
 import { useWorkAuthor } from '../workAuthor';
 import { getDashboardScheduleItems } from '../scheduleCalendar';
 import { businessDateOf, getSameDayGroups, getTimeOverlapGroups, projectSchedule, type ScheduleEntry } from '../scheduleProjection';
-import { deriveScheduleSources, scheduleSourceNotice } from '../scheduleSources';
+import { deriveScheduleSources, filterDashboardDeadlinesForSources, scheduleSourceNotice } from '../scheduleSources';
 import { StandaloneTodoActions } from './StandaloneTodoActions';
 
 import type { LegacyCaseWorkspaceTab } from '../caseWorkspace';
@@ -59,12 +59,6 @@ interface TodayDashboardProps {
     checkedAt: string;
   }>;
 }
-
-type ScheduleDeleteTarget = {
-  id: string;
-  title: string;
-  expectedUpdatedAt: string;
-};
 
 function tagForDeadline(item: DeadlineRecord, today: string) {
   if (today && item.eventDate && item.eventDate < today) return { label: '逾期', cls: 'bg-rose-50 text-rose-700' };
@@ -177,9 +171,13 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [teamOverview, setTeamOverview] = useState<TeamTodoOverview | null>(null);
+  const [teamLoading, setTeamLoading] = useState(true);
   const [teamError, setTeamError] = useState('');
+  const [dashboardErrorStatus, setDashboardErrorStatus] = useState<number>();
+  const [teamErrorStatus, setTeamErrorStatus] = useState<number>();
   const [dashboardUpdatedAt, setDashboardUpdatedAt] = useState('');
   const [teamUpdatedAt, setTeamUpdatedAt] = useState('');
+  const dashboardReadSeq = useRef(0);
   const [syncOpen, setSyncOpen] = useState(false);
   const [syncNotice, setSyncNotice] = useState('');
   const [pendingReviewOpen, setPendingReviewOpen] = useState(false);
@@ -214,11 +212,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   const [logLoadingId, setLogLoadingId] = useState<string | null>(null);
   const [convertedDeadlineIds, setConvertedDeadlineIds] = useState<Set<string>>(new Set());
   const logRequestSeq = useRef(0);
-  const [deleteTarget, setDeleteTarget] = useState<ScheduleDeleteTarget | null>(null);
-  const [standalonePostpone, setStandalonePostpone] = useState<{ todo: StandaloneTodoRecord; eventDate: string } | null>(null);
   const [miniStandalone, setMiniStandalone] = useState<StandaloneTodoRecord | null>(null);
-  const [mutatingId, setMutatingId] = useState('');
-  const mutationLock = useRef(false);
   const [operationError, setOperationError] = useState('');
   const [operationMessage, setOperationMessage] = useState('');
   const caseMap = useMemo(() => new Map(cases.map((item) => [item.id, item.name])), [cases]);
@@ -226,30 +220,51 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   const activeCaseCount = useMemo(() => filterMainCaseListByStatus(cases, 'active').length, [cases]);
 
   const load = async () => {
+    const requestSeq = ++dashboardReadSeq.current;
     setLoading(true);
-    setError('');
-    // 同一查询时点拉取两份来源，供统一投影使用。
-    const startedAt = new Date().toISOString();
+    setTeamLoading(true);
     const [dashboardResult, teamResult] = await Promise.allSettled([
       api.getDashboard(),
       api.getTeamTodoOverview()
     ]);
+    if (requestSeq !== dashboardReadSeq.current) return;
     if (dashboardResult.status === 'fulfilled') {
       setData(dashboardResult.value);
-      setDashboardUpdatedAt(startedAt);
+      setDashboardUpdatedAt(new Date().toISOString());
+      setError('');
+      setDashboardErrorStatus(undefined);
     } else {
-      setError(dashboardResult.reason instanceof Error ? dashboardResult.reason.message : String(dashboardResult.reason));
+      const reason = dashboardResult.reason;
+      const status = reason instanceof ApiError ? reason.status : undefined;
+      if (status === 401 || status === 403) {
+        setData(null);
+        setDashboardUpdatedAt('');
+      }
+      setDashboardErrorStatus(status);
+      setError(reason instanceof Error ? reason.message : String(reason));
     }
     if (teamResult.status === 'fulfilled') {
       setTeamOverview(teamResult.value);
-      setTeamUpdatedAt(startedAt);
+      setTeamUpdatedAt(new Date().toISOString());
       setTeamError('');
+      setTeamErrorStatus(undefined);
     } else {
-      setTeamError(teamResult.reason instanceof Error ? teamResult.reason.message : String(teamResult.reason));
+      const reason = teamResult.reason;
+      const status = reason instanceof ApiError ? reason.status : undefined;
+      if (status === 401 || status === 403) {
+        setTeamOverview(null);
+        setTeamUpdatedAt('');
+      }
+      setTeamErrorStatus(status);
+      setTeamError(reason instanceof Error ? reason.message : String(reason));
     }
     setLoading(false);
+    setTeamLoading(false);
   };
-  useEffect(() => { void load(); }, [dashboardRefreshKey]);
+  useEffect(() => {
+    void load();
+    return () => { dashboardReadSeq.current += 1; };
+  }, [dashboardRefreshKey]);
 
   const handleManualAutoReconcile = async () => {
     if (manualScanRunning) return;
@@ -310,42 +325,6 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
     };
   }, [selectedCalendarDate, dashboardRefreshKey]);
 
-  const runScheduleMutation = async (id: string, successMessage: string, action: () => Promise<unknown>) => {
-    if (mutationLock.current) return;
-    mutationLock.current = true;
-    setMutatingId(id);
-    setOperationError('');
-    setOperationMessage('');
-    try {
-      await action();
-      setDeleteTarget((current) => current?.id === id ? null : current);
-      setStandalonePostpone((current) => current?.todo.id === id ? null : current);
-      await load();
-      setOperationMessage(successMessage);
-    } catch (err) {
-      if (err instanceof ApiError && (err.status === 409 || err.status === 404)) {
-        await load();
-        setOperationError(err.status === 409 ? '该事项已在其他页面变更，已刷新清单，请重新核对后再操作。' : '该事项已不存在，已刷新清单。');
-      } else {
-        setOperationError(`操作失败：${err instanceof Error ? err.message : String(err)}`);
-      }
-    } finally {
-      mutationLock.current = false;
-      setMutatingId('');
-    }
-  };
-
-  const completeStandaloneTodo = async (todo: StandaloneTodoRecord) => {
-    await runScheduleMutation(todo.id, '未立项待办已完成。', () => api.completeStandaloneTodo(todo.id, todo.updatedAt));
-  };
-
-  const removeScheduleItem = async () => {
-    const target = deleteTarget;
-    if (!target || mutationLock.current) return;
-    await runScheduleMutation(target.id, '已删除未立项提醒；收件箱原件未删除。', () =>
-      api.deleteStandaloneTodo(target.id, target.expectedUpdatedAt));
-  };
-
   const openDeadlineToLog = async (deadline: DeadlineRecord) => {
     const seq = ++logRequestSeq.current;
     const caseId = deadline.caseId;
@@ -375,39 +354,55 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
     }
   };
 
-  const today = data?.today || '';
-  const todayItems = data ? (data.upcomingDeadlines || []).filter((item) => item.eventDate === today) : [];
-  const futureItems = data ? (data.upcomingDeadlines || []).filter((item) => item.eventDate > today) : [];
-  const backlog = getOverduePendingItems(data?.overdueItems || [], today);
-  const standaloneTodos = data?.standaloneTodos || [];
+  const [businessToday, setBusinessToday] = useState(() => businessDateOf(new Date().toISOString()) || '');
+  useEffect(() => {
+    const updateBusinessDay = () => setBusinessToday(businessDateOf(new Date().toISOString()) || '');
+    const onVisibility = () => { if (!document.hidden) updateBusinessDay(); };
+    document.addEventListener('visibilitychange', onVisibility);
+    const timer = window.setInterval(updateBusinessDay, 60000);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  const today = businessToday || data?.today || '';
   // 统一投影：首页月历、摘要与团队排期共用，ID 集合一致。
   const sources = useMemo(() => deriveScheduleSources({
-    dashboard: data, dashboardError: error, dashboardLoading: loading, dashboardUpdatedAt,
-    team: teamOverview, teamError, teamLoading, teamUpdatedAt
-  }), [data, error, loading, dashboardUpdatedAt, teamOverview, teamError, teamLoading, teamUpdatedAt]);
+    dashboard: data, dashboardError: error, dashboardErrorStatus, dashboardLoading: loading, dashboardUpdatedAt,
+    team: teamOverview, teamError, teamErrorStatus, teamLoading, teamUpdatedAt
+  }), [data, error, dashboardErrorStatus, loading, dashboardUpdatedAt, teamOverview, teamError, teamErrorStatus, teamLoading, teamUpdatedAt]);
+  const scheduleDeadlines = useMemo(
+    () => filterDashboardDeadlinesForSources(getDashboardScheduleItems(data), sources),
+    [data, sources.shared.state]
+  );
+  const todayItems = scheduleDeadlines.filter((item) => item.eventDate === today);
+  const futureItems = scheduleDeadlines.filter((item) => item.eventDate > today);
+  const backlog = getOverduePendingItems(scheduleDeadlines, today);
+  const standaloneTodos = sources.standalone.state === 'forbidden' ? [] : data?.standaloneTodos || [];
   const schedule = useMemo(() => projectSchedule({
-    deadlines: getDashboardScheduleItems(data),
-    teamTodos: teamOverview?.activeItems || [],
+    deadlines: scheduleDeadlines,
+    teamTodos: sources.team.state === 'forbidden' ? [] : teamOverview?.activeItems || [],
     standaloneTodos,
     members: teamOverview?.members || [],
     caseMap,
     today,
     deadlineStatus: {
-      ok: sources.local.state === 'ready' && (sources.shared.state === 'ready' || sources.shared.state === 'not_configured'),
-      error: sources.shared.state === 'forbidden' ? '共享台账未授权或登录已过期' : sources.shared.state === 'error' ? '共享台账未载入' : sources.local.state === 'error' ? '本地日程读取失败' : undefined,
+      ok: !['error', 'forbidden', 'stale'].includes(sources.local.state) && !['error', 'forbidden', 'stale'].includes(sources.shared.state),
+      error: sources.shared.state === 'forbidden' ? '共享台账未授权或登录已过期' : ['error', 'stale'].includes(sources.shared.state) ? '共享台账未载入' : ['error', 'stale'].includes(sources.local.state) ? '本地日程读取失败' : undefined,
       updatedAt: dashboardUpdatedAt || undefined
     },
     teamStatus: {
-      ok: sources.team.state === 'ready' || sources.team.state === 'not_configured',
-      error: sources.team.state === 'error' ? (teamError || '团队任务读取失败') : undefined,
+      ok: !['error', 'forbidden', 'stale'].includes(sources.team.state),
+      error: ['error', 'stale', 'forbidden'].includes(sources.team.state) ? (teamError || '团队任务读取失败') : undefined,
       updatedAt: teamUpdatedAt || undefined
     },
     standaloneStatus: {
-      ok: sources.standalone.state === 'ready',
-      error: sources.standalone.state === 'error' ? '未立项日程读取失败' : undefined,
+      ok: !['error', 'forbidden', 'stale'].includes(sources.standalone.state),
+      error: ['error', 'stale', 'forbidden'].includes(sources.standalone.state) ? '未立项日程读取失败' : undefined,
       updatedAt: dashboardUpdatedAt || undefined
     }
-  }), [data, teamOverview, caseMap, today, sources, dashboardUpdatedAt, teamUpdatedAt, teamError]);
+  }), [scheduleDeadlines, standaloneTodos, teamOverview, caseMap, today, sources, dashboardUpdatedAt, teamUpdatedAt, teamError]);
   const sameDayGroups = useMemo(() => getSameDayGroups(schedule), [schedule]);
   const timeOverlapGroups = useMemo(() => getTimeOverlapGroups(schedule), [schedule]);
   const sameDay = sameDayGroups;
@@ -494,10 +489,17 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
               </button>
               <button
                 type="button"
+                onClick={() => setScheduleDetailOpen(true)}
+                className="cursor-pointer hover:text-[#17243a]"
+              >
+                今日安排<strong className="ml-1 font-semibold text-[#17243a] tabular-nums">{loading && !data ? '—' : schedule.hasGap ? `已读取 ${todayEntryCount} 项` : todayEntryCount}</strong>
+              </button>
+              <button
+                type="button"
                 onClick={() => setScheduleTab('recent')}
                 className="cursor-pointer hover:text-[#17243a]"
               >
-                逾期待办<strong className={`ml-1 font-semibold tabular-nums ${backlog.length > 0 ? 'text-[#b42343]' : 'text-[#17243a]'}`}>{data && !error ? backlog.length : '—'}</strong>
+                案件逾期<strong className={`ml-1 font-semibold tabular-nums ${backlog.length > 0 ? 'text-[#b42343]' : 'text-[#17243a]'}`}>{data && !error ? backlog.length : '—'}</strong>
               </button>
               <button
                 type="button"
@@ -507,7 +509,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                 }}
                 className="cursor-pointer hover:text-[#17243a]"
               >
-                同日多项 / 同一时刻<strong className={`ml-1 font-semibold tabular-nums ${(sameDay.length + timeOverlapGroups.length) > 0 ? 'text-[#b42343]' : 'text-[#17243a]'}`}>{data && !error ? `${sameDay.length} 天 / ${timeOverlapGroups.length} 组` : '—'}</strong>
+                同日多项 / 同一时刻<strong className={`ml-1 font-semibold tabular-nums ${(sameDay.length + timeOverlapGroups.length) > 0 ? 'text-[#b42343]' : 'text-[#17243a]'}`}>{data ? `${sameDay.length} 天 / ${timeOverlapGroups.length} 组${error ? '（旧）' : ''}` : '—'}</strong>
               </button>
             </div>
           </div>
@@ -621,10 +623,12 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
           </div>
         )}
         {error && <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{error}</div>}
-        {schedule.gapNotices.length > 0 && (
-          <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+        {(schedule.gapNotices.length > 0 || scheduleSourceNotice(sources)) && (
+          <div role={loading && !data ? 'status' : 'alert'} className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+            {scheduleSourceNotice(sources) && <div>{scheduleSourceNotice(sources)}</div>}
             {schedule.gapNotices.map((notice) => <div key={notice}>{notice}</div>)}
-            <div className="mt-1 text-[11px]">存在来源缺口，不能据此认定“今天没有安排”。</div>
+            {!loading && <div className="mt-1 text-[11px]">存在来源缺口，不能据此认定“今天没有安排”。</div>}
+            <button type="button" onClick={() => void load()} className="mt-1.5 rounded border border-amber-300 bg-white px-2 py-1 text-[11px] cursor-pointer">重试读取</button>
           </div>
         )}
         {sameDayGroups.length > 0 && (
@@ -661,7 +665,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
             ))}
           </section>
         )}
-        {data?.sharedWarning && <p className="text-xs text-amber-800">共享节点未载入 · {data.sharedWarning}</p>}
+        {data?.sharedWarning && <p className="text-xs text-amber-800">共享节点未载入，以下仅为已读取的安排。</p>}
 
         {/* 模块 4 方案 B 的首页快捷拖入卡片：点击进入顶栏合同审查主视图；拖入 .docx 则带入主视图待提交。 */}
         {onOpenContractReview && (
@@ -761,6 +765,8 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
               <StandaloneTodoActions
                 todo={miniStandalone}
                 onChanged={async () => { await load(); setMiniStandalone(null); }}
+                onRefresh={load}
+                onNotify={setOperationMessage}
                 onOpenDocument={miniStandalone.source === 'intake' && miniStandalone.sourceIntakeId ? () => { const id = miniStandalone.sourceIntakeId!; setMiniStandalone(null); onOpenIntakeItem(id); } : undefined}
                 onError={setOperationError}
               />
@@ -860,85 +866,18 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                           <div className="min-w-0 flex-1">
                             <div className="truncate text-[13px] font-medium text-[#17243a]">{todo.title}</div>
                             <div className="mt-0.5 truncate text-[11.5px] text-slate-400">{todo.notes || '尚未关联到正式案件'}</div>
-                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                              {todo.source === 'intake' && todo.sourceIntakeId && (
-                                <button
-                                  type="button"
-                                  onClick={() => setTodoDocument(todo)}
-                                  className="rounded-md border border-[#e7c9d2] bg-[#fdf6f8] px-2 py-1 text-[11px] font-medium text-[#9f1e3a] hover:bg-[#f9edf0] cursor-pointer"
-                                >
-                                  归档
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                aria-label={`完成未立项待办：${todo.title}`}
-                                disabled={Boolean(mutatingId)}
-                                onClick={() => void completeStandaloneTodo(todo)}
-                                className="flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100 cursor-pointer disabled:opacity-45"
-                              >
-                                <Check className="h-3 w-3" />完成
-                              </button>
-                              <button
-                                type="button"
-                                aria-label={`延期未立项待办：${todo.title}`}
-                                disabled={Boolean(mutatingId)}
-                                onClick={() => {
-                                  setDeleteTarget(null);
-                                  setStandalonePostpone({ todo, eventDate: todo.eventDate });
-                                }}
-                                className="flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 cursor-pointer disabled:opacity-45"
-                              >
-                                <CalendarClock className="h-3 w-3" />延期
-                              </button>
-                              <button
-                                type="button"
-                                aria-label={`删除未立项待办：${todo.title}`}
-                                disabled={Boolean(mutatingId)}
-                                onClick={() => {
-                                  setStandalonePostpone(null);
-                                  setDeleteTarget({ id: todo.id, title: todo.title, expectedUpdatedAt: todo.updatedAt });
-                                }}
-                                className="flex items-center gap-1 rounded-md border border-rose-200 bg-white px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 cursor-pointer disabled:opacity-45"
-                              >
-                                <Trash2 className="h-3 w-3" />删除
-                              </button>
+                            <div className="mt-1.5">
+                              <StandaloneTodoActions
+                                todo={todo}
+                                onChanged={load}
+                                onRefresh={load}
+                                onNotify={setOperationMessage}
+                                onOpenDocument={todo.source === 'intake' && todo.sourceIntakeId ? () => setTodoDocument(todo) : undefined}
+                                onError={setOperationError}
+                              />
                             </div>
                           </div>
                         </div>
-                        {standalonePostpone?.todo.id === todo.id && (
-                          <form
-                            className="ml-[66px] mt-2 flex items-end gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5"
-                            onSubmit={(event) => {
-                              event.preventDefault();
-                              const draft = standalonePostpone;
-                              if (!draft.eventDate) return;
-                              void runScheduleMutation(todo.id, `已延期至 ${draft.eventDate}。`, () =>
-                                api.rescheduleStandaloneTodo(todo.id, draft.eventDate, draft.todo.updatedAt));
-                            }}
-                          >
-                            <label className="min-w-0 flex-1 text-[11px] text-slate-600">选择明确的新日期
-                              <input
-                                type="date"
-                                aria-label={`未立项待办新日期：${todo.title}`}
-                                value={standalonePostpone.eventDate}
-                                onChange={(event) => setStandalonePostpone((current) => current ? { ...current, eventDate: event.target.value } : current)}
-                                className="field-control mt-1 w-full px-2 py-1 text-xs"
-                              />
-                            </label>
-                            <button type="submit" disabled={Boolean(mutatingId) || !standalonePostpone.eventDate} className="brand-primary px-2.5 py-1.5 text-[11px] text-white cursor-pointer disabled:opacity-45">保存日期</button>
-                            <button type="button" disabled={Boolean(mutatingId)} onClick={() => setStandalonePostpone(null)} className="btn-secondary px-2.5 py-1.5 text-[11px] cursor-pointer disabled:opacity-45">取消</button>
-                          </form>
-                        )}
-                        {deleteTarget?.id === todo.id && (
-                          <div className="ml-[66px] mt-2 rounded-lg border border-rose-200 bg-rose-50 p-2.5" aria-label={`确认删除未立项待办：${todo.title}`}>
-                            <p className="text-[11px] leading-5 text-rose-900">确认删除未立项提醒《{deleteTarget.title}》（{todo.eventDate}）？收件箱原件不会删除；保留取消记录以防止重复导入。</p>
-                            <div className="mt-2 flex gap-2">
-                              <button type="button" disabled={Boolean(mutatingId)} onClick={() => void removeScheduleItem()} className="rounded-md bg-rose-700 px-2.5 py-1 text-[11px] font-medium text-white cursor-pointer disabled:opacity-45">确认删除</button>
-                              <button type="button" disabled={Boolean(mutatingId)} onClick={() => setDeleteTarget(null)} className="btn-secondary px-2.5 py-1 text-[11px] cursor-pointer disabled:opacity-45">保留提醒</button>
-                            </div>
-                          </div>
-                        )}
                       </div>
                     );
                   }

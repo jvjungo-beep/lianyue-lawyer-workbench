@@ -82,6 +82,9 @@ const apiHeaders = { 'Content-Type': 'application/json', 'X-Litigation-Workbench
 let csrfHeaders: Record<string, string> = {};
 let taskId = '';
 let cancelRequests = 0;
+let standaloneDeleteRequests = 0;
+let pendingIntakeReads = 0;
+let stagedIntakeReads = 0;
 let chatPosts = 0;
 
 async function enterCase(page: Page, caseName: string): Promise<void> {
@@ -108,6 +111,9 @@ async function run(): Promise<void> {
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('request', (request) => {
     if (/\/api\/tasks\/[^/]+\/cancel$/.test(request.url())) cancelRequests += 1;
+    if (/\/api\/standalone-todos\/[^/]+$/.test(request.url()) && request.method() === 'DELETE') standaloneDeleteRequests += 1;
+    if (/\/api\/intake\/operations\/pending$/.test(request.url()) && request.method() === 'GET') pendingIntakeReads += 1;
+    if (/\/api\/intake\/staged$/.test(request.url()) && request.method() === 'GET') stagedIntakeReads += 1;
     if (/\/api\/cases\/[^/]+\/chat$/.test(request.url()) && request.method() === 'POST') chatPosts += 1;
   });
   const ticket = resetWorkbenchSessionForTest(`ux-remediation-${crypto.randomUUID()}`);
@@ -204,10 +210,11 @@ async function run(): Promise<void> {
     await page.getByText('未立项事项 7', { exact: true }).waitFor();
     await page.getByRole('button', { name: '删除未立项待办：未立项事项 7', exact: true }).click();
     await page.getByText(/确认删除未立项提醒/).waitFor();
-    assert.equal(cancelRequests, 0);
+    assert.equal(standaloneDeleteRequests, 0);
     await page.getByRole('button', { name: '确认删除', exact: true }).click();
     await page.getByText(/已删除未立项提醒/).waitFor();
-    await page.getByRole('button', { name: '延期未立项待办：未立项事项 6', exact: true }).click();
+    assert.equal(standaloneDeleteRequests, 1);
+    await page.getByRole('button', { name: '改期未立项待办：未立项事项 6', exact: true }).click();
     const date = page.getByLabel('未立项待办新日期：未立项事项 6', { exact: true });
     await date.fill('2027-01-06');
     await page.getByRole('button', { name: '保存日期', exact: true }).click();
@@ -215,32 +222,54 @@ async function run(): Promise<void> {
     await page.screenshot({ path: path.join(evidenceRoot, 'C1-standalone.png'), fullPage: true });
     record('C1', 'passed', '七条完整展开，第六条改期、第七条二次确认删除');
 
+    await page.locator('[data-schedule-date="2026-12-29"]').click();
+    await page.getByRole('button', { name: '打开事项：未立项 未立项事项 1', exact: true }).click();
+    await page.getByRole('dialog', { name: '未立项待办：未立项事项 1', exact: true }).waitFor();
+    await page.getByRole('button', { name: '关闭未立项详情', exact: true }).click();
+    await page.getByRole('button', { name: '查看详情 →', exact: true }).click();
+    await page.getByRole('tab', { name: '月历视图', exact: true }).click();
+    const monthStandalone = page.locator('button').filter({ hasText: '09:00 · 未立项 · 未立项事项 1' });
+    assert.ok(await monthStandalone.count());
+    await monthStandalone.last().click();
+    await page.getByRole('dialog', { name: '未立项待办：未立项事项 1', exact: true }).waitFor();
+    await page.getByRole('button', { name: '关闭未立项详情', exact: true }).click();
+    await page.getByRole('button', { name: '返回工作台', exact: true }).click();
+    record('06', 'passed', '迷你月历与月视图的未立项条目均可打开统一操作详情');
+
     await page.route('**/api/intake/operations/pending', async (route) => {
       await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ code: 'INTAKE_PENDING_UNAVAILABLE', error: '模拟读取失败' }) });
     });
     await page.getByRole('button', { name: /收材料|收件箱/ }).first().click();
     await page.getByText('读取失败，暂不能判断是否有待补办', { exact: false }).waitFor();
     await page.unroute('**/api/intake/operations/pending');
+    const pendingBeforeRetry = pendingIntakeReads;
+    const stagedBeforeRetry = stagedIntakeReads;
     await page.getByRole('button', { name: '重新读取', exact: true }).click();
     await page.getByText('暂无待补办记录', { exact: true }).waitFor();
+    assert.equal(pendingIntakeReads, pendingBeforeRetry + 1);
+    assert.equal(stagedIntakeReads, stagedBeforeRetry);
     await page.getByTitle('关闭收件箱').click();
-    record('D1-intake', 'passed', '待补办失败与空列表分开，重试只读');
+    record('D1-intake', 'passed', `待补办失败与空列表分开；重试 pending +1、staged +${stagedIntakeReads - stagedBeforeRetry}`);
 
-    const deadline = createDeadline({ caseId: caseB, eventType: '其他', title: '危险操作合成节点', eventDate: '2026-12-29' });
-    let approvalId = '';
-    try {
-      await withAgentApproval({ tool: 'delete_deadline', sessionKind: 'mcp', sessionKey: caseB, args: { deadlineId: deadline.id, expectedUpdatedAt: deadline.updatedAt } });
-    } catch (error) {
-      approvalId = String((error as { approvalId?: string }).approvalId || '');
+    if (process.env.UX_LANE4_ONLY === '1') {
+      record('D1-approval', 'untested', 'Lane 4 定向运行；审批中心属于其他 lane');
+    } else {
+      const deadline = createDeadline({ caseId: caseB, eventType: '其他', title: '危险操作合成节点', eventDate: '2026-12-29' });
+      let approvalId = '';
+      try {
+        await withAgentApproval({ tool: 'delete_deadline', sessionKind: 'mcp', sessionKey: caseB, args: { deadlineId: deadline.id, expectedUpdatedAt: deadline.updatedAt } });
+      } catch (error) {
+        approvalId = String((error as { approvalId?: string }).approvalId || '');
+      }
+      assert.ok(approvalId);
+      await page.getByRole('button', { name: /审批/ }).first().click();
+      await page.getByRole('button', { name: '核对对象', exact: true }).click();
+      await page.getByText(/危险操作合成节点/).waitFor();
+      await page.getByRole('button', { name: '确认执行 1 项', exact: true }).click();
+      await page.getByText(/已确认并执行/).waitFor();
+      record('D1-approval', 'passed', '对象快照、二次确认、单次执行完成');
+      await page.getByRole('button', { name: '关闭审批中心', exact: true }).click();
     }
-    assert.ok(approvalId);
-    await page.getByRole('button', { name: /审批/ }).first().click();
-    await page.getByRole('button', { name: '核对对象', exact: true }).click();
-    await page.getByText(/危险操作合成节点/).waitFor();
-    await page.getByRole('button', { name: '确认执行 1 项', exact: true }).click();
-    await page.getByText(/已确认并执行/).waitFor();
-    record('D1-approval', 'passed', '对象快照、二次确认、单次执行完成');
-    await page.getByRole('button', { name: '关闭审批中心', exact: true }).click();
 
     await page.route('**/api/dashboard', async (route) => {
       const response = await route.fetch();
@@ -276,6 +305,11 @@ async function run(): Promise<void> {
     await page.getByText(/提前天数仅作工作台记录和查看。目前不保证桌面通知或定时推送/).waitFor();
     await page.getByRole('button', { name: '取消', exact: true }).last().click();
     record('27a', 'passed', '编辑弹窗可见“仅记录，未承诺主动推送”，未申请通知权限');
+    if (process.env.UX_LANE4_ONLY === '1') {
+      record('03/08/19', 'untested', 'Lane 4 定向运行；文档、证据与建案向导属于其他 lane');
+      assert.deepEqual(errors, []);
+      return;
+    }
 
     await page.getByRole('button', { name: '工作台', exact: true }).first().click();
     await page.getByRole('button', { name: '添加案件', exact: true }).click();

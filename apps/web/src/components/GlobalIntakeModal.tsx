@@ -24,7 +24,7 @@ import {
   type SuggestedNewCaseInfo
 } from '@litigation/shared';
 import { api } from '../api';
-import { beginIntakePendingRead, createIntakePendingState, failIntakePendingRead, succeedIntakePendingRead } from '../intakePendingState';
+import { beginIntakePendingRead, createIntakePendingState, failIntakePendingRead, nextIntakePendingRequestSeq, succeedIntakePendingRead } from '../intakePendingState';
 import { getMainCaseListEligibleCases } from '../mainCaseList';
 import { SearchableCaseSelect } from './SearchableCaseSelect';
 
@@ -181,9 +181,9 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [overrides, setOverrides] = useState<Record<string, ItemOverride>>({});
   const [commitSummary, setCommitSummary] = useState<IntakeResult[] | null>(null);
-  const [pendingOperations, setPendingOperations] = useState<PendingIntakeOperation[]>([]);
   const [pendingState, setPendingState] = useState(() => createIntakePendingState<PendingIntakeOperation>());
   const [pendingAttempt, setPendingAttempt] = useState(0);
+  const pendingSeqRef = useRef(0);
   /** 同一归档选择的冻结操作号：重试沿用原号，目标/选择变化才换新号。 */
   const commitOperationsRef = useRef<Map<string, string>>(loadStoredCommitOperations());
 
@@ -347,16 +347,6 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
     const controller = new AbortController();
     setRestoring(true);
     setRestoreError('');
-    const pendingSeq = pendingState.requestSeq + 1;
-    setPendingState((current) => beginIntakePendingRead(current, pendingSeq));
-    void api.listPendingIntakeOperations(controller.signal).then((res) => {
-      if (controller.signal.aborted) return;
-      const operations = res.operations as PendingIntakeOperation[];
-      setPendingOperations(operations);
-      setPendingState((current) => succeedIntakePendingRead(current, pendingSeq, operations, res.unreadableCount || 0, new Date().toISOString()));
-    }).catch((error) => {
-      if (!controller.signal.aborted) setPendingState((current) => failIntakePendingRead(current, pendingSeq, error));
-    });
     void api.listStagedIntake(controller.signal).then(async (res) => {
       if (controller.signal.aborted) return;
       initOverridesForItems(res.items, false, new Set(res.todoAddedIds));
@@ -375,7 +365,43 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
       if (!controller.signal.aborted) setRestoring(false);
     });
     return () => controller.abort();
-  }, [open, restoreAttempt, pendingAttempt, initOverridesForItems]);
+  }, [open, restoreAttempt, initOverridesForItems]);
+
+  useEffect(() => {
+    if (!open) {
+      pendingSeqRef.current += 1;
+      return;
+    }
+    let disposed = false;
+    let controller: AbortController | null = null;
+    const readPending = () => {
+      controller?.abort();
+      controller = new AbortController();
+      const requestController = controller;
+      const pendingSeq = nextIntakePendingRequestSeq(pendingSeqRef);
+      setPendingState((current) => beginIntakePendingRead(current, pendingSeq));
+      void api.listPendingIntakeOperations(requestController.signal).then((res) => {
+        if (disposed || requestController.signal.aborted || pendingSeqRef.current !== pendingSeq) return;
+        const operations = res.operations as PendingIntakeOperation[];
+        setPendingState((current) => succeedIntakePendingRead(
+          current, pendingSeq, operations, res.unreadableCount || 0, new Date().toISOString(), res.readStatus
+        ));
+      }).catch((error) => {
+        if (!disposed && !requestController.signal.aborted && pendingSeqRef.current === pendingSeq) {
+          setPendingState((current) => failIntakePendingRead(current, pendingSeq, error));
+        }
+      });
+    };
+    const onVisibility = () => { if (!document.hidden) readPending(); };
+    readPending();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      disposed = true;
+      pendingSeqRef.current += 1;
+      controller?.abort();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [open, pendingAttempt]);
 
   const focusedItem = stagedItems.find((item) => item.intakeId === focusIntakeId);
   const focusedArchiveRef = useRef<string | undefined>(undefined);
@@ -464,9 +490,13 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
             state: stateOfSteps(updateSteps(item.steps))
           }
         : item) : prev);
-      setPendingOperations((prev) => prev
-        .map((op) => op.operationId === operationId ? { ...op, steps: updateSteps(op.steps) } : op)
-        .filter((op) => op.steps.some(stepNeedsAttention)));
+      setPendingState((current) => ({
+        ...current,
+        items: current.items
+          .map((op) => op.operationId === operationId ? { ...op, steps: updateSteps(op.steps) } : op)
+          .filter((op) => op.steps.some(stepNeedsAttention))
+      }));
+      setPendingAttempt((value) => value + 1);
       onNotify(outcome.message || outcome.error || (outcome.ok ? '该步骤已补办成功' : '该步骤仍未完成，请核对'));
     } catch (err) {
       onNotify(`补办失败：${err instanceof Error ? err.message : String(err)}`);
@@ -1124,13 +1154,14 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
           {/* 需补办 / 待核实的归档回执：关闭重开后仍可见 */}
           {(true) && (
             <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 space-y-2 text-xs">
-              <div className="font-semibold text-amber-900">待补办 / 待核实（已读取 {pendingOperations.length} 项）</div>
+              <div className="font-semibold text-amber-900">待补办 / 待核实（已读取 {pendingState.items.length} 项）</div>
               {(pendingState.phase === 'idle' || pendingState.phase === 'loading') && <p role="status">正在读取待补办记录</p>}
               {pendingState.error && <div role="alert" className="flex items-center justify-between gap-2 rounded bg-rose-50 p-2 text-rose-800"><span>{pendingState.error}</span><button type="button" className="btn-secondary shrink-0" onClick={() => setPendingAttempt((value) => value + 1)}>重新读取</button></div>}
-              {pendingState.phase === 'partial' && <p role="alert" className="text-amber-900">另有 {pendingState.unreadableCount} 条记录无法核实；仅展示可读项，已停用不明记录补写。</p>}
-              {pendingState.phase === 'ready' && pendingOperations.length === 0 && <p>暂无待补办记录</p>}
+              {pendingState.phase === 'partial' && pendingState.unreadableCount > 0 && <p role="alert" className="text-amber-900">另有 {pendingState.unreadableCount} 条记录无法核实；仅展示可读项，不明记录不可补写。</p>}
+              {pendingState.phase === 'partial' && pendingState.completeness === 'unknown' && <p role="alert" className="text-amber-900">待补办来源完整性待核实，不能据此认定没有其他待补办记录。</p>}
+              {pendingState.phase === 'ready' && pendingState.items.length === 0 && <p>暂无待补办记录</p>}
               {pendingState.lastSuccessAt && pendingState.phase === 'stale' && <p>上次读取 {pendingState.lastSuccessAt}，当前未更新；补写已锁定。</p>}
-              {pendingOperations.map((op) => (
+              {pendingState.items.map((op) => (
                 <div key={op.operationId} className="rounded-lg border border-amber-200 bg-white p-2.5 space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-medium text-slate-900">{op.fileName}</span>
@@ -1145,10 +1176,10 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                         {step.dateStatus === 'needs_review' ? ' · 日期待核实' : ''}
                         {step.message ? ` · ${step.message}` : ''}
                       </span>
-                      {(['not_applied', 'needs_review', 'unknown'].includes(step.state)) ? (
+                      {step.state === 'not_applied' ? (
                         <button
                           type="button"
-                          disabled={busy || pendingState.phase === 'stale' || pendingState.phase === 'error' || pendingState.phase === 'partial'}
+                          disabled={busy || pendingState.phase === 'stale' || pendingState.phase === 'error'}
                           onClick={() => void retryIntakeStep(op.operationId, step.stepId)}
                           className="rounded border border-amber-300 bg-white px-2 py-0.5 cursor-pointer disabled:opacity-45"
                         >

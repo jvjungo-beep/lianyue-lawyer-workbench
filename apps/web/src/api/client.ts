@@ -161,13 +161,15 @@ export async function ensureWorkbenchCsrfToken(): Promise<string> {
   return workbenchBootstrapPromise;
 }
 
-function isV2WorkbenchUrl(url: string): boolean {
+function isV2WorkbenchUrl(url: string, method?: string): boolean {
   const path = url.split('?')[0];
   return path.startsWith('/api/team-collab/v2/')
     || path === '/api/workbench/drafts' || path.startsWith('/api/workbench/drafts/')
     || path === '/api/tasks/overview' || /^\/api\/tasks\/[^/]+\/(?:seen|progress)$/.test(path)
     || /^\/api\/agent-approvals\/[^/]+(?:\/(?:approve|reject))?$/.test(path)
     || /^\/api\/deadlines\/[^/]+\/delete-preview$/.test(path)
+    || /^\/api\/deadlines\/[^/]+\/completions\/[^/]+$/.test(path)
+    || (method === 'DELETE' && /^\/api\/deadlines\/[^/]+$/.test(path))
     || /^\/api\/cases\/create-operations\/[^/]+$/.test(path)
     || /^\/api\/cases\/[^/]+\/logs\/export-v2(?:\/timeline)?$/.test(path);
 }
@@ -181,7 +183,7 @@ const workbenchHeaders = (init?: RequestInit, csrfToken?: string) => ({
 
 async function request(url: string, init?: RequestInit): Promise<Response> {
   try {
-    const csrfToken = isV2WorkbenchUrl(url) ? await ensureWorkbenchCsrfToken() : undefined;
+    const csrfToken = isV2WorkbenchUrl(url, init?.method) ? await ensureWorkbenchCsrfToken() : undefined;
     return await fetch(`${BASE}${url}`, {
       ...init, credentials: init?.credentials ?? 'same-origin', headers: workbenchHeaders(init, csrfToken)
     });

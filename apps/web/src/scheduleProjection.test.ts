@@ -225,3 +225,13 @@ test('06 未立项进入统一日历，跨源同日同刻分别计数且完成�
   assert.equal(getSameDayGroups(projection).length, 1);
   assert.equal(getTimeOverlapGroups(projection).length, 1);
 });
+
+test('同一来源同一稳定 ID 只投影一次，不同来源不去重', () => {
+  const repeated = deadline({ id: 'same-local', eventDate: '2026-12-29', eventTime: '09:00' });
+  const projection = projectSchedule({
+    deadlines: [repeated, repeated],
+    standaloneTodos: [{ id: 'same-local', title: '同 ID 未立项', eventDate: '2026-12-29', eventTime: '09:00', status: 'pending', source: 'manual', createdAt: 't', updatedAt: 'v1' }],
+    teamTodos: [], members: [], caseMap: new Map(), today: '2026-12-29'
+  });
+  assert.deepEqual(projection.entries.map((entry) => entry.id), ['deadline:same-local', 'standalone:same-local']);
+});

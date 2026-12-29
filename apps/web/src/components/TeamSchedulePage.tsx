@@ -20,12 +20,11 @@ import type {
   TeamTodoItem,
   TeamTodoOverview
 } from '@litigation/shared';
-import { api } from '../api';
+import { ApiError, api } from '../api';
 import { isHearingScheduleItem } from '../dashboardReview';
 import {
   ACTING_COMPLETE_CONFIRM_MESSAGE,
   applyTeamTodoMutation,
-  beginTeamScheduleBackgroundRead,
   buildTeamTodoEventRequest,
   canAcceptTeamTodo,
   canCreateTeamTodo,
@@ -53,7 +52,7 @@ import { isTeamTodoConflictError } from '../teamTodoApi';
 import { buildScheduleMonthCells } from '../scheduleCalendar';
 import { projectSchedule, splitCellEntries, type ScheduleEntry } from '../scheduleProjection';
 import { StandaloneTodoActions } from './StandaloneTodoActions';
-import { deriveScheduleSources, scheduleEmptyMessage, scheduleSourceNotice, type ScheduleSources } from '../scheduleSources';
+import { deriveScheduleSources, filterDashboardDeadlinesForSources, scheduleEmptyMessage, scheduleSourceNotice, type ScheduleSourceKey, type ScheduleSources } from '../scheduleSources';
 
 type ScheduleViewMode = 'people' | 'week' | 'month';
 type ScheduleTypeFilter = 'all' | 'hearing_preservation' | 'team';
@@ -131,6 +130,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
   const [teamOverview, setTeamOverview] = useState<TeamTodoOverview | null>(initialTeamOverview ?? null);
   const [teamLoading, setTeamLoading] = useState(!initialTeamOverview);
   const [teamUpdatedAt, setTeamUpdatedAt] = useState<string | undefined>(undefined);
+  const [teamErrorStatus, setTeamErrorStatus] = useState<number>();
   const [errorChannels, setErrorChannels] = useState<TeamScheduleErrorChannels>(
     initialErrorChannels ?? { readError: '', operationError: '' }
   );
@@ -165,15 +165,22 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
   const loadTeamOverview = useCallback(async (options?: { preserveConflicts?: boolean }) => {
     const token = overviewGuard.current.beginRead();
     setTeamLoading(true);
-    setErrorChannels((current) => beginTeamScheduleBackgroundRead(current));
     try {
       const overview = await api.getTeamTodoOverview();
       if (!overviewGuard.current.isCurrent(token)) return;
       setTeamOverview(overview);
       setTeamUpdatedAt(new Date().toISOString());
+      setReadError('');
+      setTeamErrorStatus(undefined);
       if (!options?.preserveConflicts) setLocalConflictIds(new Set());
     } catch (err) {
       if (overviewGuard.current.isCurrent(token)) {
+        const status = err instanceof ApiError ? err.status : undefined;
+        if (status === 401 || status === 403) {
+          setTeamOverview(null);
+          setTeamUpdatedAt(undefined);
+        }
+        setTeamErrorStatus(status);
         setReadError(err instanceof Error ? err.message : String(err));
       }
     } finally {
@@ -216,37 +223,44 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
     };
   }, []);
 
+  const sources = useMemo<ScheduleSources>(() => {
+    const derived = deriveScheduleSources({
+      dashboard: dashboardData, dashboardError, dashboardLoading: loadingDashboard, dashboardUpdatedAt,
+      team: teamOverview, teamError, teamErrorStatus, teamLoading, teamUpdatedAt
+    });
+    return {
+      local: inputSources?.local || derived.local,
+      shared: inputSources?.shared || derived.shared,
+      standalone: inputSources?.standalone || derived.standalone,
+      team: derived.team
+    };
+  }, [inputSources, dashboardData, dashboardError, loadingDashboard, dashboardUpdatedAt, teamOverview, teamError, teamErrorStatus, teamLoading, teamUpdatedAt]);
   const allDeadlines = useMemo(() => {
     const overdue = dashboardData?.overdueItems || [];
     const upcoming = dashboardData?.upcomingDeadlines || [];
-    return [...overdue, ...upcoming];
-  }, [dashboardData]);
-
-  const sources = useMemo<ScheduleSources>(() => inputSources || deriveScheduleSources({
-    dashboard: dashboardData, dashboardError, dashboardLoading: loadingDashboard, dashboardUpdatedAt,
-    team: teamOverview, teamError, teamLoading, teamUpdatedAt
-  }), [inputSources, dashboardData, dashboardError, loadingDashboard, dashboardUpdatedAt, teamOverview, teamError, teamLoading, teamUpdatedAt]);
+    return filterDashboardDeadlinesForSources([...overdue, ...upcoming], sources);
+  }, [dashboardData, sources.shared.state]);
   // 与首页月历、摘要共用同一统一投影（来源+稳定 ID，纯日期/带时区时刻分开归日）。
   const scheduleProjection = useMemo(() => projectSchedule({
     deadlines: allDeadlines,
-    teamTodos: teamOverview?.activeItems || [],
+    teamTodos: sources.team.state === 'forbidden' ? [] : teamOverview?.activeItems || [],
     standaloneTodos: dashboardData?.standaloneTodos || [],
     members: teamOverview?.members || [],
     caseMap,
     today,
     deadlineStatus: {
-      ok: sources.local.state === 'ready' && (sources.shared.state === 'ready' || sources.shared.state === 'not_configured'),
-      error: sources.shared.state === 'forbidden' ? '共享台账未授权或登录已过期' : sources.shared.state === 'error' ? '共享台账未载入' : sources.local.state === 'error' ? '本地日程读取失败' : sources.local.state === 'loading' || sources.shared.state === 'loading' ? undefined : undefined,
+      ok: !['error', 'forbidden', 'stale'].includes(sources.local.state) && !['error', 'forbidden', 'stale'].includes(sources.shared.state),
+      error: sources.shared.state === 'forbidden' ? '共享台账未授权或登录已过期' : ['error', 'stale'].includes(sources.shared.state) ? '共享台账未载入' : ['error', 'stale'].includes(sources.local.state) ? '本地日程读取失败' : undefined,
       updatedAt: dashboardUpdatedAt
     },
     teamStatus: {
-      ok: sources.team.state === 'ready' || sources.team.state === 'not_configured',
-      error: sources.team.state === 'error' ? (teamError || '团队任务读取失败') : undefined,
+      ok: !['error', 'forbidden', 'stale'].includes(sources.team.state),
+      error: ['error', 'stale', 'forbidden'].includes(sources.team.state) ? (teamError || '团队任务读取失败') : undefined,
       updatedAt: teamUpdatedAt
     },
     standaloneStatus: {
-      ok: sources.standalone.state === 'ready',
-      error: sources.standalone.state === 'error' ? '未立项日程读取失败' : undefined,
+      ok: !['error', 'forbidden', 'stale'].includes(sources.standalone.state),
+      error: ['error', 'stale', 'forbidden'].includes(sources.standalone.state) ? '未立项日程读取失败' : undefined,
       updatedAt: dashboardData?.sourceStatus?.standalone.asOf
     }
   }), [allDeadlines, teamOverview, caseMap, today, sources, dashboardUpdatedAt, teamError, teamLoading, teamUpdatedAt]);
@@ -263,12 +277,18 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
     const base = new Date(`${today}T00:00:00`);
     base.setDate(base.getDate() + 30);
     const limit = toIsoDate(base);
-    return (dashboardData?.upcomingDeadlines || [])
+    return allDeadlines
       .filter((item) => item.eventDate >= today && item.eventDate <= limit && isKeyMilestone(item))
       .slice(0, 3);
-  }, [dashboardData, today]);
+  }, [allDeadlines, today]);
 
-  const standaloneTodos = dashboardData?.standaloneTodos || [];
+  const standaloneTodos = sources.standalone.state === 'forbidden' ? [] : dashboardData?.standaloneTodos || [];
+  const emptyMessage = (entries: ScheduleEntry[]) => {
+    const keys: ScheduleSourceKey[] | undefined = typeFilter === 'team'
+      ? ['team']
+      : typeFilter === 'hearing_preservation' ? ['local', 'shared'] : undefined;
+    return scheduleEmptyMessage(sources, entries, typeFilter !== 'all', keys);
+  };
 
   const groupedTeam = useMemo(() => {
     if (!teamOverview) return { columns: [], emptyCount: 0, unassigned: [] as TeamTodoItem[] };
@@ -667,9 +687,11 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
             {teamOverview?.issues.map((issue, index) => <p key={`${issue.code}-${issue.todoId || index}`} className="mt-1">{issue.message}</p>)}
           </div>
         )}
-        {scheduleProjection.gapNotices.length > 0 && (
-          <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-900">
-            {scheduleSourceNotice(sources) || scheduleProjection.gapNotices.join('；')}。存在来源缺口，不能据此认定当天没有安排。
+        {(scheduleProjection.gapNotices.length > 0 || scheduleSourceNotice(sources)) && (
+          <div role={loadingDashboard && !dashboardData ? 'status' : 'alert'} className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-900">
+            <div>{scheduleSourceNotice(sources) || scheduleProjection.gapNotices.join('；')}</div>
+            {!loadingDashboard && <div className="mt-1">存在来源缺口，不能据此认定当天没有安排。</div>}
+            <button type="button" onClick={() => void refreshAll({ preserveConflicts: true })} className="mt-1.5 rounded border border-amber-300 bg-white px-2 py-1 text-[11px] cursor-pointer">重试读取</button>
           </div>
         )}
         {undatedEntries.length > 0 && (
@@ -686,7 +708,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
             <div className="text-[11px] text-slate-400">未来 30 天内 · 团队任务见下方排期</div>
           </div>
           {keyMilestones.length === 0 ? (
-            <div className="text-xs text-slate-400">未来 30 天暂无已登记的开庭或保全到期节点；团队任务请见下方按人员排期</div>
+            <div className="text-xs text-slate-400">{emptyMessage([])}</div>
           ) : (
             <div className="grid flex-1 grid-cols-1 gap-4 md:grid-cols-3">
               {keyMilestones.map((item) => {
@@ -898,7 +920,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                       </div>
                     </div>
                     <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-600 tabular-nums">
-                      {(typeFilter === 'hearing_preservation' ? 0 : groupedTeam.unassigned.length + standaloneTodos.length) + poolDeadlineEntries.length} 项
+                      {(typeFilter === 'hearing_preservation' ? 0 : groupedTeam.unassigned.length) + (typeFilter === 'all' ? standaloneTodos.length : 0) + poolDeadlineEntries.length} 项
                     </span>
                   </div>
 
@@ -920,7 +942,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                     </button>
                   ))}
 
-                  {typeFilter !== 'hearing_preservation' && standaloneTodos.map((todo) => (
+                  {typeFilter === 'all' && standaloneTodos.map((todo) => (
                     <article key={todo.id} className="rounded-xl border border-[#ebdcb8] bg-white p-3.5 space-y-2">
                       <div className="flex items-center justify-between text-[11px]">
                         <span className="rounded bg-amber-50 px-2 py-0.5 font-medium text-amber-800">未立项待办</span>
@@ -928,9 +950,10 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                       </div>
                       <p className="text-[13px] font-medium text-[#17243a]">{todo.title}</p>
                       {todo.notes && <p className="line-clamp-2 text-[11.5px] text-slate-500">{todo.notes}</p>}
-                      <div className="flex items-center justify-end gap-3 border-t border-[#f4ebd8] pt-2 text-[11.5px]">
+                      <div className="border-t border-[#f4ebd8] pt-2 text-[11.5px]">
+                        <StandaloneTodoActions todo={todo} onChanged={() => refreshAll({ preserveConflicts: true })} onRefresh={() => refreshAll({ preserveConflicts: true })} onOpenDocument={todo.source === 'intake' && todo.sourceIntakeId ? onOpenTodoDocument : undefined} onError={setOperationError} />
                         {todo.source === 'intake' && todo.sourceIntakeId && (
-                          <button type="button" onClick={() => onOpenTodoDocument(todo)} className="font-medium text-[#9f1e3a] hover:underline cursor-pointer">
+                          <button type="button" onClick={() => onOpenTodoDocument(todo)} className="mt-1 font-medium text-[#9f1e3a] hover:underline cursor-pointer">
                             查看原件并归档
                           </button>
                         )}
@@ -969,9 +992,9 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                     </article>
                   ))}
 
-                  {(typeFilter === 'hearing_preservation' || (standaloneTodos.length === 0 && groupedTeam.unassigned.length === 0)) && poolDeadlineEntries.length === 0 && (
+                  {(typeFilter === 'all' ? groupedTeam.unassigned.length + standaloneTodos.length : typeFilter === 'team' ? groupedTeam.unassigned.length : 0) === 0 && poolDeadlineEntries.length === 0 && (
                     <div className="rounded-lg border border-dashed border-[#e2cfa9] bg-white/60 py-8 text-center text-xs text-slate-400">
-                      暂无待分配事项
+                      {emptyMessage([])}
                     </div>
                   )}
                 </div>
@@ -1024,15 +1047,15 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                   <div className="rounded-xl border border-dashed border-[#e2cfa9] bg-[#faf6ee] p-3.5 space-y-3">
                     <div className="flex items-center justify-between px-1">
                       <div className="text-[13.5px] font-semibold text-[#17243a]">未立项待办</div>
-                      <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-600 tabular-nums">{standaloneTodos.length} 项</span>
+                      <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-600 tabular-nums">{typeFilter === 'all' ? standaloneTodos.length : 0} 项</span>
                     </div>
-                    {standaloneTodos.length === 0 ? (
-                      <div className="rounded-lg border border-dashed border-[#e2cfa9] bg-white/60 py-8 text-center text-xs text-slate-400">暂无未立项待办</div>
+                    {typeFilter !== 'all' || standaloneTodos.length === 0 ? (
+                      <div className="rounded-lg border border-dashed border-[#e2cfa9] bg-white/60 py-8 text-center text-xs text-slate-400">{emptyMessage([])}</div>
                     ) : standaloneTodos.map((todo) => (
                       <div key={todo.id} className="rounded-xl border border-[#ebdcb8] bg-white p-3.5 space-y-2">
                         <div className="text-[13px] font-medium text-[#17243a]">{todo.title}</div>
                         <div className="text-[11.5px] text-slate-400">{todo.eventDate}</div>
-                        <StandaloneTodoActions todo={todo} onChanged={() => refreshAll({ preserveConflicts: true })} onOpenDocument={todo.source === 'intake' && todo.sourceIntakeId ? onOpenTodoDocument : undefined} onError={setOperationError} />
+                        <StandaloneTodoActions todo={todo} onChanged={() => refreshAll({ preserveConflicts: true })} onRefresh={() => refreshAll({ preserveConflicts: true })} onOpenDocument={todo.source === 'intake' && todo.sourceIntakeId ? onOpenTodoDocument : undefined} onError={setOperationError} />
                         {todo.source === 'intake' && todo.sourceIntakeId && (
                           <button type="button" onClick={() => onOpenTodoDocument(todo)} className="text-[11.5px] font-medium text-[#9f1e3a] hover:underline cursor-pointer">
                             查看原件并归档
@@ -1065,7 +1088,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                       <span className={`text-xs tabular-nums ${isToday ? 'font-semibold text-[#b42343]' : 'text-slate-400'}`}>{day.day}</span>
                     </div>
                     {day.entries.length === 0 && (
-                      <div className="text-[11px] text-slate-400">{scheduleEmptyMessage(sources, [], typeFilter !== 'all')}</div>
+                      <div className="text-[11px] text-slate-400">{emptyMessage([])}</div>
                     )}
                     {day.entries.map((entry) => (
                       <div key={entry.id}>{renderDayEntry(entry)}</div>
@@ -1098,7 +1121,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                   const timed = entries.filter((entry) => entry.time);
                   const untimed = entries.filter((entry) => !entry.time);
                   if (!entries.length) {
-                    return <div className="text-[11px] text-slate-400">{scheduleEmptyMessage(sources, [], typeFilter !== 'all')}</div>;
+                    return <div className="text-[11px] text-slate-400">{emptyMessage([])}</div>;
                   }
                   return (
                     <div className="space-y-1.5">
@@ -1258,7 +1281,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4" role="dialog" aria-modal="true" aria-label={`未立项待办：${actionStandalone.title}`}>
           <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-xl">
             <div className="mb-3 flex items-center justify-between"><div><h2 className="text-sm font-semibold">{actionStandalone.title}</h2><p className="mt-1 text-xs text-slate-500">未立项 · {actionStandalone.eventDate} {actionStandalone.eventTime || '时间待定'}</p></div><button type="button" aria-label="关闭未立项详情" onClick={() => setActionStandalone(null)} className="cursor-pointer p-1 text-slate-400"><X className="h-4 w-4" /></button></div>
-            <StandaloneTodoActions todo={actionStandalone} onChanged={async () => { await refreshAll({ preserveConflicts: true }); setActionStandalone(null); }} onOpenDocument={actionStandalone.source === 'intake' && actionStandalone.sourceIntakeId ? onOpenTodoDocument : undefined} onError={setOperationError} />
+            <StandaloneTodoActions todo={actionStandalone} onChanged={async () => { await refreshAll({ preserveConflicts: true }); setActionStandalone(null); }} onRefresh={() => refreshAll({ preserveConflicts: true })} onOpenDocument={actionStandalone.source === 'intake' && actionStandalone.sourceIntakeId ? onOpenTodoDocument : undefined} onError={setOperationError} />
           </div>
         </div>
       )}
