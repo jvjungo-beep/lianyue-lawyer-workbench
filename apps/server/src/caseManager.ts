@@ -184,8 +184,13 @@ function stableJson(value: unknown): string {
   return JSON.stringify(value) ?? 'null';
 }
 
-function createOperationConflict(message: string): never {
-  throw Object.assign(new Error(message), { statusCode: 409 });
+function createOperationConflict(message: string, code = 'OPERATION_CONFLICT'): never {
+  throw Object.assign(new Error(message), { statusCode: 409, code });
+}
+
+export function caseCreateRequestHash(input: { operationId?: string } & object): string {
+  const { operationId: _ignoredOperation, ...requestContent } = input;
+  return computeSha256(Buffer.from(stableJson(requestContent), 'utf-8'));
 }
 
 export function createNewCase(input: {
@@ -210,8 +215,7 @@ export function createNewCase(input: {
 }): { rootPath: string; profile: CaseProfile } {
   ensureStorageRoot();
   const operationId = input.operationId?.trim() || '';
-  const { operationId: _ignoredOperation, ...requestContent } = input;
-  const requestHash = computeSha256(Buffer.from(stableJson(requestContent), 'utf-8'));
+  const requestHash = caseCreateRequestHash(input);
   const db = getDb();
   db.exec(`CREATE TABLE IF NOT EXISTS case_create_operations (
     operation_id TEXT PRIMARY KEY,
@@ -227,7 +231,7 @@ export function createNewCase(input: {
     if (existing) {
       if (existing.request_hash !== requestHash) createOperationConflict('该建案操作标识已用于不同请求，请重新核对');
       const row = getCaseRow(existing.case_id);
-      if (!row) createOperationConflict('该建案请求对应的原案件已移出，不能静默另建案件');
+      if (!row) createOperationConflict('该建案请求对应的原案件已移出，不能静默另建案件', 'CASE_REMOVED');
       return { rootPath: row.rootPath, profile: row.profile };
     }
   }

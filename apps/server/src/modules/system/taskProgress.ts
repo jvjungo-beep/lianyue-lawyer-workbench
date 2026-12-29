@@ -6,7 +6,8 @@ export interface TaskProgressSnapshot {
   revision: number;
   phase: string;
   startedAt: string;
-  progressAt?: string;
+  progressAt: string;
+  progressText?: string;
   lastHeartbeatAt?: string;
   partialText?: string;
   truncated?: boolean;
@@ -40,25 +41,15 @@ export function updateTaskProgress(taskId: string, patch: {
 }
 
 export function getPersistedTaskProgress(taskId: string, scopeId?: string): TaskProgressSnapshot | null {
-  const task = getTaskRun(taskId);
+  const task = getTaskRun(taskId, scopeId);
   if (!task) return null;
-  const row = getDb().prepare('SELECT * FROM ux_task_context WHERE task_id=?').get(taskId) as Record<string, unknown> | undefined;
-  if (row?.scope_id && row.scope_id !== scopeId) return null;
+  const row = getDb().prepare('SELECT terminal_code,progress_text FROM ux_task_context WHERE task_id=?').get(taskId);
   return {
-    task: {
-      ...task,
-      ...(row ? {
-        channel: String(row.channel) as 'assistant' | 'todos_logs', threadId: String(row.thread_id || 'default'),
-        ...(row.origin_tab ? { originTab: String(row.origin_tab) } : {}),
-        ...(row.user_message_id ? { userMessageId: String(row.user_message_id) } : {}),
-        ...(row.assistant_message_id ? { assistantMessageId: String(row.assistant_message_id) } : {}),
-        revision: Number(row.revision || 1), phase: String(row.phase || task.status), locationState: 'exact' as const
-      } : {})
-    },
-    revision: Number(row?.revision || 1), phase: String(row?.phase || task.status), startedAt: task.createdAt,
-    ...(row?.progress_at ? { progressAt: String(row.progress_at), lastHeartbeatAt: String(row.progress_at) } : {}),
-    ...(row?.user_message_id ? { userMessageId: String(row.user_message_id) } : {}),
-    ...(row?.assistant_message_id ? { assistantMessageId: String(row.assistant_message_id) } : {}),
+    task, revision: task.revision || 1, phase: task.phase || task.status, startedAt: task.createdAt,
+    progressAt: task.progressUpdatedAt || task.updatedAt,
+    ...(row?.progress_text ? { progressText: String(row.progress_text) } : {}),
+    ...(task.userMessageId ? { userMessageId: task.userMessageId } : {}),
+    ...(task.assistantMessageId ? { assistantMessageId: task.assistantMessageId } : {}),
     ...(row?.terminal_code ? { terminalCode: String(row.terminal_code) } : {})
   };
 }

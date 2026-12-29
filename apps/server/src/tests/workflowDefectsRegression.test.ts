@@ -13,6 +13,7 @@ const {
   completeDeadlineWithNext,
   createDeadline,
   createTaskRun,
+  deleteDeadline,
   finishTaskRun,
   listDeadlines,
   listTasks,
@@ -57,6 +58,25 @@ test('节点状态运行时枚举和 expectedUpdatedAt 强制校验，取消后�
   }, reopened.updatedAt);
   assert.equal(completed.completed.status, 'done');
   assert.equal(completed.next?.title, '有效派生');
+});
+
+test('17 恢复保留原办结备注并清完成时间，旧窗与已删除节点均不能覆盖或复活', () => {
+  const caseId = createNewCase({ caseName: '节点恢复边界案' }).profile.caseId;
+  const item = createDeadline({ caseId, eventType: '其他', title: '恢复原节点', eventDate: '2026-01-01' });
+  const done = setDeadlineStatus(item.id, 'done', '原办理备注', item.updatedAt);
+  const restored = setDeadlineStatus(item.id, 'pending', '不得覆盖原备注', done.updatedAt);
+  assert.equal(restored.status, 'pending');
+  assert.equal(restored.result, '原办理备注');
+  assert.equal(restored.completedAt, undefined);
+  assert.ok(restored.updatedAt > done.updatedAt);
+  assert.throws(() => setDeadlineStatus(item.id, 'done', '旧窗办结', done.updatedAt),
+    (error: Error & { statusCode?: number }) => error.statusCode === 409);
+  assert.equal(listDeadlines(caseId).filter(node => node.id === item.id).length, 1);
+
+  const removed = createDeadline({ caseId, eventType: '其他', title: '已删除节点', eventDate: '2026-01-02' });
+  deleteDeadline(removed.id, removed.updatedAt);
+  assert.throws(() => setDeadlineStatus(removed.id, 'pending', undefined, removed.updatedAt),
+    (error: Error & { statusCode?: number }) => error.statusCode === 404);
 });
 
 test('任务运行时状态拒绝非法枚举，取消后迟到的 done 不得覆盖终态', () => {

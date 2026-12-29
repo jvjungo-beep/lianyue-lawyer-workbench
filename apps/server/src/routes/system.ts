@@ -26,8 +26,6 @@ import {
   getDocument,
   getDocumentPages,
   getDb,
-  listChatMessages,
-  listChatThreads,
   listDocuments,
   renameChatThread,
   saveDocumentPages,
@@ -62,7 +60,8 @@ import { testMineruConnection } from '../mineruClient.js';
 import { isInternalSkillId, listPublicSkills } from '../skillLoader.js';
 import { closeCaseRuntime } from '../dshBridge.js';
 import { cancelAgentRun } from '../agentRunRegistry.js';
-import { findBusyThreadTask, getChatTaskProgress, startChatRun, subscribeChatRun } from '../modules/system/chatRunService.js';
+import { isCaseVisible, visibleMessages, visibleThreads } from '../modules/system/taskAccess.js';
+import { findBusyThreadTask, getChatTaskProgress, reportCancelling, startChatRun, subscribeChatRun } from '../modules/system/chatRunService.js';
 import { privateScopeForRequest } from '../modules/system/privateScope.js';
 import { getPrivateDraft, listActivePrivateDraftSummaries, putPrivateDraft, settlePrivateDraft } from '../modules/system/privateDrafts.js';
 import { getTaskOverview, markTaskSeen } from '../modules/system/taskOverview.js';
@@ -477,11 +476,17 @@ export function registerSystemRoutes(app: FastifyInstance): void {
   });
 
 
+  const busyResponse = (req: Parameters<typeof privateScopeForRequest>[0], taskId: string) => ({
+    code: 'THREAD_BUSY', error: '任务运行或停止中，暂不能删除或清空原会话',
+    ...(isTaskVisibleInScope(taskId, privateScopeForRequest(req)?.scopeId) ? { taskId } : {})
+  });
   // Chat Threads & Messages & Streaming Agent Turn (DeepSeek Harness + Legal MCP)
   app.get<{ Params: { caseId: string }; Querystring: { channel?: string } }>('/api/cases/:caseId/chat/threads', async (req, reply) => {
     if (!getCaseRow(req.params.caseId)) return reply.code(404).send({ error: '案件不存在' });
     const channel: ChatMessageChannel = req.query?.channel === 'todos_logs' ? 'todos_logs' : 'assistant';
-    return { threads: listChatThreads(req.params.caseId, channel) };
+    if (!isCaseVisible(req.params.caseId)) return reply.code(404).send({ error: '案件不可用' });
+    reply.header('Cache-Control', 'no-store');
+    return { threads: visibleThreads(req.params.caseId, channel, privateScopeForRequest(req)?.scopeId) };
   });
 
   app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/chat/threads', async (req, reply) => {
@@ -509,18 +514,27 @@ export function registerSystemRoutes(app: FastifyInstance): void {
       if (!getCaseRow(req.params.caseId)) return reply.code(404).send({ error: '案件不存在' });
       const channel: ChatMessageChannel = req.query?.channel === 'todos_logs' ? 'todos_logs' : 'assistant';
       const busy = findBusyThreadTask(req.params.caseId, channel, req.params.threadId);
-      if (busy) return reply.code(409).send({ code: 'THREAD_BUSY', error: '任务运行或停止中，暂不能删除原会话', taskId: busy.id });
+      if (busy) return reply.code(409).send(busyResponse(req, busy.id));
       await closeCaseRuntime(req.params.caseId, '用户删除本案对话线程', { channel });
+      const afterClose = findBusyThreadTask(req.params.caseId, channel, req.params.threadId);
+      if (afterClose) return reply.code(409).send(busyResponse(req, afterClose.id));
       const ok = deleteChatThread(req.params.caseId, channel, req.params.threadId);
       if (!ok) return reply.code(404).send({ error: '对话不存在或不属于当前案件' });
       return { ok: true };
     }
   );
 
-  app.get<{ Params: { caseId: string }; Querystring: { channel?: string; threadId?: string } }>('/api/cases/:caseId/messages', async (req) => {
-    const channel: ChatMessageChannel = req.query?.channel === 'todos_logs' ? 'todos_logs' : 'assistant';
-    const threadId = req.query?.threadId?.trim() || undefined;
-    return { messages: listChatMessages(req.params.caseId, channel, threadId) };
+  app.get<{ Params: { caseId: string }; Querystring: { channel?: string; threadId?: string } }>('/api/cases/:caseId/messages', async (req, reply) => {
+    const channel = req.query.channel || 'assistant';
+    if (!['assistant', 'todos_logs'].includes(channel) || (req.query.threadId !== undefined && typeof req.query.threadId !== 'string')) {
+      return reply.code(400).send({ error: '会话参数无效' });
+    }
+    const threadId = req.query.threadId?.trim() || 'default';
+    if (!isCaseVisible(req.params.caseId) || !canUseChatThread(req.params.caseId, channel as ChatMessageChannel, threadId)) {
+      return reply.code(404).send({ code: 'THREAD_NOT_FOUND', error: '原会话已删除或不可用' });
+    }
+    reply.header('Cache-Control', 'no-store');
+    return { messages: visibleMessages(req.params.caseId, channel as ChatMessageChannel, threadId, privateScopeForRequest(req)?.scopeId) };
   });
 
   app.delete<{ Params: { caseId: string }; Querystring: { channel?: string; threadId?: string } }>('/api/cases/:caseId/messages', async (req, reply) => {
@@ -528,8 +542,10 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     const channel: ChatMessageChannel = req.query?.channel === 'todos_logs' ? 'todos_logs' : 'assistant';
     const threadId = req.query?.threadId?.trim() || undefined;
     const busy = findBusyThreadTask(req.params.caseId, channel, threadId);
-    if (busy) return reply.code(409).send({ code: 'THREAD_BUSY', error: '任务运行或停止中，暂不能清空原会话', taskId: busy.id });
+    if (busy) return reply.code(409).send(busyResponse(req, busy.id));
     await closeCaseRuntime(req.params.caseId, '用户清空本案对话', { channel });
+    const afterClose = findBusyThreadTask(req.params.caseId, channel, threadId);
+    if (afterClose) return reply.code(409).send(busyResponse(req, afterClose.id));
     clearChatMessages(req.params.caseId, channel, threadId);
     return { ok: true };
   });
@@ -575,11 +591,13 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     const scope = privateScopeForRequest(req);
     if (!scope) return reply.code(403).send({ code: 'WORKBENCH_SESSION_REQUIRED', error: '需要有效的工作台会话' });
     const query = req.query as { bucket?: 'active' | 'pendingApprovals' | 'unseenDone' | 'failed' | 'all'; cursor?: string; limit?: string };
+    reply.header('Cache-Control', 'no-store');
     return getTaskOverview({ scopeId: scope.scopeId, bucket: query.bucket, cursor: query.cursor, limit: Number(query.limit || 50) });
   });
   app.post<{ Params: { taskId: string }; Body: { revision: number; assistantMessageId?: string } }>('/api/tasks/:taskId/seen', async (req, reply) => {
     const scope = privateScopeForRequest(req);
     if (!scope) return reply.code(403).send({ code: 'WORKBENCH_SESSION_REQUIRED', error: '需要有效的工作台会话' });
+    if (!Number.isSafeInteger(req.body?.revision)) return reply.code(400).send({ code: 'INVALID_REVISION', error: '请提供结果版本' });
     try { return markTaskSeen(scope.scopeId, req.params.taskId, req.body.revision, req.body.assistantMessageId); }
     catch (error) {
       const typed = error as { statusCode?: number; code?: string };
@@ -590,7 +608,8 @@ export function registerSystemRoutes(app: FastifyInstance): void {
   app.get<{ Params: { taskId: string } }>('/api/tasks/:taskId/progress', async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
     const scope = privateScopeForRequest(req);
-    const progress = getChatTaskProgress(req.params.taskId, scope?.scopeId);
+    if (!scope) return reply.code(403).send({ code: 'WORKBENCH_SESSION_REQUIRED', error: '需要有效的工作台会话' });
+    const progress = getChatTaskProgress(req.params.taskId, scope.scopeId);
     if (!progress) return reply.code(404).send({ code: 'TASK_NOT_FOUND', error: '任务不存在或不可用' });
     return progress;
   });
@@ -598,20 +617,17 @@ export function registerSystemRoutes(app: FastifyInstance): void {
   app.post<{ Params: { taskId: string } }>('/api/tasks/:taskId/cancel', async (req, reply) => {
     const scope = privateScopeForRequest(req);
     if (!scope) return reply.code(403).send({ code: 'WORKBENCH_SESSION_REQUIRED', error: '需要有效的工作台会话' });
-    if (!isTaskVisibleInScope(req.params.taskId, scope.scopeId)) {
-      return reply.code(403).send({ code: 'TASK_SCOPE_FORBIDDEN', error: '无权停止该任务' });
-    }
-    const transition = cancelAgentRun(req.params.taskId, { reason: '用户停止本次处理' });
-    if (!transition.record) {
-      const progress = getChatTaskProgress(req.params.taskId, scope.scopeId);
-      if (!progress) return reply.code(404).send({ error: '任务不存在或尚未开始运行' });
+    const progress = getChatTaskProgress(req.params.taskId, scope.scopeId);
+    if (!progress) return reply.code(404).send({ code: 'TASK_NOT_FOUND', error: '任务不存在或不可用' });
+    if (!['running', 'queued'].includes(progress.task.status)) {
       return { ok: true, status: progress.task.status, message: '任务已有持久状态，未重复停止' };
     }
-    return {
-      ok: true,
-      status: transition.record.status,
-      message: transition.alreadyTerminal ? '任务已经结束' : '停止请求已发送，正在核实最终状态'
-    };
+    const transition = cancelAgentRun(req.params.taskId, { reason: '用户停止本次处理' });
+    if (!transition.record || transition.alreadyTerminal) {
+      return { ok: false, status: progress.task.status, message: '正在核实结果，请查询原任务' };
+    }
+    if (transition.changed) reportCancelling(req.params.taskId);
+    return { ok: true, status: transition.record.status, message: '停止请求已发送，正在核实最终状态' };
   });
 
   app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/chat', async (req, reply) => {
@@ -631,13 +647,19 @@ export function registerSystemRoutes(app: FastifyInstance): void {
       operationId?: string;
     };
     const channel: ChatMessageChannel = body.channel === 'todos_logs' ? 'todos_logs' : 'assistant';
+    if ((body.operationId !== undefined && (typeof body.operationId !== 'string' || !body.operationId.trim())) ||
+        (body.threadId !== undefined && typeof body.threadId !== 'string') ||
+        (body.channel !== undefined && body.channel !== channel) ||
+        (body.originTab !== undefined && !['assistant','todos','logs'].includes(body.originTab))) {
+      return reply.code(400).send({ error: '会话参数无效' });
+    }
     const operationId = body.operationId?.trim() || `chat:${crypto.randomUUID()}`;
     const address = app.server.address();
     let started: ReturnType<typeof startChatRun>;
     try {
       started = startChatRun({
         caseId, message: body.message || '', channel, threadId: body.threadId?.trim() || 'default',
-        originTab: body.originTab || 'assistant', operationId, defaultAuthorId: body.defaultAuthorId,
+        originTab: body.originTab || (channel === 'assistant' ? 'assistant' : undefined), operationId, defaultAuthorId: body.defaultAuthorId,
         skillId: body.skillId, referencedDocIds: body.referencedDocIds, externalReferences: body.externalReferences,
         reasoningEffort: QWEN_REASONING_EFFORTS.includes(body.reasoningEffort as QwenReasoningEffort) ? body.reasoningEffort : undefined,
         draftId: body.draftId, draftRevision: body.draftRevision,
@@ -645,9 +667,10 @@ export function registerSystemRoutes(app: FastifyInstance): void {
         scopeId: privateScopeForRequest(req)?.scopeId
       });
     } catch (error) {
-      const typed = error as { statusCode?: number; code?: string; taskId?: string; status?: string };
+      const typed = error as { statusCode?: number; code?: string; taskId?: string; status?: string; field?: string };
       return reply.code(typed.statusCode || 500).send({
         error: error instanceof Error ? error.message : String(error), code: typed.code,
+        ...(typed.field ? { field: typed.field } : {}),
         ...(typed.taskId ? { taskId: typed.taskId, status: typed.status } : {})
       });
     }
@@ -659,7 +682,7 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     };
     sendSse('start', {
       taskId: started.taskRun.id, operationId, caseId, channel, threadId: body.threadId?.trim() || 'default',
-      originTab: body.originTab || 'assistant', startedAt: started.taskRun.createdAt, revision: 1
+      originTab: body.originTab || (channel === 'assistant' ? 'assistant' : undefined), startedAt: started.taskRun.createdAt, revision: 1
     });
     const unsubscribe = subscribeChatRun(started.taskRun.id, ({ event, data }) => {
       sendSse(event, data);
@@ -669,22 +692,19 @@ export function registerSystemRoutes(app: FastifyInstance): void {
   });
 
 
-  app.get<{ Querystring: { caseId?: string; limit?: string; sinceSeq?: string } }>('/api/tasks', async (req) => {
-    const scopeId = privateScopeForRequest(req)?.scopeId ?? null;
-    return {
-      tasks: listTaskCenterRecords(
-        req.query.caseId,
-        Number(req.query.limit || 100),
-        req.query.sinceSeq !== undefined && Number.isFinite(Number(req.query.sinceSeq)) ? Number(req.query.sinceSeq) : undefined,
-        scopeId
-      ),
-      serverSeq: Date.now()
-    };
+  app.get<{ Querystring: { caseId?: string; limit?: string; sinceSeq?: string } }>('/api/tasks', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const scopeId = privateScopeForRequest(req)?.scopeId;
+    const since = req.query.sinceSeq === undefined ? undefined : Number(req.query.sinceSeq);
+    if (since !== undefined && (!Number.isSafeInteger(since) || since < 0)) {
+      return reply.code(400).send({ code: 'INVALID_CURSOR', error: '任务序号无效' });
+    }
+    const tasks = listTaskCenterRecords(req.query.caseId, Number(req.query.limit || 100), since, scopeId);
+    return { tasks, serverSeq: Math.max(since || 0, ...tasks.map(task => task.eventSeq || 0)) };
   });
-  app.get<{ Params: { operationId: string } }>('/api/tasks/by-operation/:operationId', async (req) => {
-    const task = findTaskRunByOperationId(req.params.operationId) || null;
-    const scopeId = privateScopeForRequest(req)?.scopeId ?? null;
-    return { task: task && isTaskVisibleInScope(task.id, scopeId) ? task : null };
+  app.get<{ Params: { operationId: string }; Querystring: { caseId?: string } }>('/api/tasks/by-operation/:operationId', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const scopeId = privateScopeForRequest(req)?.scopeId;
+    return { task: findTaskRunByOperationId(req.params.operationId, scopeId, req.query.caseId, true) || null };
   });
-
 }

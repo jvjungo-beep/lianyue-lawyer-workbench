@@ -486,3 +486,24 @@ test('R07 文件已入卷但提醒步骤未展开时，重开精确列出余项�
   assert.equal((getDb().prepare('SELECT COUNT(*) AS n FROM deadlines WHERE case_id=?').get(profile.caseId) as { n: number }).n, beforeDeadlines);
   assert.equal(getIntakeCommitOperation('op-r07-crash')?.steps.length, 5);
 });
+
+test('22 待补办混合坏行逐条诊断，不泄露坏记录，不影响正确项', async () => {
+  const { listPendingIntakeCommitOperationsWithDiagnostics } = await import('../intakeEngine.js');
+  const store = getDb().prepare('INSERT INTO intake_commit_operations(operation_id,record_json,updated_at) VALUES (?,?,?)');
+  const step = { stepId: 'file-1', kind: 'file', state: 'unknown' };
+  const record = { operationId: 'good', intakeId: 'in-1', caseId: 'case-1', caseName: '合成案', docId: 'doc-1',
+    folderPath: '资料', fileName: '合成.pdf', sha256: 'test', updatedAt: new Date().toISOString(), steps: [step], reminders: [] };
+  store.run('good', JSON.stringify(record), record.updatedAt);
+  store.run('bad-json', '{SENSITIVE', record.updatedAt);
+  store.run('mismatch', JSON.stringify({ ...record, operationId: 'SENSITIVE' }), record.updatedAt);
+  const bad = [[null], [{ ...step, stepId: ' ' }], [{ ...step, state: 'bad' }], [{ ...step, kind: 'bad' }],
+    [{ ...step, dateStatus: 'bad' }], [step, step], []];
+  bad.forEach((steps, index) => store.run('bad-' + index,
+    JSON.stringify({ ...record, operationId: 'bad-' + index, fileName: 'SENSITIVE', steps }), record.updatedAt));
+  const data = listPendingIntakeCommitOperationsWithDiagnostics();
+  assert.equal(data.readStatus, 'partial');
+  assert.equal(data.unreadableCount, bad.length + 2);
+  assert.deepEqual(data.operations.map(item => item.operationId), ['good']);
+  assert.doesNotMatch(JSON.stringify(data.operations), /SENSITIVE/);
+  assert.equal(getDb().prepare('SELECT count(*) n FROM intake_commit_operations').get()!.n, bad.length + 3);
+});
