@@ -42,12 +42,12 @@
 
 ## 已实测项
 
-- **`pnpm build`**：exit 0（shared / legal-mcp / collab-server / server / web；最终首页资源 `dist/assets/index-*.js`）。
+- **`pnpm build`**：exit 0（shared / legal-mcp / collab-server / server / web；主工作树最终首页资源 `assets/index-CTm9F27E.js`）。
 - **`pnpm test:all`**：exit 0；服务端 **1133/1133**、前端 **540/540**、协作 **69/69**、法律 MCP **6/6**、委托生成器 **143/143** + 执行计算 1/1、module7 `RESULT: PASS`。
 - **隔离 Chrome 脚本** `apps/server/scripts/test-workbench-ux-remediation.mts`（临时数据根/随机回环端口/全新 Chrome Profile/虚构数据/替身；不触碰真实 3090）：exit 0，20 项通过、1 项未测（A1 真实 600 秒等待按任务约定未跑，明确标 `untested`）：A2 任务切页恢复、B1 草稿隔离与快捷预填取消、C1 未立项七条全量与改期/二次确认删除、06 迷你月历与月视图未立项、D1-intake 待补办失败/空/重试、D1-approval 审批对象快照与二次确认、05 来源缺口、15–17 办结/派生/恢复、27a 提醒边界披露、19 向导草稿恢复、08 证据生成与文件列表 503 不重写、03 TXT 离开守卫，以及 **R3-01～R3-07** 全部行为场景通过。
 - **Antigravity 独立复审**：首轮复审（REJECT）与统一提交 `4950890` 复审（6 阻断项 R3-01～R3-06 + 3 残留），Codex 隔离测试 `not ok 617` 已核实为临时副本缺 `.git` 所致（真实仓库下 `logBackup.test.ts` 9/9 通过）。
 - **Codex 额度说明**：本轮仅使用单个 Codex，但两次均触及 5 小时/会话额度；第一次复审未完成，未产生可用复审结论，已停止并改由 Antigravity 独立复审；后续未再并行多个 Codex。
-- **3090 重启与核对**：最终合入 main 后从主工作树构建并重启 3090；`/api/health` 正常、首页 200 与静态资源 200（详见交付补记）。
+- **本机 3090 重启与核对**：旧进程优雅退出超时后强制终止并释放旧锁；从主工作树用 v0.194 构建重启成功。`GET /api/health` 返回 `{"ok":true,"storageRoot":"/Volumes/external 4t/自研harness","engine":"dsh","model":"Qwen4-35B-A3B-uncensored-NVFP4"}`；首页 200 并加载 `assets/index-CTm9F27E.js`（静态资源 200）；启动日志保存在私有 `~/.litigation-harness/logs/3090-v0194.log`（`0600`，未输出启动票据）。
 
 ## 未测项与遗留风险
 
