@@ -72,6 +72,7 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({
   const [planNotice, setPlanNotice] = useState('');
   const [parsing, setParsing] = useState(false);
   const [drafts, setDrafts] = useState<NaturalDeadlineDraft[]>([]);
+  const [confirmDiscardIndex, setConfirmDiscardIndex] = useState<number | null>(null);
   const [convertingId, setConvertingId] = useState<string | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [rescheduleRequest, setRescheduleRequest] = useState<({ id: string } & DeadlineRescheduleRequest)>();
@@ -96,6 +97,7 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({
     setDeadlines([]);
     setShared(false);
     setDrafts([]);
+    setConfirmDiscardIndex(null);
     setConvertingId(null);
     setRescheduleRequest(undefined);
     setStatusFilter('all');
@@ -114,6 +116,7 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({
 
   const applyPlan = async (result: DeadlineParseResult, sourceText = '', notifyInline = true) => {
     setDrafts(result.drafts);
+    setConfirmDiscardIndex(null);
     setRescheduleRequest(undefined);
     setPlanNotice(result.message || '');
     if (result.intent !== 'clarify') {
@@ -186,6 +189,7 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({
     setParsing(true);
     setPlanNotice('');
     setDrafts([]);
+    setConfirmDiscardIndex(null);
     setRescheduleRequest(undefined);
     const apply = async () => {
       try {
@@ -500,7 +504,24 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({
                 )}
                 {draft.notes && <div className="mt-1 text-[10px] text-slate-400">{draft.notes}</div>}
                 <div className="mt-3 flex justify-end gap-2">
-                  <button type="button" onClick={() => setDrafts((prev) => prev.filter((_, i) => i !== index))} className="flex items-center gap-1 rounded border border-slate-200 px-2.5 py-1.5 text-[11px] text-slate-500 cursor-pointer"><X className="w-3 h-3" />放弃</button>
+                  {confirmDiscardIndex === index ? (
+                    <span className="flex items-center gap-1.5 text-[11px]">
+                      <span className="text-rose-700">确认放弃「{draft.title || '未命名事项'}」？</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDrafts((prev) => prev.filter((_, i) => i !== index));
+                          setConfirmDiscardIndex(null);
+                        }}
+                        className="rounded bg-rose-700 px-2.5 py-1.5 font-medium text-white cursor-pointer"
+                      >
+                        确认放弃
+                      </button>
+                      <button type="button" onClick={() => setConfirmDiscardIndex(null)} className="rounded border border-slate-200 px-2.5 py-1.5 cursor-pointer">保留</button>
+                    </span>
+                  ) : (
+                    <button type="button" onClick={() => setConfirmDiscardIndex(index)} className="flex items-center gap-1 rounded border border-slate-200 px-2.5 py-1.5 text-[11px] text-slate-500 cursor-pointer"><X className="w-3 h-3" />放弃</button>
+                  )}
                   <button type="button" disabled={confirming} onClick={() => void confirmDraft(draft)} className="flex items-center gap-1 rounded brand-primary px-3 py-1.5 text-[11px] text-white cursor-pointer"><Check className="w-3 h-3" />确认写入</button>
                 </div>
               </div>

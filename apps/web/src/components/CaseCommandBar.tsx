@@ -11,7 +11,8 @@ import { api } from '../api';
 import { applyCommandPrefill, resolveCommandPrefill, type CommandPrefillRequest } from '../commandPrefill';
 import { useProtectedDraft } from '../useProtectedDraft';
 import { draftSubjectKey } from '../privateDrafts';
-import { verifyCommandReceipt } from '../commandReceipt';
+import { verifyCommandReceipt, type EvidenceReceipt, type EvidenceRequestBody } from '../commandReceipt';
+import { EvidenceReceiptActions } from './EvidenceReceiptActions';
 
 export interface CommandOptions {
   referencedDocIds?: string[];
@@ -53,6 +54,9 @@ interface CommandCard {
   /** 权威回查确认已启动任务：不再重复提交。 */
   taskStarted?: boolean;
   expanded?: boolean;
+  requestBody?: EvidenceRequestBody;
+  receipt?: EvidenceReceipt;
+  refreshState?: 'failed' | 'ready';
 }
 
 export const CaseCommandBar: React.FC<{
@@ -83,6 +87,8 @@ export const CaseCommandBar: React.FC<{
   onCancelCriminalReview?: () => Promise<void>;
   onAbandonCriminalReview?: () => Promise<void>;
   onResumeCriminalReview?: (reasoningEffort?: QwenReasoningEffort) => Promise<void>;
+  onDocumentsUpdated?: (documents: CaseDocument[]) => void;
+  onOpenDocument?: (documentId: string) => void | Promise<void>;
 }> = ({
   caseId,
   threadId,
@@ -107,12 +113,15 @@ export const CaseCommandBar: React.FC<{
   onConfirmCriminalReviewOcr,
   onCancelCriminalReview,
   onAbandonCriminalReview,
-  onResumeCriminalReview
+  onResumeCriminalReview,
+  onDocumentsUpdated,
+  onOpenDocument
 }) => {
   const [undo, setUndo] = useState<string>();
   const [running, setRunning] = useState(false);
   const [verifyingId, setVerifyingId] = useState<string | null>(null);
   const [cards, setCards] = useState<CommandCard[]>([]);
+  const [confirmCloseCardId, setConfirmCloseCardId] = useState<string | null>(null);
   const [cardStorageError, setCardStorageError] = useState('');
   const [clearing, setClearing] = useState(false);
   const [confirmClearChat, setConfirmClearChat] = useState(false);
@@ -190,8 +199,10 @@ export const CaseCommandBar: React.FC<{
         draftRevision: card.draftVersion, reasoningEffort: card.reasoningEffort === 'high' ? 'high' : 'off',
         phase: card.phase, kind: card.kind === 'evidence-list' ? 'evidence-list' : 'assistant',
         sourceVersions: card.sourceVersions, reselectFiles: card.reselectFiles,
-        state: !restored && ['routing','routed','submitting'].includes(card.phase) ? 'running' : 'failed',
-        error: card.error || phaseLabel(card.phase, restored)
+        requestBody: card.requestBody, receipt: card.receipt, refreshState: card.refreshState,
+        state: !restored && ['routing','routed','submitting'].includes(card.phase)
+          ? 'running' : card.kind === 'evidence-list' && card.receipt ? 'done' : 'failed',
+        error: card.kind === 'evidence-list' && card.receipt ? undefined : card.error || phaseLabel(card.phase, restored)
       };
       setCards(prev => {
         const rest = prev.filter(item => item.id !== next.id);
@@ -229,7 +240,8 @@ export const CaseCommandBar: React.FC<{
         ...target, phase: 'routing', operationId: card.operationId, rawInput: card.rawInput, text: card.text,
         draftId: card.draftId, draftVersion: card.draftRevision, referencedDocIds: card.refs,
         reasoningEffort: card.reasoningEffort, reselectFiles: Boolean(card.externalRefs?.length),
-        kind: card.kind, sourceVersions: card.sourceVersions
+        kind: card.kind, sourceVersions: card.sourceVersions, requestBody: card.requestBody,
+        receipt: card.receipt, refreshState: card.refreshState
       }, resumeFrozen && !writers.current.has(card.id));
       writers.current.set(card.id, write);
       const outcome = await onCommand(card.text, {
@@ -266,6 +278,26 @@ export const CaseCommandBar: React.FC<{
     });
   };
   const removeCard = (id: string) => setCards(prev => prev.filter(card => card.id !== id));
+  const writerFor = (card: CommandCard) => {
+    const existing = writers.current.get(card.id);
+    if (existing) return existing;
+    const create = createFrozenWriter({
+      ...target, phase: card.phase, operationId: card.operationId, rawInput: card.rawInput, text: card.text,
+      draftId: card.draftId, draftVersion: card.draftRevision, referencedDocIds: card.refs,
+      reasoningEffort: card.reasoningEffort, reselectFiles: Boolean(card.externalRefs?.length),
+      kind: card.kind, sourceVersions: card.sourceVersions, requestBody: card.requestBody,
+      receipt: card.receipt, refreshState: card.refreshState
+    }, true);
+    writers.current.set(card.id, create);
+    return create;
+  };
+  const updateCard = (card: CommandCard, patch: Partial<CommandCard>) => {
+    setCards(prev => prev.map(item => item.id === card.id ? { ...item, ...patch } : item));
+    const frozenPatch: Partial<FrozenCard> = { phase: 'review' };
+    if (patch.receipt) frozenPatch.receipt = patch.receipt;
+    if (patch.refreshState) frozenPatch.refreshState = patch.refreshState;
+    void writerFor(card)(frozenPatch).catch(() => setCardStorageError('回执保存失败，原卡已保留'));
+  };
 
   const copyCard = async (card: CommandCard) => {
     try {
@@ -281,7 +313,10 @@ export const CaseCommandBar: React.FC<{
     const stillCurrent = () => currentKeyRef.current === card.key;
     setVerifyingId(card.id);
     try {
-      const receipt = await verifyCommandReceipt({ kind: card.kind || 'assistant', caseId: card.caseId, operationId: card.operationId }, {
+      const receipt = await verifyCommandReceipt({
+        kind: card.kind || 'assistant', caseId: card.caseId, operationId: card.operationId,
+        ...(card.requestBody ? { requestBody: card.requestBody } : {})
+      }, {
         getTask: async () => {
           const { task } = await api.getTaskByOperation(card.operationId);
           return task?.caseId === caseId && task.operationId === card.operationId && (!task.threadId || task.threadId === target.threadId) ? task : null;
@@ -472,11 +507,17 @@ export const CaseCommandBar: React.FC<{
             {cards.map((card) => (
               <div
                 key={card.id}
-                className={`rounded-md border px-2.5 py-2 text-xs ${card.state === 'failed' ? 'border-rose-200 bg-rose-50 text-rose-800' : 'border-slate-200 bg-slate-50 text-slate-600'}`}
+                className={`rounded-md border px-2.5 py-2 text-xs ${
+                  card.state === 'failed'
+                    ? 'border-rose-200 bg-rose-50 text-rose-800'
+                    : card.state === 'done'
+                      ? 'border-emerald-200 bg-emerald-50/60 text-slate-700'
+                      : 'border-slate-200 bg-slate-50 text-slate-600'
+                }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="min-w-0 truncate">
-                    {card.state === 'running' ? phaseLabel(card.phase) : card.error || '本次请求未完成'} ·
+                    {card.state === 'running' ? phaseLabel(card.phase) : card.state === 'done' ? '证据清单已生成' : card.error || '本次请求未完成'} ·
                     {card.expanded ? card.text : card.text.slice(0, 80)}
                   </span>
                   <span className="flex shrink-0 items-center gap-1.5">
@@ -488,7 +529,7 @@ export const CaseCommandBar: React.FC<{
                         setRunning(false);
                       }
                     }}>取消识别</button>}
-                    {card.state === 'failed' && (
+                    {card.state === 'failed' && (card.kind !== 'evidence-list' || (!card.requestBody && !card.receipt)) && (
                       <>
                         <button disabled={running} onClick={() => {
                           if (card.reselectFiles) setCardStorageError('请重新选择原外部文件');
@@ -501,12 +542,52 @@ export const CaseCommandBar: React.FC<{
                         {(card.verifiedNotFound || card.notApplied) && (
                           <button type="button" disabled={!card.notApplied || running} title="只有服务端确证原请求未应用时才可按原号重试" onClick={() => void retryOriginal(card)} className="rounded border border-slate-300 bg-white px-1.5 py-0.5 cursor-pointer disabled:opacity-45">按原请求重试</button>
                         )}
-                        <button type="button" disabled={running} onClick={() => removeCard(card.id)} className="rounded border border-slate-300 bg-white px-1.5 py-0.5 cursor-pointer disabled:opacity-45">关闭</button>
+                        {confirmCloseCardId === card.id ? (
+                          <span className="flex items-center gap-1 text-[11px]">
+                            <span className="text-rose-700">确认放弃原卡片？</span>
+                            <button
+                              type="button"
+                              disabled={running}
+                              onClick={() => { removeCard(card.id); setConfirmCloseCardId(null); }}
+                              className="rounded bg-rose-700 px-1.5 py-0.5 font-medium text-white cursor-pointer disabled:opacity-45"
+                            >
+                              确认放弃
+                            </button>
+                            <button type="button" disabled={running} onClick={() => setConfirmCloseCardId(null)} className="rounded border border-slate-300 bg-white px-1.5 py-0.5 cursor-pointer disabled:opacity-45">保留</button>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={running || card.phase === 'pending_verification'}
+                            title={card.phase === 'pending_verification' ? '待核实请求不能直接放弃，请先核实结果' : '关闭前需再次确认'}
+                            onClick={() => setConfirmCloseCardId(card.id)}
+                            className="rounded border border-slate-300 bg-white px-1.5 py-0.5 cursor-pointer disabled:opacity-45"
+                          >
+                            关闭
+                          </button>
+                        )}
                       </>
                     )}
                   </span>
                 </div>
                 {card.state === 'failed' && card.error && <div role="alert" className="mt-1 text-rose-700">{card.error}</div>}
+                {card.kind === 'evidence-list' && card.state !== 'running' && (card.requestBody || card.receipt) && (
+                  <div className="mt-1.5">
+                    <EvidenceReceiptActions
+                      card={{
+                        ownerKey, caseId: card.caseId, operationId: card.operationId,
+                        requestBody: card.requestBody, receipt: card.receipt, refreshState: card.refreshState
+                      }}
+                      activeCaseId={caseId}
+                      onReceipt={(receipt) => updateCard(card, { receipt, refreshState: 'ready', state: 'done', error: undefined })}
+                      onDocuments={(documents) => {
+                        onDocumentsUpdated?.(documents);
+                        updateCard(card, { refreshState: 'ready' });
+                      }}
+                      onOpen={async (documentId) => { await onOpenDocument?.(documentId); }}
+                    />
+                  </div>
+                )}
                 {card.expanded && (
                   <div className="mt-1 space-y-0.5 border-t border-slate-200 pt-1 text-[11px] text-slate-500">
                     <div>引用文件：{card.refs.length ? card.refs.join('、') : '无'}</div>

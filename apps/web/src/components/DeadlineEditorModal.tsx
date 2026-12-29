@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Loader2, Save, X } from 'lucide-react';
 import type { DeadlineEditInput, DeadlineRecord } from '@litigation/shared';
 import { api } from '../api';
 import { deadlineActionFailureMessage, shouldRefreshAfterDeadlineFailure } from '../deadlineActions';
+import { useProtectedDraft } from '../useProtectedDraft';
 
 interface DeadlineEditorModalProps {
   deadline: DeadlineRecord;
@@ -47,17 +48,36 @@ export function buildDeadlineEditPayload(deadline: DeadlineRecord, form: {
 }
 
 export const DeadlineEditorModal: React.FC<DeadlineEditorModalProps> = ({ deadline, focusDate = false, onClose, onSaved, onRefresh, onNotify }) => {
-  const [form, setForm] = useState({
+  const initialForm = {
     title: deadline.title, eventType: deadline.eventType, eventDate: deadline.eventDate,
     eventTime: deadline.eventTime || '', place: deadline.place || '', owner: deadline.owner || '',
     notes: deadline.notes || '', remindBeforeDays: deadline.remindBeforeDays?.join('、') || '',
     propertySummary: deadline.propertySummary || '', preservationCourt: deadline.preservationCourt || ''
+  };
+  const draft = useProtectedDraft({
+    kind: 'deadline-edit',
+    subjectKey: `${deadline.caseId}:${deadline.id}:${deadline.updatedAt}`,
+    editorId: 'deadline-editor',
+    initialPayload: { form: initialForm }
   });
+  const [form, setForm] = useState(initialForm);
+  const restoredRef = useRef(false);
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<ReturnType<typeof mutationFailure>>();
   const blocked = saving || failure?.refresh;
 
-  const update = (key: keyof typeof form, value: string) => setForm(previous => ({ ...previous, [key]: value }));
+  useEffect(() => {
+    if (!draft.loaded || restoredRef.current) return;
+    restoredRef.current = true;
+    const saved = draft.payload.form as Partial<typeof initialForm> | undefined;
+    if (saved && typeof saved === 'object') setForm(previous => ({ ...previous, ...saved }));
+  }, [draft.loaded]);
+
+  const update = (key: keyof typeof form, value: string) => setForm(previous => {
+    const next = { ...previous, [key]: value };
+    draft.update({ form: next });
+    return next;
+  });
   const shared = deadline.sourceKind === 'shared';
 
   const save = async () => {
@@ -75,6 +95,7 @@ export const DeadlineEditorModal: React.FC<DeadlineEditorModalProps> = ({ deadli
     } finally {
       setSaving(false);
     }
+    void draft.discard();
     onSaved(saved);
     onNotify(deadline.sourceKind === 'shared' ? '已保存到工作台本地视图' : '待办已修改，后续表格同步会保留人工修改');
   };

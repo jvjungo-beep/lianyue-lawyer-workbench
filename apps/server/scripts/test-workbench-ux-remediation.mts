@@ -168,7 +168,7 @@ async function run(): Promise<void> {
       await page.waitForTimeout(100);
     }
     assert.equal(terminal, 'done');
-    const messages = await (await page.request.get(`${baseUrl}/api/cases/${caseA}/messages?channel=assistant&threadId=default`)).json();
+    const messages = await (await page.request.get(`${baseUrl}/api/cases/${caseA}/messages?channel=assistant&threadId=default`, { headers: csrfHeaders })).json();
     assert.deepEqual(messages.messages.map((item: any) => item.role), ['user', 'assistant']);
     assert.equal(chatPosts, 1);
     assert.equal(cancelRequests, 0);
@@ -230,7 +230,10 @@ async function run(): Promise<void> {
     await page.getByRole('button', { name: '关闭未立项详情', exact: true }).click();
     await page.getByRole('button', { name: '查看详情 →', exact: true }).click();
     await page.getByRole('tab', { name: '月历视图', exact: true }).click();
-    const monthStandalone = page.locator('button').filter({ hasText: '09:00 · 未立项 · 未立项事项 1' });
+    const expandMonthDay = page.getByRole('button', { name: /展开 2026-12-29 另有 3 项/ });
+    if (await expandMonthDay.count()) await expandMonthDay.click();
+    const monthStandalone = page.getByLabel('2026-12-29 当天全部事项').locator('button')
+      .filter({ hasText: /09:00[\s\S]*未立项事项 1/ });
     assert.ok(await monthStandalone.count());
     await monthStandalone.last().click();
     await page.getByRole('dialog', { name: '未立项待办：未立项事项 1', exact: true }).waitFor();
@@ -267,8 +270,8 @@ async function run(): Promise<void> {
       await page.getByRole('button', { name: /审批/ }).first().click();
       await page.getByRole('button', { name: '核对对象', exact: true }).click();
       await page.getByText(/危险操作合成节点/).waitFor();
-      await page.getByRole('button', { name: '确认执行 1 项', exact: true }).click();
-      await page.getByText(/已确认并执行/).waitFor();
+      await page.getByRole('button', { name: '确认删除 1 条待办', exact: true }).click();
+      await page.getByText(/已执行/).waitFor();
       record('D1-approval', 'passed', '对象快照、二次确认、单次执行完成');
       await page.getByRole('button', { name: '关闭审批中心', exact: true }).click();
     }

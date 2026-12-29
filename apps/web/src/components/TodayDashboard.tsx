@@ -219,7 +219,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   const pendingReviewCases = useMemo(() => getPendingReviewCases(cases), [cases]);
   const activeCaseCount = useMemo(() => filterMainCaseListByStatus(cases, 'active').length, [cases]);
 
-  const load = async () => {
+  const load = async (): Promise<boolean> => {
     const requestSeq = ++dashboardReadSeq.current;
     setLoading(true);
     setTeamLoading(true);
@@ -227,7 +227,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
       api.getDashboard(),
       api.getTeamTodoOverview()
     ]);
-    if (requestSeq !== dashboardReadSeq.current) return;
+    if (requestSeq !== dashboardReadSeq.current) return false;
     if (dashboardResult.status === 'fulfilled') {
       setData(dashboardResult.value);
       setDashboardUpdatedAt(new Date().toISOString());
@@ -260,6 +260,18 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
     }
     setLoading(false);
     setTeamLoading(false);
+    return dashboardResult.status === 'fulfilled';
+  };
+  const refreshAfterWrite = async () => {
+    if (!(await load())) throw new Error('看板列表刷新失败');
+  };
+  const notifyOperation = (message: string) => {
+    setOperationError('');
+    setOperationMessage(message);
+  };
+  const reportOperationError = (message: string) => {
+    setOperationMessage('');
+    setOperationError(message);
   };
   useEffect(() => {
     void load();
@@ -420,6 +432,19 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
     ? (showAllStandalone ? standaloneTodos : standaloneTodos.slice(0, 5)).map((item) => ({ kind: 'standalone', item }))
     : (scheduleTab === 'future' ? futureItems.slice(0, 5) : recentSchedule).map((item) => ({ kind: 'deadline', item }));
 
+  const openSummaryEntry = (entry: ScheduleEntry) => {
+    if (entry.standalone) {
+      setMiniStandalone(entry.standalone);
+      return;
+    }
+    if (entry.source === 'team') {
+      if (onOpenTeamTodos) onOpenTeamTodos();
+      else setOperationMessage('请在顶部「团队任务」查看该任务');
+      return;
+    }
+    if (entry.caseId) onEnterCase(entry.caseId, 'deadlines', entry.deadline?.id);
+  };
+
   if (scheduleDetailOpen) {
     return (
       <>
@@ -439,7 +464,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
           onOpenTodoDocument={(todo) => setTodoDocument(todo)}
           onOpenSyncModal={() => setSyncOpen(true)}
           onOpenTeamTodosModal={() => onOpenTeamTodos?.()}
-          onRefreshDashboard={load}
+          onRefreshDashboard={async () => { await load(); }}
         />
         {todoDocument && (
           <StandaloneTodoDocumentModal
@@ -641,7 +666,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                   <button
                     className="ml-3 underline cursor-pointer"
                     key={entry.id}
-                    onClick={() => entry.caseId && onEnterCase(entry.caseId, 'deadlines', entry.deadline?.id)}
+                    onClick={() => openSummaryEntry(entry)}
                   >{entry.time || '时间待定'} {entry.caseName} {entry.kindLabel} {entry.title}</button>
                 ))}
               </div>
@@ -658,7 +683,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                   <button
                     className="ml-3 underline cursor-pointer"
                     key={entry.id}
-                    onClick={() => entry.caseId && onEnterCase(entry.caseId, 'deadlines', entry.deadline?.id)}
+                    onClick={() => openSummaryEntry(entry)}
                   >{entry.caseName} {entry.kindLabel} {entry.title}</button>
                 ))}
               </div>
@@ -764,11 +789,11 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
               </div>
               <StandaloneTodoActions
                 todo={miniStandalone}
-                onChanged={async () => { await load(); setMiniStandalone(null); }}
-                onRefresh={load}
-                onNotify={setOperationMessage}
+                onChanged={async () => { await refreshAfterWrite(); setMiniStandalone(null); }}
+                onRefresh={async () => { await load(); }}
+                onNotify={notifyOperation}
                 onOpenDocument={miniStandalone.source === 'intake' && miniStandalone.sourceIntakeId ? () => { const id = miniStandalone.sourceIntakeId!; setMiniStandalone(null); onOpenIntakeItem(id); } : undefined}
-                onError={setOperationError}
+                onError={reportOperationError}
               />
             </div>
           </div>
@@ -869,11 +894,11 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                             <div className="mt-1.5">
                               <StandaloneTodoActions
                                 todo={todo}
-                                onChanged={load}
-                                onRefresh={load}
-                                onNotify={setOperationMessage}
+                                onChanged={refreshAfterWrite}
+                                onRefresh={async () => { await load(); }}
+                                onNotify={notifyOperation}
                                 onOpenDocument={todo.source === 'intake' && todo.sourceIntakeId ? () => setTodoDocument(todo) : undefined}
-                                onError={setOperationError}
+                                onError={reportOperationError}
                               />
                             </div>
                           </div>
@@ -892,9 +917,9 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                       converted={convertedDeadlineIds.has(item.id)}
                       onEnterCase={onEnterCase}
                       onConvertToLog={openDeadlineToLog}
-                      onChanged={load}
-                      onNotify={setOperationMessage}
-                      onError={setOperationError}
+                      onChanged={refreshAfterWrite}
+                      onNotify={notifyOperation}
+                      onError={reportOperationError}
                     />
                   );
                 })

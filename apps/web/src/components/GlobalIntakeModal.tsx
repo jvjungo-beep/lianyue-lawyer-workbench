@@ -169,6 +169,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   const [clearing, setClearing] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [confirmClearPending, setConfirmClearPending] = useState(false);
+  const [confirmRemovePendingIndex, setConfirmRemovePendingIndex] = useState<number | null>(null);
   const [confirmDiscardId, setConfirmDiscardId] = useState<string | null>(null);
   const [restoring, setRestoring] = useState(false);
   const [restoreError, setRestoreError] = useState('');
@@ -200,6 +201,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   overridesRef.current = overrides;
   const chatListRef = useRef<HTMLDivElement>(null);
   const [caseFoldersCache, setCaseFoldersCache] = useState<Record<string, string[]>>({});
+  const [caseFolderErrors, setCaseFolderErrors] = useState<Record<string, string>>({});
   const [creatingFolderForItem, setCreatingFolderForItem] = useState<string | null>(null);
   const [newFolderName, setNewFolderName] = useState('');
   const [creatingFolderBusy, setCreatingFolderBusy] = useState(false);
@@ -264,9 +266,19 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
       const res = await api.listCaseFiles(caseId);
       const dirs = collectFolderPaths(res.files);
       setCaseFoldersCache((prev) => ({ ...prev, [caseId]: dirs }));
+      setCaseFolderErrors((prev) => {
+        if (!(caseId in prev)) return prev;
+        const next = { ...prev };
+        delete next[caseId];
+        return next;
+      });
       applyCaseFolderSuggestions(caseId, dirs);
-    } catch {
-      // Fallback gracefully to template folders if real directory listing fails.
+    } catch (error) {
+      // 读取失败时不把模板目录冒充为已核实的真实目录，显式提示并保留重试入口。
+      setCaseFolderErrors((prev) => ({
+        ...prev,
+        [caseId]: error instanceof Error ? error.message : String(error)
+      }));
     } finally {
       folderRequests.current.delete(caseId);
     }
@@ -811,18 +823,40 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
     try {
       // 未立项路径：只创建“未立项待办”，不复制原件、不删除收件箱暂存。
       const todoOnly = validStaged.filter((it) => !actionOf(it).archive && actionOf(it).addTodo);
+      const todoResults: Array<{ fileName: string; ok: boolean; detail: string }> = [];
       for (const it of todoOnly) {
-        const result = await api.addIntakeTodo(it.intakeId);
-        setOverrides((prev) => ({
-          ...prev,
-          [it.intakeId]: { ...(prev[it.intakeId] || {}), todoAdded: true }
-        }));
-        const first = result.todos[0];
-        onNotify(
-          `已添加未立项待办${first ? `：${first.eventDate}${first.eventTime ? ` ${first.eventTime}` : ''} ${first.title}` : ''}；原件仍暂存在收件箱`
-        );
+        try {
+          const result = await api.addIntakeTodo(it.intakeId);
+          setOverrides((prev) => ({
+            ...prev,
+            [it.intakeId]: { ...(prev[it.intakeId] || {}), todoAdded: true }
+          }));
+          const first = result.todos[0];
+          todoResults.push({
+            fileName: it.originalFileName || it.suggestedFileName || '材料',
+            ok: true,
+            detail: first ? `${first.eventDate}${first.eventTime ? ` ${first.eventTime}` : ''} ${first.title}` : '已添加'
+          });
+        } catch (error) {
+          todoResults.push({
+            fileName: it.originalFileName || it.suggestedFileName || '材料',
+            ok: false,
+            detail: error instanceof Error ? error.message : String(error)
+          });
+        }
       }
-      if (todoOnly.length > 0) await onCommitted([]);
+      if (todoOnly.length > 0) {
+        try { await onCommitted([]); } catch { /* 保留逐项回执，可手动刷新 */ }
+        const succeeded = todoResults.filter((item) => item.ok);
+        const failed = todoResults.filter((item) => !item.ok);
+        const okText = succeeded.length
+          ? `已添加 ${succeeded.length} 条未立项待办${succeeded[0]?.detail ? `（如 ${succeeded[0].detail}）` : ''}`
+          : '未添加未立项待办';
+        const failedText = failed.length
+          ? `；${failed.length} 条失败/待核实：${failed.map((item) => `${item.fileName}（${item.detail}）`).join('；')}`
+          : '';
+        onNotify(`${okText}${failedText}；原件仍暂存在收件箱`);
+      }
 
       if (toArchive.length === 0) return;
 
@@ -1113,14 +1147,37 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                         {f.size >= 1024 * 1024 ? `${(f.size / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(f.size / 1024))} KB`}
                       </span>
                     </span>
-                    <button
-                      type="button"
-                      title="移出待分析"
-                      onClick={() => setPendingFiles((prev) => prev.filter((_, i) => i !== idx))}
-                      className="p-0.5 text-slate-400 hover:text-rose-600 rounded cursor-pointer shrink-0"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
+                    {confirmRemovePendingIndex === idx ? (
+                      <span className="flex shrink-0 items-center gap-1 text-[11px]">
+                        <span className="text-rose-700">确认移出《{f.name}》？</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPendingFiles((prev) => prev.filter((_, i) => i !== idx));
+                            setConfirmRemovePendingIndex(null);
+                          }}
+                          className="rounded bg-rose-700 px-2 py-0.5 font-medium text-white cursor-pointer"
+                        >
+                          确认移出
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmRemovePendingIndex(null)}
+                          className="btn-secondary px-2 py-0.5 cursor-pointer"
+                        >
+                          保留
+                        </button>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        title="移出待分析（需二次确认）"
+                        onClick={() => setConfirmRemovePendingIndex(idx)}
+                        className="p-0.5 text-slate-400 hover:text-rose-600 rounded cursor-pointer shrink-0"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -1652,6 +1709,12 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                                 );
                               })()}
                             </select>
+                            {ov?.caseSelection && ov.caseSelection !== CREATE_NEW_SENTINEL && caseFolderErrors[ov.caseSelection] && (
+                              <p role="alert" className="mt-1 flex flex-wrap items-center gap-1 text-[11px] text-amber-800">
+                                本案真实目录读取失败（{caseFolderErrors[ov.caseSelection]}），以下显示模板/建议路径，尚未核实真实目录。
+                                <button type="button" onClick={() => { void ensureCaseFoldersLoaded(ov.caseSelection); }} className="underline cursor-pointer">重新读取</button>
+                              </p>
+                            )}
                             {ov?.folderSuggestion?.kind === 'new' && (
                               <p className="mt-1 text-[11px] text-slate-500">
                                 {ov.folderSuggestion.reason}；确认归档时自动创建

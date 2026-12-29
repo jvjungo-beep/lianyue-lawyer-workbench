@@ -177,7 +177,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       setNewOppName('');
       setNewOppAlias('');
       onCaseCreated(res.profile.caseId);
-      onNotify(`已新建案件并在外置硬盘初始化 6 大标准诉讼目录`);
+      onNotify(`已新建案件并初始化标准办案目录`);
     } catch (err) {
       onNotify(`创建失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -375,7 +375,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               <span className="hidden lg:inline">合同审查</span>
             </button>
           )}
-          <AgentApprovalCenter />
+          <AgentApprovalCenter activeCaseId={currentCase?.caseId} />
           <button
             onClick={openSettingsModal}
             className="topbar-glass flex h-9 items-center gap-2 rounded-md px-3 text-xs cursor-pointer"

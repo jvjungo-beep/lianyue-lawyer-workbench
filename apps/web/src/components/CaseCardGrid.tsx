@@ -288,7 +288,7 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
               onClick={() => setCategory('all')}
               className={`inline-flex h-[30px] items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium tabular-nums cursor-pointer transition-colors ${
                 category === 'all'
-                  ? 'border-[#17243a] bg-[#17243a] text-white'
+                  ? 'border-slate-300 bg-slate-100 text-slate-800'
                   : 'border-[#e2e6ed] bg-white text-slate-600 hover:border-slate-300'
               }`}
             >
@@ -433,7 +433,7 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
             )}
           </div>
           <div className="relative">
-            <button onClick={() => { setAddOpen((open) => !open); setToolsOpen(false); }} aria-expanded={addOpen} className="flex h-8 items-center gap-1.5 rounded-lg bg-[#17243a] px-3.5 text-[12px] font-medium text-white hover:bg-[#223452] cursor-pointer">
+            <button onClick={() => { setAddOpen((open) => !open); setToolsOpen(false); }} aria-expanded={addOpen} className="flex h-8 items-center gap-1.5 rounded-lg border border-[#e7c9d2] bg-[#fdf6f8] px-3.5 text-[12px] font-medium text-[#9f1e3a] hover:bg-[#f9edf0] cursor-pointer">
               <FolderPlus className="h-3.5 w-3.5" />添加案件
             </button>
             {addOpen && (

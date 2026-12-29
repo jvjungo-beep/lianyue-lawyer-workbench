@@ -37,7 +37,7 @@ export function buildScheduleMonthCells(anchor: Date): Array<ScheduleMonthCell |
 /** 月历使用完整 pending 集合，而不是首页用于摘要的前五条。 */
 export function getDashboardScheduleItems(data: DashboardData | null): DeadlineRecord[] {
   if (!data) return [];
-  return [...(data.overdueItems || []), ...(data.upcomingDeadlines || [])];
+  return [...(data.overdueItems || []), ...(data.upcomingDeadlines || []), ...(data.unscheduledItems || [])];
 }
 
 export function groupCriticalScheduleItems(items: DeadlineRecord[]): Map<string, DeadlineRecord[]> {

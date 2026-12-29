@@ -150,7 +150,7 @@ export const ChatThreadBar: React.FC<ChatThreadBarProps> = ({
       className="relative flex h-11 shrink-0 items-center justify-between gap-2 border-b border-[#e6eaf0] bg-white px-3.5"
     >
       <div className="flex min-w-0 items-center gap-2">
-        <span className="flex h-5.5 w-5.5 shrink-0 items-center justify-center rounded-md bg-[#1e293b] text-white">
+        <span className="flex h-5.5 w-5.5 shrink-0 items-center justify-center rounded-md border border-[#e7c9d2] bg-[#f9edf0] text-[#9f1e3a]">
           <Sparkles className="h-3 w-3" />
         </span>
         {renaming ? (
@@ -165,7 +165,7 @@ export const ChatThreadBar: React.FC<ChatThreadBarProps> = ({
             <button
               type="submit"
               disabled={busy || !renameDraft.trim()}
-              className="cursor-pointer rounded bg-[#1e293b] p-1 text-white disabled:opacity-40"
+              className="cursor-pointer rounded border border-[#e7c9d2] bg-[#f9edf0] p-1 text-[#9f1e3a] hover:bg-[#f4e1e6] disabled:opacity-40"
               title="保存标题"
             >
               <Check className="h-3.5 w-3.5" />

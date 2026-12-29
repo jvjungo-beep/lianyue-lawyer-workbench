@@ -1280,7 +1280,19 @@ const Workbench: React.FC = () => {
       const refs = options.referencedDocIds?.length ? [...options.referencedDocIds] :
         here() && skillId === 'doc-deep-read' && selectedDocId ? [selectedDocId] : [];
       const sourceVersions = options.sourceVersions || Object.fromEntries(documents.filter(d => refs.includes(d.id)).map(d => [d.id, d.sha256]));
-      await options.write({ phase: 'routed', skillId, referencedDocIds: refs, kind, sourceVersions });
+      const evidenceRequestBody = kind === 'evidence-list'
+        ? {
+            operationId,
+            documentIds: [...refs],
+            ...(refs.length ? {
+              sourceVersions: refs
+                .map(docId => ({ docId, sha256: sourceVersions[docId] }))
+                .filter((item): item is { docId: string; sha256: string } => typeof item.sha256 === 'string')
+            } : {})
+          }
+        : undefined;
+      await options.write({ phase: 'routed', skillId, referencedDocIds: refs, kind, sourceVersions,
+        ...(evidenceRequestBody ? { requestBody: evidenceRequestBody } : {}) });
       if (!valid()) throw new Error('已取消识别或署名已切换，尚未提交');
       if (!here() && route.kind !== 'assistant') throw new Error('已离开原案，尚未提交，请回原案继续');
       if (route.kind === 'criminal-review') {
@@ -1349,17 +1361,26 @@ const Workbench: React.FC = () => {
           (error as { operationKind?: string }).operationKind = 'evidence-list';
           throw error;
         }
-        if (!here()) return 'done';
+        const receipt = created.receipt!;
+        if (!here()) {
+          await options.write({ phase: 'review', receipt, refreshState: 'ready' }).catch(() => {});
+          return 'review';
+        }
         try {
           const docsRes = await api.listDocuments(caseId);
-          if (!here()) return 'done';
+          if (!here()) {
+            await options.write({ phase: 'review', receipt, refreshState: 'ready' }).catch(() => {});
+            return 'review';
+          }
           setDocuments(docsRes.documents.filter(doc => doc.caseId === caseId));
           showNewFile(caseId, created.document.id, created.document.fileName);
           notify('证据清单已生成，请核对内容');
+          await options.write({ phase: 'review', receipt, refreshState: 'ready' }).catch(() => {});
         } catch (error) {
           notify(`证据清单已生成 · 文件列表刷新失败：${error instanceof Error ? error.message : String(error)}；请只刷新文件列表，不要重新生成`);
+          await options.write({ phase: 'review', receipt, refreshState: 'failed' }).catch(() => {});
         }
-        return 'done';
+        return 'review';
       }
       const payload = {
         message: text, channel: 'assistant' as const, threadId: commandThreadId, skillId, referencedDocIds: refs,
@@ -1787,6 +1808,8 @@ const Workbench: React.FC = () => {
                   onRemoveExternalRef={removeExternalRef}
                   messageCount={messages.length}
                   onClearChat={() => handleClearThread(activeThreadId)}
+                  onDocumentsUpdated={(docs) => setDocuments(docs)}
+                  onOpenDocument={(documentId) => showNewFile(currentCaseId, documentId)}
                 />
               </section>
 

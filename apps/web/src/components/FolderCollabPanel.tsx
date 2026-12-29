@@ -210,6 +210,46 @@ function localToday(): string {
   return `${year}-${month}-${day}`;
 }
 
+interface FolderCollabDraftState {
+  taskContent: string;
+  taskAssignee: string;
+  taskDue: string;
+  logDate: string;
+  logContent: string;
+}
+
+function folderDraftKey(caseId: string, authorId: string): string {
+  return `litigation.folder-collab.draft.v1:${caseId}:${authorId}`;
+}
+
+function readFolderDraft(caseId: string, authorId: string): Partial<FolderCollabDraftState> | null {
+  try {
+    const raw = window.localStorage.getItem(folderDraftKey(caseId, authorId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<FolderCollabDraftState>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      taskContent: typeof parsed.taskContent === 'string' ? parsed.taskContent : '',
+      taskAssignee: typeof parsed.taskAssignee === 'string' ? parsed.taskAssignee : '',
+      taskDue: typeof parsed.taskDue === 'string' ? parsed.taskDue : '',
+      logDate: typeof parsed.logDate === 'string' && parsed.logDate ? parsed.logDate : localToday(),
+      logContent: typeof parsed.logContent === 'string' ? parsed.logContent : ''
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeFolderDraft(caseId: string, authorId: string, draft: FolderCollabDraftState): void {
+  try {
+    if (!draft.taskContent && !draft.logContent && !draft.taskAssignee && !draft.taskDue) {
+      window.localStorage.removeItem(folderDraftKey(caseId, authorId));
+      return;
+    }
+    window.localStorage.setItem(folderDraftKey(caseId, authorId), JSON.stringify(draft));
+  } catch { /* 存储不可用时保留内存输入 */ }
+}
+
 function formatTime(value?: string): string {
   if (!value) return '—';
   const date = new Date(value);
@@ -243,6 +283,7 @@ export const FolderCollabPanel: React.FC<FolderCollabPanelProps> = ({
   const [snapshot, setSnapshot] = useState<FolderCollabSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   const [readError, setReadError] = useState('');
+  const [lastSuccessAt, setLastSuccessAt] = useState('');
   const [activeTab, setActiveTab] = useState<FolderCollabTab>(initialTab);
   const [notice, setNotice] = useState('');
   const [actionError, setActionError] = useState('');
@@ -273,23 +314,19 @@ export const FolderCollabPanel: React.FC<FolderCollabPanelProps> = ({
   const eventRequestsRef = useRef<Record<string, FolderCollabTodoEventInput>>({});
   const snapshotRootRevisionRef = useRef('');
   const draftRootRevisionRef = useRef('');
+  const draftLoadedKeyRef = useRef('');
 
   openRef.current = open;
   authorRef.current = author;
 
   const isolateDraftForRootChange = useCallback((message: string) => {
-    // 换根/换目录版本：隔离输入、重试键与旧 base 请求，迟到响应按 mutationEpoch 丢弃。
+    // 换根/换目录版本：保留用户输入，只隔离旧重试键与旧 base 请求，迟到响应按 mutationEpoch 丢弃。
     createTodoRequestRef.current = null;
     createLogRequestRef.current = null;
     eventRequestsRef.current = {};
     setPendingCreateTodo(null);
     setPendingCreateLog(null);
     setPendingEvents({});
-    setTaskContent('');
-    setTaskAssignee('');
-    setTaskDue('');
-    setLogContent('');
-    setLogDate(localToday());
     draftRootRevisionRef.current = '';
     mutationEpochRef.current += 1;
     setNotice('');
@@ -315,9 +352,25 @@ export const FolderCollabPanel: React.FC<FolderCollabPanelProps> = ({
         isolateDraftForRootChange('案件目录版本已变化，原草稿与重试已隔离；请重新确认后再填写。');
       }
       snapshotRootRevisionRef.current = nextRevision;
+      setLastSuccessAt(new Date().toISOString());
       setSnapshot(next);
     } catch (error) {
       if (readGuard.current.isCurrent(token) && caseIdRef.current === targetCaseId && openRef.current) {
+        const status = errorStatus(error);
+        if (status === 401 || status === 403) {
+          // 无权访问时立即清掉旧私有内容，避免继续在旧快照上写入。
+          setSnapshot(null);
+          setTaskContent('');
+          setTaskAssignee('');
+          setTaskDue('');
+          setLogContent('');
+          setLogDate(localToday());
+          draftRootRevisionRef.current = '';
+          const authorId = readWorkAuthor()?.id;
+          if (authorId) {
+            try { window.localStorage.removeItem(folderDraftKey(targetCaseId, authorId)); } catch { /* ignore */ }
+          }
+        }
         setReadError(errorText(error));
       }
     } finally {
@@ -332,16 +385,40 @@ export const FolderCollabPanel: React.FC<FolderCollabPanelProps> = ({
     setPendingCreateTodo(null);
     setPendingCreateLog(null);
     setPendingEvents({});
-    setTaskContent('');
-    setTaskAssignee('');
-    setTaskDue('');
-    setLogContent('');
-    setLogDate(localToday());
     setActionError('');
     setNotice('');
     draftRootRevisionRef.current = '';
     mutationEpochRef.current += 1;
   }, []);
+
+  const hydrateDraft = useCallback((targetCaseId: string, authorId: string) => {
+    const key = `${targetCaseId}:${authorId}`;
+    draftLoadedKeyRef.current = key;
+    const stored = readFolderDraft(targetCaseId, authorId);
+    setTaskContent(stored?.taskContent || '');
+    setTaskAssignee(stored?.taskAssignee || '');
+    setTaskDue(stored?.taskDue || '');
+    setLogContent(stored?.logContent || '');
+    setLogDate(stored?.logDate || localToday());
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const currentAuthor = readWorkAuthor();
+    if (!currentAuthor) {
+      draftLoadedKeyRef.current = '';
+      return;
+    }
+    const key = `${caseId}:${currentAuthor.id}`;
+    if (draftLoadedKeyRef.current === key) return;
+    hydrateDraft(caseId, currentAuthor.id);
+  }, [caseId, open, author?.id, hydrateDraft]);
+
+  useEffect(() => {
+    if (!open || !author?.id) return;
+    if (draftLoadedKeyRef.current !== `${caseId}:${author.id}`) return;
+    writeFolderDraft(caseId, author.id, { taskContent, taskAssignee, taskDue, logDate, logContent });
+  }, [open, caseId, author?.id, taskContent, taskAssignee, taskDue, logDate, logContent]);
 
   useEffect(() => {
     caseIdRef.current = caseId;
@@ -353,6 +430,7 @@ export const FolderCollabPanel: React.FC<FolderCollabPanelProps> = ({
     setShowFullIds(false);
     setActiveTab(initialTab);
     setReadError('');
+    setLastSuccessAt('');
     resetDraftAndRetries();
     draftAuthorRef.current = readWorkAuthor();
     if (open) void load();
@@ -388,7 +466,7 @@ export const FolderCollabPanel: React.FC<FolderCollabPanelProps> = ({
   }, [author?.id, resetDraftAndRetries]);
 
   const blockedReason = folderCollabWriteBlockedReason(snapshot, author);
-  const canWrite = Boolean(snapshot && !blockedReason);
+  const canWrite = Boolean(snapshot && !blockedReason && !readError && !loading);
   const authors = useMemo(() => snapshot?.authors || [], [snapshot]);
   const groups = useMemo(() => groupFolderCollabTodos(snapshot?.todos || []), [snapshot]);
   const logs = useMemo(() => sortFolderCollabLogs(snapshot?.logs || []), [snapshot]);
@@ -767,7 +845,7 @@ export const FolderCollabPanel: React.FC<FolderCollabPanelProps> = ({
         )}
         {readError && (
           <div role="alert" className="flex shrink-0 items-center justify-between gap-3 border-b border-rose-100 bg-rose-50 px-4 py-2 text-xs text-rose-700">
-            <span>本案文件夹读取失败：{readError}</span>
+            <span>本案文件夹读取失败：{readError}；已暂停写入{lastSuccessAt ? `，仅显示 ${formatTime(lastSuccessAt)} 的只读快照` : ''}</span>
             <button type="button" onClick={() => void load()} className="shrink-0 underline cursor-pointer">重试</button>
           </div>
         )}

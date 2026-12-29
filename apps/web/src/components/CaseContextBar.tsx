@@ -104,7 +104,7 @@ export const CaseContextBar: React.FC<CaseContextBarProps> = ({
         title={showPreview ? '收起原件预览' : '展开原件预览'}
         className={`flex h-7 cursor-pointer items-center gap-1 rounded-md border px-2.5 text-xs font-medium whitespace-nowrap ${
           showPreview
-            ? 'border-[#1e293b] bg-[#1e293b] text-white'
+            ? 'border-[#cbd5e1] bg-[#eef1f5] text-[#17243a]'
             : 'border-[#d7dde7] bg-white text-slate-600 hover:bg-slate-50'
         }`}
       >

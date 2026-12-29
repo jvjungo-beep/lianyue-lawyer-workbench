@@ -159,6 +159,12 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
   const [reassignTodoId, setReassignTodoId] = useState<string | null>(null);
   const [reassignTarget, setReassignTarget] = useState('');
 
+  const invalidateCreateRetry = () => {
+    if (!createRequestRef.current) return;
+    createRequestRef.current = null;
+    setOperationError('表单已修改，将作为新请求创建；上一未确认请求如可能已执行，请保留原内容并核实。');
+  };
+
   const caseMap = useMemo(() => new Map(cases.map((item) => [item.id, item.name])), [cases]);
   const today = dashboardData?.today || toIsoDate(new Date());
 
@@ -238,7 +244,8 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
   const allDeadlines = useMemo(() => {
     const overdue = dashboardData?.overdueItems || [];
     const upcoming = dashboardData?.upcomingDeadlines || [];
-    return filterDashboardDeadlinesForSources([...overdue, ...upcoming], sources);
+    const unscheduled = dashboardData?.unscheduledItems || [];
+    return filterDashboardDeadlinesForSources([...overdue, ...upcoming, ...unscheduled], sources);
   }, [dashboardData, sources.shared.state]);
   // 与首页月历、摘要共用同一统一投影（来源+稳定 ID，纯日期/带时区时刻分开归日）。
   const scheduleProjection = useMemo(() => projectSchedule({
@@ -1203,12 +1210,12 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
             </div>
             <label className="block space-y-1 text-xs text-slate-600">
               <span>任务内容</span>
-              <textarea required rows={3} value={newContent} onChange={(e) => setNewContent(e.target.value)} placeholder="例如：整理补充证据目录并核对签收页码" className="field-control w-full px-3 py-2 text-xs" />
+              <textarea required rows={3} value={newContent} onChange={(e) => { invalidateCreateRetry(); setNewContent(e.target.value); }} placeholder="例如：整理补充证据目录并核对签收页码" className="field-control w-full px-3 py-2 text-xs" />
             </label>
             <div className="grid grid-cols-2 gap-3">
               <label className="block space-y-1 text-xs text-slate-600">
                 <span>负责人</span>
-                <select value={newAssignee} onChange={(e) => setNewAssignee(e.target.value)} className="field-control w-full px-2.5 py-1.5 text-xs">
+                <select value={newAssignee} onChange={(e) => { invalidateCreateRetry(); setNewAssignee(e.target.value); }} className="field-control w-full px-2.5 py-1.5 text-xs">
                   {(teamOverview?.members || []).map((m) => (
                     <option key={m.personKey} value={m.personKey}>{m.name}</option>
                   ))}
@@ -1216,18 +1223,26 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
               </label>
               <label className="block space-y-1 text-xs text-slate-600">
                 <span>截止日期（可选）</span>
-                <input type="date" value={newDueAt} onChange={(e) => setNewDueAt(e.target.value)} className="field-control w-full px-2.5 py-1.5 text-xs" />
+                <input type="date" value={newDueAt} onChange={(e) => { invalidateCreateRetry(); setNewDueAt(e.target.value); }} className="field-control w-full px-2.5 py-1.5 text-xs" />
               </label>
             </div>
             <label className="block space-y-1 text-xs text-slate-600">
               <span>关联案件（可选）</span>
-              <select value={newCaseId} onChange={(e) => setNewCaseId(e.target.value)} className="field-control w-full px-2.5 py-1.5 text-xs">
+              <select value={newCaseId} onChange={(e) => { invalidateCreateRetry(); setNewCaseId(e.target.value); }} className="field-control w-full px-2.5 py-1.5 text-xs">
                 <option value="">不关联特定案件</option>
                 {cases.filter((c) => !c.excluded).map((c) => (
                   <option key={c.id} value={c.id}>{c.name}</option>
                 ))}
               </select>
             </label>
+            {createRequestRef.current && (
+              <p role="status" className="rounded-md border border-amber-200 bg-amber-50 p-2.5 text-[11px] leading-5 text-amber-900">
+                正在重试上次未确认的原请求：{createRequestRef.current.request.content}
+                {createRequestRef.current.request.dueAt ? ` · 截止 ${createRequestRef.current.request.dueAt}` : ''}
+                {createRequestRef.current.request.caseNameSnapshot ? ` · 关联 ${createRequestRef.current.request.caseNameSnapshot}` : ''}
+                。修改任意字段后将作为新请求创建，原请求需另行核实。
+              </p>
+            )}
             {operationError && <p role="alert" className="rounded-md bg-rose-50 p-3 text-xs leading-5 text-rose-700">{operationError}</p>}
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setCreateOpen(false)} className="btn-secondary px-3.5 py-1.5 text-xs cursor-pointer">取消</button>

@@ -1,3 +1,5 @@
+import type { EvidenceReceipt, EvidenceRequestBody } from './commandReceipt';
+
 export type CaseCommandPhase = 'frozen' | 'routing' | 'routed' | 'submitting' | 'accepted' | 'failed' | 'pending_verification';
 
 export interface CaseCommandState {
@@ -64,6 +66,7 @@ export type FrozenCard = {
   text: string; rawInput: string; referencedDocIds: string[]; skillId?: string; draftVersion: number;
   draftId: string; phase: FrozenPhase; kind?: string; taskId?: string; error?: string;
   reasoningEffort?: string; reselectFiles?: boolean; sourceVersions?: Record<string, string>;
+  requestBody?: EvidenceRequestBody; receipt?: EvidenceReceipt; refreshState?: 'failed' | 'ready';
 };
 
 export function phaseLabel(phase: FrozenPhase, restored = false) {
@@ -80,8 +83,20 @@ export function phaseLabel(phase: FrozenPhase, restored = false) {
 /** 只保存冻结字段。外部文件、授权和任意附加对象不进入私有层。 */
 export function freezeCommand(card: FrozenCard): FrozenCard {
   const { operationId, caseId, threadId, originTab, text, rawInput, skillId, draftId, draftVersion,
-    phase, kind, taskId, error, reasoningEffort, reselectFiles, sourceVersions } = card;
+    phase, kind, taskId, error, reasoningEffort, reselectFiles, sourceVersions, requestBody, receipt, refreshState } = card;
+  const safeRequestBody = kind === 'evidence-list' && requestBody && requestBody.operationId === operationId
+    ? {
+        operationId: requestBody.operationId,
+        ...(Array.isArray(requestBody.documentIds) ? { documentIds: [...requestBody.documentIds] } : {}),
+        ...(Array.isArray(requestBody.sourceVersions)
+          ? { sourceVersions: requestBody.sourceVersions.map(item => ({ docId: item.docId, sha256: item.sha256 })) }
+          : {})
+      }
+    : undefined;
   return { operationId, caseId, threadId, originTab, text, rawInput, skillId, draftId, draftVersion,
     phase, kind, taskId, error, reasoningEffort, reselectFiles, sourceVersions: { ...sourceVersions },
-    referencedDocIds: [...card.referencedDocIds] };
+    referencedDocIds: [...card.referencedDocIds],
+    ...(safeRequestBody ? { requestBody: safeRequestBody } : {}),
+    ...(receipt && typeof receipt === 'object' ? { receipt: { ...receipt } } : {}),
+    ...(refreshState === 'failed' || refreshState === 'ready' ? { refreshState } : {}) };
 }
