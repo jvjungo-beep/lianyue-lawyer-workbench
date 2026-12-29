@@ -29,6 +29,9 @@ interface ChatWorkspaceProps {
   skills: SkillInfo[];
   uploading: boolean;
   uploadStatusText: string;
+  focusTaskId?: string;
+  conversationIssue?: { label: string; detail: string; part: string } | null;
+  onRetryRead?: () => void;
   isPreparing?: boolean;
   preparingStatus?: string;
   preparingStartedAt?: number | null;
@@ -82,6 +85,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   skills,
   uploading,
   uploadStatusText,
+  conversationIssue, onRetryRead, focusTaskId,
   isPreparing = false,
   preparingStatus = '',
   preparingStartedAt = null,
@@ -121,7 +125,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     isStreaming,
     stopRequested,
     cancelled,
-    error: streamingError,
+    error: isStreaming || streamingError === '已停止本次处理' ? null : streamingError,
     status: streamingStatus,
     startedAt: streamingStartedAt ?? startedAtRef.current,
     now
@@ -145,7 +149,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         startedAtRef.current = streamingStartedAt;
       }
     } else if (wasStreamingRef.current && stopRequested) {
-      setCancelled(true);
+      setCancelled(streamingError === '已停止本次处理');
       setStopRequested(false);
     }
     wasStreamingRef.current = isStreaming;
@@ -154,7 +158,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
   useEffect(() => {
     const container = scrollContainerRef.current;
-    if (!container) return;
+    if (!container || (focusTaskId && !isStreaming)) return;
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     container.scrollTo({ top: container.scrollHeight, behavior: reducedMotion ? 'auto' : 'smooth' });
   }, [messages.length, streamingText, uploading, isStreaming, isPreparing, cancelled, streamingError]);
@@ -228,7 +232,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             </div>
           )}
 
-          {messages.length === 0 && !runView.visible && !isPreparing && !uploading ? (
+          {conversationIssue && <div role={conversationIssue.detail ? 'alert' : 'status'} className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm">
+            {conversationIssue.label} {conversationIssue.detail}
+            {conversationIssue.part !== 'loading' && <button onClick={onRetryRead} className="ml-3 underline">重新读取</button>}
+          </div>}
+          {!conversationIssue && messages.length === 0 && !runView.visible && !isPreparing && !uploading ? (
             <div className="flex min-h-[340px] flex-col items-center justify-center text-center">
               <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#1e293b] text-white">
                 <Sparkles className="h-5 w-5" />
@@ -282,7 +290,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               {messages.map((message) => {
                 if (message.role === 'user') {
                   return (
-                    <div key={message.id} className="flex justify-end">
+                    <div key={message.id} data-message-id={message.id} data-origin="assistant" className="flex justify-end">
                       <div className="max-w-[85%] rounded-xl rounded-tr-sm border border-[#ead8de] bg-[#f9edf0] px-4 py-3 text-[13px] leading-6 text-[#64283a]">
                         {message.skillId && message.skillId !== 'case-qa' && (
                           <span className="mr-2 inline-block rounded-sm border border-[#e7c9d2] bg-white/70 px-1.5 py-0.5 text-xs text-[#9f1e3a]">
@@ -311,7 +319,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   };
 
                   return (
-                    <section key={message.id} className="overflow-hidden rounded-lg border border-[#d7dde7] bg-white shadow-[0_2px_10px_rgba(19,35,62,0.035)]">
+                    <section key={message.id} data-message-id={message.id} data-origin="assistant" className="overflow-hidden rounded-lg border border-[#d7dde7] bg-white shadow-[0_2px_10px_rgba(19,35,62,0.035)]">
                       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#edf0f4] px-4 py-3">
                         <div className="flex min-w-0 items-center gap-2 text-[13px] font-semibold text-[#17243a]">
                           <FolderArchive className="h-4 w-4 shrink-0 text-[#a61e3c]" />
@@ -464,7 +472,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
                 const toolTrace = message.metadata?.toolTrace || [];
                 return (
-                  <article key={message.id} className="border-b border-slate-200/80 pb-5">
+                  <article key={message.id} data-message-id={message.id} data-origin="assistant" className="border-b border-slate-200/80 pb-5">
                     <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-slate-400">
                       <Sparkles className="h-3.5 w-3.5 text-[#a61e3c]" />
                       {skills.find((skill) => skill.id === message.skillId)?.displayName || '案卷溯源问答'}
@@ -483,12 +491,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 );
               })}
 
-              {isPreparing && !runView.visible && (
-                <AiThinkingIndicator
-                  testId="assistant-ai-thinking"
-                  status={preparingStatus || 'AI 正在思考并理解您的指令…'}
-                  startedAt={preparingStartedAt}
-                />
+              {isPreparing && !isStreaming && (
+                <div role="status" className="rounded border bg-white p-3 text-sm">{preparingStatus || '正在识别指令'}</div>
               )}
 
               {(runView.visible || stopError) && (

@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { extractDraftingSourceMeta, sourceExcerptSummary, sourceExcerptWarning } from './sourceExcerpt';
+import { createTaskStore } from './taskStore';
+import { exactTask } from './caseConversationLoad';
 
 test('R14 材料范围元数据提示独立显示，缺文字页与旧版无范围均提示，不把提示混入正文', () => {
   const meta = extractDraftingSourceMeta({
@@ -82,22 +84,24 @@ test('R19 模板搜索去空白、第21次留版先另存或取消，律师函�
   assert.match(letter, /保存回包丢失，结果待核实/);
 });
 
-test('R20 任务中心按原线程/审批/成果返回，共用根级订阅，旧任务只读且取消保留检查点', () => {
-  const tc = fs.readFileSync(new URL('./components/TaskCenter.tsx', import.meta.url), 'utf8');
-  assert.match(tc, /store\.refresh\('all'\)/);
-  assert.match(tc, /if \(store\)/, '任务页使用根级订阅而非组件内第二个计时器');
-  assert.match(tc, /旧任务缺定位，仅只读/);
-  assert.match(tc, /审批 \{task\.approvalId\}/);
-  assert.match(tc, /产物 \{task\.artifactIds\?\.length \?\? 0\}/);
-  assert.match(tc, /事件序号 \{task\.eventSeq \?\? '未知'\}/);
-  assert.match(tc, /取消任务（保留检查点）/);
-  assert.match(tc, /清除|clearInterval\(timer\)/);
-  const app = fs.readFileSync(new URL('./App.tsx', import.meta.url), 'utf8');
-  assert.match(app, /options\?\.threadId/);
-  assert.match(app, /原任务对话线程已不存在/);
-  assert.match(app, /options\?\.approvalId/);
-  assert.match(app, /原任务审批对象已过期/);
-  assert.match(app, /onOpenTask=/);
+test('R20 根级任务订阅按桶保留页面快照，旧任务只读且精确定位可打开', async () => {
+  const snapshot = (bucket: string, items: any[]) => ({
+    asOf: `2026-12-29T00:00:0${bucket === 'all' ? '1' : '2'}Z`,
+    counts: { active: 1, pendingApprovals: 0, unseenDone: 0, failed: 0 }, items
+  });
+  const running = { id: 'task-running', caseId: 'case-a', status: 'running', threadId: 'default', channel: 'todos_logs', originTab: 'todos', userMessageId: 'user-1' };
+  const done = { id: 'task-done', caseId: 'case-a', status: 'done', threadId: 'default', channel: 'todos_logs', originTab: 'todos', userMessageId: 'user-2', revision: 2 };
+  const store = createTaskStore({ loadOverview: async bucket => snapshot(bucket || 'active', bucket === 'all' ? [running, done] : [running]) as any });
+  const storeInstance = store;
+  storeInstance.setBucket('all');
+  await storeInstance.refresh('all');
+  await storeInstance.refresh('active');
+  assert.deepEqual(storeInstance.getBucketItems('all').map(task => task.id), ['task-running', 'task-done'], '顶部 active 刷新不得清空任务中心 all');
+  assert.equal(exactTask(running as any), true);
+  assert.equal(exactTask({ ...done, threadId: undefined } as any), false, '缺线程的旧任务只能只读');
+  storeInstance.stopPolling();
+  storeInstance.startPolling(() => false);
+  storeInstance.stopPolling();
 });
 
 test('R21 正式归档 UI 只读清单/预览/二次确认/按号重开，不搬移目录；R18 搜索与偏好按用户隔离', () => {

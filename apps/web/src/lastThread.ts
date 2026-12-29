@@ -51,3 +51,9 @@ export function chooseInitialThread(input: {
   if (input.rememberedThreadId && (input.rememberedThreadId === 'default' || input.availableThreadIds.includes(input.rememberedThreadId))) return input.rememberedThreadId;
   return input.availableThreadIds[0] || 'default';
 }
+
+export function resolveLastThread(input: Parameters<typeof chooseInitialThread>[0]) {
+  const unavailable = (id?: string) => Boolean(id && id !== 'default' && !input.availableThreadIds.includes(id));
+  if (unavailable(input.explicitThreadId)) throw new Error('原会话已删除或不可用');
+  return { threadId: chooseInitialThread(input), expired: !input.explicitThreadId && unavailable(input.rememberedThreadId) };
+}

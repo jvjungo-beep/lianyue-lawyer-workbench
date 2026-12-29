@@ -3,6 +3,7 @@ import { Bell, Check, Loader2, ShieldAlert, X, XCircle } from 'lucide-react';
 import type { AgentApprovalItem } from '@litigation/shared';
 import { api } from '../api';
 import { ApprovalTargetReview } from './ApprovalTargetReview';
+import { approvalFocusFromEvent } from '../approvalReview';
 
 const TOOL_LABELS: Record<string, string> = {
   dismiss_case: '移出平台（只删登记与索引）',
@@ -37,6 +38,7 @@ export function AgentApprovalCenter() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
   const [tab, setTab] = useState<'pending' | 'history'>('pending');
+  const [focusApprovalId, setFocusApprovalId] = useState<string>();
   const mounted = useRef(true);
 
   const refreshCount = useCallback(async () => {
@@ -51,7 +53,12 @@ export function AgentApprovalCenter() {
   useEffect(() => {
     mounted.current = true;
     void refreshCount();
-    const openHandler = () => { setOpen(true); void load('pending'); };
+    const openHandler = (event: Event) => {
+      setFocusApprovalId(approvalFocusFromEvent(event));
+      setTab('pending');
+      setOpen(true);
+      void load('pending');
+    };
     window.addEventListener('litigation:open-approvals', openHandler);
     const timer = window.setInterval(() => void refreshCount(), 20000);
     return () => {
@@ -86,27 +93,33 @@ export function AgentApprovalCenter() {
   }, []);
 
   const openCenter = useCallback(() => {
+    setFocusApprovalId(undefined);
     setOpen(true);
     setTab('pending');
     void load('pending');
   }, [load]);
 
-  const decide = useCallback(async (item: AgentApprovalItem, action: 'approve' | 'reject') => {
+  useEffect(() => {
+    if (!open || !focusApprovalId || loading) return;
+    const frame = requestAnimationFrame(() => {
+      const target = document.querySelector<HTMLElement>(`[data-approval-id="${CSS.escape(focusApprovalId)}"]`);
+      target?.scrollIntoView({ block: 'center' });
+      target?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [open, focusApprovalId, items, loading]);
+
+  const decide = useCallback(async (item: AgentApprovalItem) => {
     if (busyId) return;
     setBusyId(item.id);
     setNotice('');
     try {
-      if (action === 'approve') {
-        await api.approveAgentApproval(item.id);
-        setNotice(`已批准并执行：${toolLabel(item.tool)}（${item.id}）`);
-      } else {
-        await api.rejectAgentApproval(item.id);
-        setNotice(`已拒绝：${toolLabel(item.tool)}（${item.id}）`);
-      }
+      await api.rejectAgentApproval(item.id);
+      setNotice(`已拒绝：${toolLabel(item.tool)}（${item.id}）`);
       await load(tab);
       await refreshCount();
     } catch (err) {
-      setNotice(`${action === 'approve' ? '批准执行' : '拒绝'}失败：${err instanceof Error ? err.message : String(err)}`);
+      setNotice(`拒绝失败：${err instanceof Error ? err.message : String(err)}`);
       await load(tab);
     } finally {
       setBusyId(null);
@@ -160,7 +173,7 @@ export function AgentApprovalCenter() {
               ) : (
                 <ul className="space-y-3">
                   {items.map((item) => (
-                    <li key={item.id} className="rounded-lg border border-slate-200 p-3">
+                    <li key={item.id} data-approval-id={item.id} tabIndex={-1} className={`rounded-lg border p-3 outline-none ${focusApprovalId === item.id ? 'border-[#a61e3c] ring-2 ring-[#f2ccd6]' : 'border-slate-200'}`}>
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
                           <span className="text-xs font-semibold text-slate-900">{toolLabel(item.tool)}</span>
@@ -180,7 +193,7 @@ export function AgentApprovalCenter() {
                           <button
                             type="button"
                             disabled={busyId !== null}
-                            onClick={() => void decide(item, 'reject')}
+                            onClick={() => void decide(item)}
                             className="btn-secondary flex items-center gap-1 px-3 py-1.5 text-xs cursor-pointer disabled:opacity-40"
                           >
                             <XCircle className="h-3.5 w-3.5" />拒绝

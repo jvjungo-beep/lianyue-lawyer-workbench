@@ -1,3 +1,7 @@
+import { useCopilotDraft } from './CopilotDraft';
+import { filterThreadMessages } from '../chatThreadSelection';
+import { readConversation } from '../caseConversationLoad';
+import { ApprovalTargetReview } from './ApprovalTargetReview';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
@@ -85,15 +89,7 @@ export const CaseTodosLogsWorkspace: React.FC<CaseTodosLogsWorkspaceProps> = ({
   // Top-level AI supervisor dialog state (strictly isolated to channel = 'todos_logs')
   const [messages, setMessages] = useState<ChatMessageRecord[]>([]);
   const [loadingMessages, setLoadingMessages] = useState(false);
-  const [input, setInput] = useState('');
-  const [isStreaming, setIsStreaming] = useState(false);
-  const [stopRequested, setStopRequested] = useState(false);
-  const [streamingStartedAt, setStreamingStartedAt] = useState<number | null>(null);
-  const [streamingStatus, setStreamingStatus] = useState('');
-  const [streamingText, setStreamingText] = useState('');
-  const [streamingTools, setStreamingTools] = useState<Array<{ name: string; status: string; summary?: string }>>([]);
-  const [streamingError, setStreamingError] = useState<string | null>(null);
-  const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
+  const [readError, setReadError] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearing, setClearing] = useState(false);
@@ -123,15 +119,6 @@ export const CaseTodosLogsWorkspace: React.FC<CaseTodosLogsWorkspaceProps> = ({
     abortRef.current?.abort();
     abortRef.current = null;
     setMessages([]);
-    setInput('');
-    setIsStreaming(false);
-    setStopRequested(false);
-    setStreamingStartedAt(null);
-    setStreamingStatus('');
-    setStreamingText('');
-    setStreamingTools([]);
-    setStreamingError(null);
-    setActiveTaskId(null);
     setConfirmClear(false);
     setApprovalStates({});
     setDrawerOpen(false);
@@ -141,19 +128,27 @@ export const CaseTodosLogsWorkspace: React.FC<CaseTodosLogsWorkspaceProps> = ({
     if (!visible) return;
     let active = true;
     setLoadingMessages(true);
-    api.listMessages(caseId, 'todos_logs')
+    readConversation(api.listMessages(caseId, 'todos_logs', 'default'))
       .then((res) => {
         if (!active || activeCaseRef.current !== caseId) return;
-        const list = res.messages.filter((m) => m.caseId === caseId);
+        const list = filterThreadMessages(res.messages, caseId, 'todos_logs', 'default');
+        setReadError('');
         setMessages(list);
         if (list.length > 0) setDrawerOpen(true);
       })
-      .catch(() => {})
+      .catch(() => { if (active) setReadError('消息读取失败'); })
       .finally(() => {
         if (active) setLoadingMessages(false);
       });
     return () => { active = false; };
-  }, [caseId, visible]);
+  }, [caseId, visible, combinedRefreshKey]);
+
+  const { input, setInput, insert, handleSend, handleStop, blocked, aiDraft, recovery, isStreaming, stopRequested,
+    streamingStartedAt, streamingStatus, streamingText, streamingTools, streamingError } = useCopilotDraft({
+    caseId, originTab: 'todos', threadId: 'default', visible, messagesVisible: drawerOpen,
+    messages, blocked: loadingMessages || Boolean(readError), authorId: author?.id, onNotify, open: () => setDrawerOpen(true),
+    onTerminal: triggerBothRefresh
+  });
 
   useEffect(() => {
     const el = messagesScrollRef.current;
@@ -185,109 +180,11 @@ export const CaseTodosLogsWorkspace: React.FC<CaseTodosLogsWorkspaceProps> = ({
     }
   }, [caseId, onNotify]);
 
-  const handleSend = async (customText?: string) => {
-    const text = (customText ?? input).trim();
-    if (!text || isStreaming) return;
-    const seq = ++requestSeqRef.current;
-    const targetCaseId = caseId;
-    const controller = new AbortController();
-    abortRef.current = controller;
-    const isCurrent = () => requestSeqRef.current === seq && activeCaseRef.current === targetCaseId;
-
-    const optimisticUser: ChatMessageRecord = {
-      id: `tmp_tl_${Date.now()}`,
-      caseId: targetCaseId,
-      channel: 'todos_logs',
-      role: 'user',
-      content: text,
-      createdAt: new Date().toISOString()
-    };
-
-    if (!customText) setInput('');
-    setDrawerOpen(true);
-    setMessages((prev) => [...prev, optimisticUser]);
-    setIsStreaming(true);
-    setStopRequested(false);
-    setStreamingStartedAt(Date.now());
-    setStreamingStatus('AI 正在思考本案待办与日志事务…');
-    setStreamingText('');
-    setStreamingTools([]);
-    setStreamingError(null);
-    setActiveTaskId(null);
-
-    try {
-      await api.streamChat(
-        targetCaseId,
-        {
-          message: text,
-          channel: 'todos_logs',
-          defaultAuthorId: author?.id ?? null
-        },
-        {
-          onStart: (taskId) => { if (isCurrent()) setActiveTaskId(taskId); },
-          onStatus: (status) => { if (isCurrent()) setStreamingStatus(status); },
-          onTool: (tool) => {
-            if (!isCurrent()) return;
-            setStreamingTools((prev) => {
-              const idx = prev.findIndex((item) => item.name === tool.name && item.status === 'running');
-              if (idx >= 0) {
-                const copy = [...prev];
-                copy[idx] = tool;
-                return copy;
-              }
-              return [...prev, tool];
-            });
-          },
-          onDelta: (delta) => { if (isCurrent()) setStreamingText((prev) => prev + delta); },
-          onDone: async () => {
-            const res = await api.listMessages(targetCaseId, 'todos_logs');
-            if (!isCurrent()) return;
-            setMessages(res.messages.filter((m) => m.caseId === targetCaseId));
-            triggerBothRefresh();
-          },
-          onCancelled: (message) => {
-            if (isCurrent()) onNotify(message || '已停止本次处理');
-          },
-          onError: (err) => {
-            if (!isCurrent()) return;
-            setStreamingError(err);
-            onNotify(`AI 主控处理失败：${err}`);
-          }
-        },
-        controller.signal
-      );
-    } finally {
-      if (isCurrent()) {
-        setIsStreaming(false);
-        setStopRequested(false);
-        setStreamingStartedAt(null);
-        setStreamingStatus('');
-        setStreamingText('');
-        setStreamingTools([]);
-        setActiveTaskId(null);
-        abortRef.current = null;
-      }
-    }
-  };
-
-  const handleStop = async () => {
-    if (!isStreaming || stopRequested) return;
-    setStopRequested(true);
-    setStreamingStatus('正在停止 AI 主控处理…');
-    try {
-      if (activeTaskId) await api.cancelTask(activeTaskId);
-    } catch {
-      // ignore cancel network error and still abort local stream
-    } finally {
-      abortRef.current?.abort();
-    }
-  };
-
   const handleClearChat = async () => {
-    if (clearing || isStreaming) return;
+    if (clearing || blocked) return;
     setClearing(true);
     try {
-      await api.clearMessages(caseId, 'todos_logs');
+      await api.clearMessages(caseId, 'todos_logs', 'default');
       if (activeCaseRef.current !== caseId) return;
       setMessages([]);
       setConfirmClear(false);
@@ -297,23 +194,6 @@ export const CaseTodosLogsWorkspace: React.FC<CaseTodosLogsWorkspaceProps> = ({
       onNotify(`清空失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setClearing(false);
-    }
-  };
-
-  const handleApproveDelete = async (approvalId: string) => {
-    setApprovalStates((prev) => ({ ...prev, [approvalId]: 'approving' }));
-    try {
-      await api.approveAgentApproval(approvalId, author?.name || '律师');
-      setApprovalStates((prev) => ({ ...prev, [approvalId]: 'approved' }));
-      triggerBothRefresh();
-      onNotify('已确认删除并同步更新本案待办与日志');
-    } catch (err) {
-      setApprovalStates((prev) => {
-        const copy = { ...prev };
-        delete copy[approvalId];
-        return copy;
-      });
-      onNotify(`删除执行失败：${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
@@ -405,6 +285,8 @@ export const CaseTodosLogsWorkspace: React.FC<CaseTodosLogsWorkspaceProps> = ({
           </div>
         </div>
 
+        {recovery}
+        {readError && <button onClick={triggerBothRefresh}>{readError} · 重新读取</button>}
         {drawerOpen && (
           <div
             ref={messagesScrollRef}
@@ -417,7 +299,7 @@ export const CaseTodosLogsWorkspace: React.FC<CaseTodosLogsWorkspaceProps> = ({
             {messages.map((message) => {
               if (message.role === 'user') {
                 return (
-                  <div key={message.id} className="flex justify-end">
+                  <div key={message.id} data-message-id={message.id} data-origin="todos" className="flex justify-end">
                     <div className="max-w-[85%] rounded-lg rounded-tr-sm border border-[#ead8de] bg-[#f9edf0] px-3 py-2 text-xs leading-5 text-[#64283a] whitespace-pre-wrap">
                       {message.content}
                     </div>
@@ -426,7 +308,7 @@ export const CaseTodosLogsWorkspace: React.FC<CaseTodosLogsWorkspaceProps> = ({
               }
               const pendingApprovals = message.metadata?.pendingApprovals || [];
               return (
-                <div key={message.id} className="rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs space-y-2">
+                <div key={message.id} data-message-id={message.id} data-origin="todos" className="rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs space-y-2">
                   <div
                     className="legal-md text-xs leading-6 text-slate-700"
                     dangerouslySetInnerHTML={{ __html: renderMarkdownWithCitationsHtml(message.content) }}
@@ -472,15 +354,12 @@ export const CaseTodosLogsWorkspace: React.FC<CaseTodosLogsWorkspaceProps> = ({
                               >
                                 <X className="h-3 w-3" />取消
                               </button>
-                              <button
-                                type="button"
-                                disabled={state === 'approving' || state === 'rejecting'}
-                                onClick={() => void handleApproveDelete(approval.approvalId)}
-                                className="flex items-center gap-1 rounded bg-rose-700 px-3 py-1 text-[11px] font-medium text-white hover:bg-rose-800 disabled:opacity-50 cursor-pointer"
-                              >
-                                <Check className="h-3 w-3" />
-                                {state === 'approving' ? '删除中…' : '确认删除'}
-                              </button>
+                              <ApprovalTargetReview approvalId={approval.approvalId} decidedBy={author?.name || '律师'}
+                                onDecided={message => {
+                                  setApprovalStates(prev => ({ ...prev, [approval.approvalId]: 'approved' }));
+                                  triggerBothRefresh();
+                                  onNotify(message);
+                                }} />
                             </>
                           )}
                         </div>
@@ -540,7 +419,7 @@ export const CaseTodosLogsWorkspace: React.FC<CaseTodosLogsWorkspaceProps> = ({
                 type="button"
                 disabled={isStreaming}
                 onClick={() => {
-                  setInput(item.prompt);
+                  insert(item.prompt);
                   inputRef.current?.focus();
                 }}
                 className="rounded-md border border-[#dfe4eb] bg-[#fafbfc] px-2.5 py-1 text-[11px] text-[#52647c] hover:border-[#e2bdc8] hover:bg-[#f9edf0] hover:text-[#9f1e3a] disabled:opacity-40 cursor-pointer"
@@ -555,6 +434,7 @@ export const CaseTodosLogsWorkspace: React.FC<CaseTodosLogsWorkspaceProps> = ({
               ref={inputRef}
               rows={2}
               value={input}
+              onBlur={() => void aiDraft.onBlur()}
               onChange={(event) => setInput(event.target.value)}
               onKeyDown={(event) => {
                 if (event.nativeEvent.isComposing || event.keyCode === 229) return;
@@ -569,7 +449,7 @@ export const CaseTodosLogsWorkspace: React.FC<CaseTodosLogsWorkspaceProps> = ({
             />
             <button
               type="button"
-              disabled={!input.trim() || isStreaming}
+              disabled={!input.trim() || blocked}
               onClick={() => void handleSend()}
               className="brand-primary flex shrink-0 items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white disabled:opacity-40 cursor-pointer"
             >

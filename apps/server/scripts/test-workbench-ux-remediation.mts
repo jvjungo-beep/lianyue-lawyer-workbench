@@ -78,7 +78,7 @@ assert.match(await indexResponse.text(), /assets\/index-.*\.js/);
 let browser: BrowserContext | null = null;
 const results: Array<{ id: string; status: 'passed' | 'failed' | 'untested'; evidence: string }> = [];
 const record = (id: string, status: 'passed' | 'failed' | 'untested', evidence: string) => results.push({ id, status, evidence });
-const apiHeaders = { 'Content-Type': 'application/json', 'X-Litigation-Workbench': '1', 'X-Litigation-Direct-User': '1' };
+const apiHeaders = { 'Content-Type': 'application/json', 'X-Litigation-Workbench': '1', 'X-Litigation-Direct-User': '1', 'X-Litigation-Work-Author': 'unattributed' };
 let csrfHeaders: Record<string, string> = {};
 let taskId = '';
 let cancelRequests = 0;
@@ -140,9 +140,11 @@ async function run(): Promise<void> {
     const responsePromise = page.waitForResponse((response) => /\/chat$/.test(response.url()), { timeout: 30_000 });
     await input.press('Enter');
     await responsePromise;
-    const runningTasks = await (await page.request.get(`${baseUrl}/api/tasks?caseId=${caseA}&limit=5`)).json();
+    const runningTasksResponse = await page.request.get(`${baseUrl}/api/tasks?caseId=${caseA}&limit=5`, { headers: csrfHeaders });
+    const runningTasks = await runningTasksResponse.json();
+    assert.equal(runningTasksResponse.status(), 200, JSON.stringify(runningTasks));
     taskId = runningTasks.tasks[0]?.id || '';
-    assert.ok(taskId);
+    assert.ok(taskId, JSON.stringify(runningTasks));
     await page.getByRole('button', { name: '工作台', exact: true }).first().click();
     await page.getByRole('button', { name: '任务记录', exact: true }).click();
     await page.getByText('后台慢任务', { exact: true }).click();
@@ -314,6 +316,7 @@ async function run(): Promise<void> {
     await page.getByRole('button', { name: '工作台', exact: true }).first().click();
     await page.getByRole('button', { name: '添加案件', exact: true }).click();
     await page.getByText('空白新建案件', { exact: true }).click();
+    await page.getByRole('button', { name: '另开空白向导', exact: true }).click();
     await page.getByLabel('案件名称', { exact: true }).fill('向导恢复合成案');
     page.once('dialog', (dialog) => { void dialog.accept(); });
     await page.getByRole('button', { name: '关闭立案向导', exact: true }).click();
@@ -323,6 +326,7 @@ async function run(): Promise<void> {
     assert.equal(savedWizardDrafts.items.length, 1, JSON.stringify(savedWizardDrafts));
     await page.getByRole('button', { name: '添加案件', exact: true }).click();
     await page.getByText('空白新建案件', { exact: true }).click();
+    await page.getByRole('button', { name: '继续该草稿', exact: true }).click();
     await page.waitForFunction(() => (document.querySelector('input[aria-label="案件名称"]') as HTMLInputElement).value === '向导恢复合成案');
     page.once('dialog', (dialog) => { void dialog.accept(); });
     await page.getByRole('button', { name: '关闭立案向导', exact: true }).click();
@@ -368,7 +372,9 @@ async function run(): Promise<void> {
     await page.getByText(/证据清单已生成 · 文件列表刷新失败/).waitFor();
     assert.equal(evidencePosts, 1);
     assert.ok(evidenceOperationId);
-    const operation = await (await page.request.get(`${baseUrl}/api/cases/${caseB}/export/evidence-list/operations/${evidenceOperationId}`)).json();
+    const operationResponse = await page.request.get(`${baseUrl}/api/cases/${caseB}/export/evidence-list/operations/${evidenceOperationId}`, { headers: csrfHeaders });
+    const operation = await operationResponse.json();
+    assert.equal(operationResponse.status(), 200, JSON.stringify(operation));
     assert.equal(operation.state, 'committed');
     assert.equal(operation.receipt.entryCount, 1);
     assert.equal(evidencePosts, 1);
@@ -381,6 +387,7 @@ async function run(): Promise<void> {
     await page.waitForTimeout(150);
     page.once('dialog', (dialog) => { void dialog.accept(); });
     await page.getByRole('tab', { name: /^待办事项/ }).click();
+    await page.getByRole('button', { name: '保存并继续', exact: true }).click();
     await page.waitForTimeout(500);
     assert.match(fs.readFileSync(evidenceAbsolute, 'utf8'), /第三行修正/);
     await page.getByRole('tab', { name: '办案', exact: true }).click();

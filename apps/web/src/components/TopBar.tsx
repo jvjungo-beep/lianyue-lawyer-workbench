@@ -16,6 +16,7 @@ import {
   LITIGATION_TEMPLATES,
   type CaseProfile,
   type CaseSummary,
+  type TaskRunRecord,
   type LitigationTemplateKey,
   type PartyPosition,
   type RuntimeSettingsPublic
@@ -47,6 +48,7 @@ interface TopBarProps {
   onSettingsUpdated: (settings: RuntimeSettingsPublic) => void;
   onOpenTasks?: () => void;
   taskStore?: WorkbenchTaskStore;
+  onOpenTask?: (task: TaskRunRecord) => Promise<void>;
   onOpenContractReview?: () => void;
   onTogglePreview: () => void;
   hidePreviewToggle?: boolean;
@@ -79,7 +81,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onCaseCreated,
   onSettingsUpdated,
   onOpenTasks,
-  taskStore,
+  taskStore, onOpenTask,
   onOpenContractReview,
   onTogglePreview,
   hidePreviewToggle = false,
@@ -240,7 +242,8 @@ export const TopBar: React.FC<TopBarProps> = ({
               </button>
             )}
           </nav>
-          {taskStore && onOpenTasks && <TaskStatusMenu store={taskStore} onOpenTasks={onOpenTasks} onOpenApprovals={() => window.dispatchEvent(new Event('litigation:open-approvals'))} />}
+          {taskStore && onOpenTasks && <TaskStatusMenu store={taskStore} cases={cases} onOpenTasks={onOpenTasks} onOpenTask={onOpenTask}
+            onOpenApprovals={focusApprovalId => window.dispatchEvent(new CustomEvent('litigation:open-approvals', { detail: { focusApprovalId } }))} />}
 
           {viewMode === 'case' && <div className="hidden xl:block h-4 w-px bg-slate-200" />}
 

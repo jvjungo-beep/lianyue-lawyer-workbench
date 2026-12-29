@@ -161,16 +161,17 @@ export async function ensureWorkbenchCsrfToken(): Promise<string> {
   return workbenchBootstrapPromise;
 }
 
-function isV2WorkbenchUrl(url: string, method?: string): boolean {
+export function isV2WorkbenchUrl(url: string, method = 'GET'): boolean {
   const path = url.split('?')[0];
   return path.startsWith('/api/team-collab/v2/')
     || path === '/api/workbench/drafts' || path.startsWith('/api/workbench/drafts/')
-    || path === '/api/tasks/overview' || /^\/api\/tasks\/[^/]+\/(?:seen|progress)$/.test(path)
-    || /^\/api\/agent-approvals\/[^/]+(?:\/(?:approve|reject))?$/.test(path)
+    || path === '/api/tasks/overview' || /^\/api\/tasks\/[^/]+\/(?:seen|progress|cancel)$/.test(path)
+    || path === '/api/agent-approvals' || /^\/api\/agent-approvals\/[^/]+(?:\/(?:approve|reject))?$/.test(path)
     || /^\/api\/deadlines\/[^/]+\/delete-preview$/.test(path)
     || /^\/api\/deadlines\/[^/]+\/completions\/[^/]+$/.test(path)
-    || (method === 'DELETE' && /^\/api\/deadlines\/[^/]+$/.test(path))
+    || (method.toUpperCase() === 'DELETE' && /^\/api\/deadlines\/[^/]+$/.test(path))
     || /^\/api\/cases\/create-operations\/[^/]+$/.test(path)
+    || /^\/api\/cases\/[^/]+\/export\/evidence-list\/operations\/[^/]+$/.test(path)
     || /^\/api\/cases\/[^/]+\/logs\/export-v2(?:\/timeline)?$/.test(path);
 }
 

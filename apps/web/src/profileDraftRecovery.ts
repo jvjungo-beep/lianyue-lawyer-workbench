@@ -31,6 +31,21 @@ export function captureProfileDraft(input: {
   };
 }
 
+export function shouldPersistProfileRecovery(dirtyFields: ReadonlySet<ProfileEditableField>, pendingPatch?: Partial<CaseProfile>): boolean {
+  return dirtyFields.size > 0 || Boolean(pendingPatch && Object.keys(pendingPatch).length > 0);
+}
+
+export function applyProfileRecoveryChoice(current: CaseProfile, recovery: ProfileDraftRecovery,
+  field: ProfileEditableField, choice: 'current' | 'local') {
+  const draft = { ...recovery.rawValues, [field]: choice === 'local' ? recovery.rawValues[field] : current[field] };
+  return {
+    draft,
+    baseline: current,
+    patch: { [field]: draft[field] } as Partial<CaseProfile>,
+    expectedValues: { [field]: current[field] } as Partial<CaseProfile>
+  };
+}
+
 export function compareProfileRecovery(current: CaseProfile, recovery: ProfileDraftRecovery): Record<string, 'applied' | 'local' | 'conflict'> {
   const result: Record<string, 'applied' | 'local' | 'conflict'> = {};
   for (const field of recovery.dirtyFields) {

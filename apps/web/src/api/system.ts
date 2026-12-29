@@ -13,7 +13,7 @@ import type {
   TaskOverview,
   PrivateDraftRecord,
   AgentApprovalItem, PrivateDraftSummary } from '@litigation/shared';
-import { BASE, ApiError, CHAT_CANCEL_REQUEST_FAILED, CHAT_CASE_ACTIVATION_ABORT, req, type LedgerStatus } from './client';
+import { BASE, ensureWorkbenchCsrfToken, ApiError, CHAT_CANCEL_REQUEST_FAILED, CHAT_CASE_ACTIVATION_ABORT, req, type LedgerStatus } from './client';
 import { commandDraftOwnerKey } from '../commandDraft';
 
 const privateDraftHeaders = () => ({ 'X-Litigation-Work-Author': commandDraftOwnerKey() });
@@ -205,7 +205,7 @@ export const systemApi = {
       onError?: (err: string) => void;
     },
     signal?: AbortSignal
-  ): Promise<{ outcome: 'done' | 'cancelled' | 'error' | 'interrupted' | 'aborted'; error?: string }> => {
+  ): Promise<{ outcome: 'done' | 'cancelled' | 'error' | 'interrupted' | 'aborted'; error?: string; status?: number; code?: string; taskId?: string }> => {
     let terminal = false;
     let errorReported = false;
     let lastError = '';
@@ -217,9 +217,13 @@ export const systemApi = {
     };
     let terminalOutcome: 'done' | 'cancelled' | 'error' | null = null;
     try {
+      const author = privateDraftHeaders();
+      const csrf = await ensureWorkbenchCsrfToken();
       const res = await fetch(`/api/cases/${encodeURIComponent(caseId)}/chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Litigation-Workbench': '1' },
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-Litigation-Workbench': '1', ...author,
+          ...(csrf ? { 'X-Litigation-CSRF-Token': csrf } : {}) },
         body: JSON.stringify(payload),
         signal
       });
@@ -301,10 +305,12 @@ export const systemApi = {
         return { outcome: 'aborted' };
       }
       reportError(error instanceof Error ? error.message : String(error));
-      return { outcome: 'error', error: lastError };
+      return { outcome: 'error', error: lastError, ...(error instanceof ApiError ? {
+        status: error.status, code: error.code, taskId: typeof error.details.taskId === 'string' ? error.details.taskId : undefined
+      } : {}) };
     }
   },
-  cancelTask: (taskId: string) => req<{ ok: boolean; status?: string; message?: string }>(`/api/tasks/${encodeURIComponent(taskId)}/cancel`, { method: 'POST' }),
+  cancelTask: (taskId: string) => req<{ ok: boolean; status?: string; message?: string }>(`/api/tasks/${encodeURIComponent(taskId)}/cancel`, { method: 'POST', headers: privateDraftHeaders() }),
 
   // Agent 高危操作审批中心（仅 UI 使用，不对 agent 开放）
   listAgentApprovals: (status?: 'pending' | 'approved' | 'rejected' | 'expired') =>
@@ -328,22 +334,22 @@ export const systemApi = {
     if (caseId) params.set('caseId', caseId);
     if (sinceSeq !== undefined) params.set('sinceSeq', String(sinceSeq));
     const query = params.toString();
-    return req<{ tasks: TaskRunRecord[]; serverSeq?: number }>(`/api/tasks${query ? `?${query}` : ''}`);
+    return req<{ tasks: TaskRunRecord[]; serverSeq?: number }>(`/api/tasks${query ? `?${query}` : ''}`, { headers: privateDraftHeaders() });
   },
   getTaskByOperation: (operationId: string) =>
-    req<{ task: TaskRunRecord | null }>(`/api/tasks/by-operation/${encodeURIComponent(operationId)}`),
+    req<{ task: TaskRunRecord | null }>(`/api/tasks/by-operation/${encodeURIComponent(operationId)}`, { headers: privateDraftHeaders() }),
   getTaskProgress: (taskId: string) => req<{
     task: TaskRunRecord; revision: number; phase: string; startedAt: string; progressAt?: string;
     partialText?: string; truncated?: boolean; tools?: Array<{ name: string; status: string; summary?: string }>;
-  }>(`/api/tasks/${encodeURIComponent(taskId)}/progress`),
+  }>(`/api/tasks/${encodeURIComponent(taskId)}/progress`, { headers: privateDraftHeaders() }),
   getTaskOverview: (bucket = 'active', cursor?: string) => {
     const params = new URLSearchParams({ bucket });
     if (cursor) params.set('cursor', cursor);
-    return req<TaskOverview>(`/api/tasks/overview?${params}`);
+    return req<TaskOverview>(`/api/tasks/overview?${params}`, { headers: privateDraftHeaders() });
   },
   markTaskSeen: (taskId: string, revision: number, assistantMessageId?: string) =>
     req<{ taskId: string; seenRevision: number; seenAt: string }>(`/api/tasks/${encodeURIComponent(taskId)}/seen`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ revision, assistantMessageId })
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...privateDraftHeaders() }, body: JSON.stringify({ revision, assistantMessageId })
     }),
   listPrivateDrafts: (kind?: string, subjectKey?: string) => {
     const params = new URLSearchParams();

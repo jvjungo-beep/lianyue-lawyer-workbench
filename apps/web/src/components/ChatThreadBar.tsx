@@ -60,6 +60,7 @@ export const ChatThreadBar: React.FC<ChatThreadBarProps> = ({
   const [renaming, setRenaming] = useState(false);
   const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+  useEffect(() => { setConfirmAction(null); setHistoryOpen(false); setMenuOpen(false); }, [activeThreadId]);
   const [confirmAction, setConfirmAction] = useState<{ kind: 'clear' | 'delete'; threadId: string } | null>(null);
   const [operationError, setOperationError] = useState('');
   const [busy, setBusy] = useState(false);

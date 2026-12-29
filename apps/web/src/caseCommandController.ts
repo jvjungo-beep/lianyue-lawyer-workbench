@@ -45,9 +45,43 @@ export function createCaseCommandController() {
       const current = runs.get(operationId);
       return Boolean(current && current.scopeKey === activeScope && latestBySubject.get(`${current.scopeKey}:${current.caseId}:${current.threadId}`) === operationId);
     },
+    cancel(operationId: string) {
+      const current = runs.get(operationId);
+      if (!current || current.scopeKey !== activeScope || !['routing', 'routed'].includes(current.phase)) return false;
+      runs.delete(operationId);
+      return true;
+    },
     invalidateScope(scopeKey: string) {
       activeScope = scopeKey;
       for (const [key, value] of runs) if (value.scopeKey !== scopeKey) runs.delete(key);
     }
   };
+}
+
+export type FrozenPhase = CaseCommandPhase | 'cancelled' | 'done' | 'review';
+export type FrozenCard = {
+  operationId: string; caseId: string; threadId: string; originTab: 'assistant' | 'todos' | 'logs';
+  text: string; rawInput: string; referencedDocIds: string[]; skillId?: string; draftVersion: number;
+  draftId: string; phase: FrozenPhase; kind?: string; taskId?: string; error?: string;
+  reasoningEffort?: string; reselectFiles?: boolean; sourceVersions?: Record<string, string>;
+};
+
+export function phaseLabel(phase: FrozenPhase, restored = false) {
+  if (phase === 'routing' && !restored) return '正在识别指令';
+  if (phase === 'submitting' && !restored) return '正在提交，尚未接单';
+  if (phase === 'pending_verification' || phase === 'submitting') return '正在核实是否已接单';
+  if (phase === 'accepted') return '已接单';
+  if (phase === 'review') return '回原案继续核对';
+  if (phase === 'failed') return '本次请求未完成';
+  if (phase === 'done') return '已完成';
+  return '尚未提交，继续办理';
+}
+
+/** 只保存冻结字段。外部文件、授权和任意附加对象不进入私有层。 */
+export function freezeCommand(card: FrozenCard): FrozenCard {
+  const { operationId, caseId, threadId, originTab, text, rawInput, skillId, draftId, draftVersion,
+    phase, kind, taskId, error, reasoningEffort, reselectFiles, sourceVersions } = card;
+  return { operationId, caseId, threadId, originTab, text, rawInput, skillId, draftId, draftVersion,
+    phase, kind, taskId, error, reasoningEffort, reselectFiles, sourceVersions: { ...sourceVersions },
+    referencedDocIds: [...card.referencedDocIds] };
 }
