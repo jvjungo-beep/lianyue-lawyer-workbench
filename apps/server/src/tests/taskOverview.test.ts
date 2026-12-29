@@ -49,4 +49,12 @@ test('汇总按全量任务计算，显式已读幂等且旧运行任务不被�
   assert.deepEqual(markTaskSeen('scope-a', done.id, 2, `assistant-${done.id}`), seen);
   assert.equal(getTaskOverview({ scopeId: 'scope-a', bucket: 'all', limit: 100 }).counts.unseenDone, 505);
   assert.throws(() => markTaskSeen('scope-a', done.id, 1, `assistant-${done.id}`), (error: any) => error.code === 'RESULT_CHANGED');
+  const firstPage = getTaskOverview({ scopeId: 'scope-a', bucket: 'all', limit: 2 });
+  const secondPage = getTaskOverview({ scopeId: 'scope-a', bucket: 'all', limit: 2, cursor: firstPage.nextCursor });
+  assert.equal(firstPage.items.length, 2);
+  assert.equal(secondPage.items.length, 2);
+  assert.ok(firstPage.nextCursor);
+  assert.equal(secondPage.items.some(item => firstPage.items.some(first => first.id === item.id)), false);
+  assert.throws(() => getTaskOverview({ scopeId: 'scope-a', bucket: 'failed', cursor: firstPage.nextCursor }),
+    (error: any) => error.code === 'INVALID_CURSOR');
 });

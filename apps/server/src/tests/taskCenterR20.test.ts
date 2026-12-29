@@ -73,4 +73,9 @@ test('R20 任务投影返回任务ID/线程/审批/事件序号与允许动作�
   const since = ta.eventSeq || 0;
   const incremental = listTaskCenterRecords(caseId, 100, since + 1);
   assert.equal(incremental.some((task) => task.id === a.id), false);
+
+  db.prepare("UPDATE chat_messages SET channel='assistant' WHERE id=?").run(`user-${a.id}`);
+  const wrongChannel = listTaskCenterRecords(caseId, 100).find(task => task.id === a.id)!;
+  assert.equal(wrongChannel.locationState, 'legacy_readonly');
+  assert.deepEqual(wrongChannel.allowedActions, ['view_only']);
 });

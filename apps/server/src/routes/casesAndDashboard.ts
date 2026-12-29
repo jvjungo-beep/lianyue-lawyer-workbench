@@ -20,6 +20,7 @@ import {
 } from '../db.js';
 import {
   caseEvents,
+  caseCreateRequestHash,
   createDemoConstructionCase,
   createNewCase,
   openFileInLocalApp,
@@ -104,6 +105,40 @@ import { isCaseVisible } from '../modules/system/taskAccess.js';
 import { consumeDeadlineDeleteConfirmation, createDeadlineDeletePreview, createSharedDeadlineDeletePreview } from '../modules/caseManagement/deadlineDeletePreview.js';
 import { getCreateOperationScopeRecord, recordCreateOperationScope } from '../modules/system/privateDrafts.js';
 
+interface CaseCreateOperationRow {
+  request_hash: string;
+  case_id: string;
+}
+
+function readCaseCreateOperation(operationId: string): CaseCreateOperationRow | undefined {
+  const db = getDb();
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='case_create_operations'").get()) return undefined;
+  return db.prepare('SELECT request_hash,case_id FROM case_create_operations WHERE operation_id=?')
+    .get(operationId) as CaseCreateOperationRow | undefined;
+}
+
+function frozenCreateOperationMatches(scopeId: string, operationId: string, requestHash: string): boolean {
+  const rows = getDb().prepare(`SELECT payload_json FROM ux_private_drafts
+    WHERE scope_id=? AND kind='case-intake' AND state IN ('editing','pending_verification')`).all(scopeId) as Array<{ payload_json: string }>;
+  return rows.some(row => {
+    try {
+      const payload = JSON.parse(row.payload_json) as { createAttempt?: { key?: unknown; operationId?: unknown } };
+      const attempt = payload.createAttempt;
+      if (attempt?.operationId !== operationId || typeof attempt.key !== 'string') return false;
+      const request = JSON.parse(attempt.key) as unknown;
+      if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
+      return caseCreateRequestHash({ ...(request as object), operationId }) === requestHash;
+    } catch {
+      return false;
+    }
+  });
+}
+
+function canAccessCaseCreateOperation(scopeId: string, operationId: string, row: CaseCreateOperationRow): boolean {
+  const scoped = getCreateOperationScopeRecord(scopeId, operationId);
+  return scoped ? scoped.caseId === row.case_id : frozenCreateOperationMatches(scopeId, operationId, row.request_hash);
+}
+
 /** 模块 2：案件扫描与管理（案件台账 CRUD、跨机元数据、排除同步根、总控同步、排期看板、待办期限与本地/增量扫描）。 */
 export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
   // Cases CRUD
@@ -116,9 +151,17 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
     if (!body.caseName || !body.caseName.trim()) {
       return reply.code(400).send({ error: '案件名称不能为空' });
     }
-    const created = createNewCase(body);
     const scope = privateScopeForRequest(req);
     const operationId = typeof body.operationId === 'string' ? body.operationId.trim() : '';
+    const existing = operationId ? readCaseCreateOperation(operationId) : undefined;
+    if (existing && scope && !canAccessCaseCreateOperation(scope.scopeId, operationId, existing)) {
+      return reply.code(409).send({ code: 'OPERATION_CONFLICT', error: '同一建案操作号不可用，请核对原请求' });
+    }
+    if (existing && !scope && getDb().prepare(`SELECT 1 FROM ux_private_drafts
+      WHERE kind='case-create-operation' AND operation_id=? LIMIT 1`).get(operationId)) {
+      return reply.code(409).send({ code: 'OPERATION_CONFLICT', error: '同一建案操作号不可用，请核对原请求' });
+    }
+    const created = createNewCase(body);
     if (scope && operationId && created?.profile?.caseId) {
       recordCreateOperationScope(scope.scopeId, operationId, created.profile.caseId);
     }
@@ -127,17 +170,10 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
   });
 
   app.get<{ Params: { operationId: string } }>('/api/cases/create-operations/:operationId', async (req, reply) => {
-    if (!privateScopeForRequest(req)) return reply.code(403).send({ code: 'WORKBENCH_SESSION_REQUIRED', error: '需要有效的工作台会话' });
-    let row: { request_hash: string; case_id: string } | undefined;
-    try {
-      row = getDb().prepare('SELECT request_hash,case_id FROM case_create_operations WHERE operation_id=?').get(req.params.operationId) as { request_hash: string; case_id: string } | undefined;
-    } catch {
-      return { state: 'unknown' };
-    }
-    if (!row) return { state: 'unknown' };
     const scope = privateScopeForRequest(req);
-    const scoped = scope ? getCreateOperationScopeRecord(scope.scopeId, req.params.operationId) : null;
-    if (!scoped || scoped.caseId !== row.case_id) return { state: 'unknown' };
+    if (!scope) return reply.code(403).send({ code: 'WORKBENCH_SESSION_REQUIRED', error: '需要有效的工作台会话' });
+    const row = readCaseCreateOperation(req.params.operationId);
+    if (!row || !canAccessCaseCreateOperation(scope.scopeId, req.params.operationId, row)) return { state: 'unknown' };
     if (!getCaseRow(row.case_id)) return reply.code(409).send({ code: 'CASE_REMOVED', error: '原案件已移出，请核对原始目录' });
     return { state: 'committed', caseId: row.case_id, requestHash: row.request_hash };
   });
@@ -377,6 +413,16 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
         });
       }
       throw error;
+    }
+    if (body.expectedUpdatedAt !== undefined &&
+        (typeof body.expectedUpdatedAt !== 'string' || !body.expectedUpdatedAt.trim())) {
+      return reply.code(400).send({ code: 'INVALID_PROFILE_CONDITION', error: '资料版本条件无效' });
+    }
+    if (body.expectedValues !== undefined &&
+        (!body.expectedValues || typeof body.expectedValues !== 'object' || Array.isArray(body.expectedValues) ||
+          Object.keys(body.expectedValues).some(field =>
+            !PROFILE_PATCH_FIELDS.includes(field as typeof PROFILE_PATCH_FIELDS[number]) || patch[field as keyof CaseProfile] === undefined))) {
+      return reply.code(400).send({ code: 'INVALID_PROFILE_CONDITION', error: '资料原值条件无效' });
     }
     const expectedValues = Object.fromEntries(
       PROFILE_PATCH_FIELDS.filter((field) => (body.expectedValues as Record<string, unknown> | undefined)?.[field] !== undefined)

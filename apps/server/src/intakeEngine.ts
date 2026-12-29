@@ -988,9 +988,10 @@ export function listPendingIntakeCommitOperationsWithDiagnostics(): {
     if (typeof record.stepId !== 'string' || !record.stepId.trim()) return false;
     if (typeof record.kind !== 'string' || !validStepKinds.has(record.kind)) return false;
     if (typeof record.state !== 'string' || !validStepStates.has(record.state)) return false;
-    for (const optional of ['title', 'date', 'dateStatus', 'refId', 'candidateId', 'message']) {
+    for (const optional of ['title', 'date', 'refId', 'candidateId', 'message']) {
       if (record[optional] !== undefined && typeof record[optional] !== 'string') return false;
     }
+    if (record.dateStatus !== undefined && !['confirmed', 'needs_review'].includes(String(record.dateStatus))) return false;
     if (record.actions !== undefined && (!Array.isArray(record.actions) || record.actions.some((item) => typeof item !== 'string'))) return false;
     return true;
   };
@@ -999,7 +1000,8 @@ export function listPendingIntakeCommitOperationsWithDiagnostics(): {
       const rawParsed = JSON.parse(row.record_json) as IntakeCommitOperationRecord;
       if (!rawParsed || typeof rawParsed.operationId !== 'string' || !rawParsed.operationId ||
           rawParsed.operationId !== row.operation_id || !Array.isArray(rawParsed.steps) ||
-          rawParsed.steps.length > 500 || !rawParsed.steps.every(validStepShape)) {
+          !rawParsed.steps.length || rawParsed.steps.length > 500 || !rawParsed.steps.every(validStepShape) ||
+          new Set(rawParsed.steps.map(step => step.stepId)).size !== rawParsed.steps.length) {
         unreadableCount += 1;
         continue;
       }

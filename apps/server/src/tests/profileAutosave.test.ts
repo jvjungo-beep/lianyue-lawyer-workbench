@@ -88,7 +88,8 @@ test('可移植资料同版本被改后按原值拒绝，不写文件，条件�
   assert.equal(stale.json().currentVersion, profile.updatedAt);
   assert.deepEqual(stale.json().conflictFields, ['notes']);
   assert.deepEqual(fs.readFileSync(file), before);
-  for (const condition of [{ expectedUpdatedAt: '' }, { expectedValues: ['bad'] }, { expectedValues: { workStatus: 'active' } }]) {
+  for (const condition of [{ expectedUpdatedAt: '' }, { expectedValues: ['bad'] }, { expectedValues: { workStatus: 'active' } },
+    { expectedValues: { causeOfAction: '非本次修改字段' } }]) {
     assert.equal((await patch({ notes: '错误写入', ...condition })).statusCode, 400);
   }
   assert.deepEqual(fs.readFileSync(file), before);

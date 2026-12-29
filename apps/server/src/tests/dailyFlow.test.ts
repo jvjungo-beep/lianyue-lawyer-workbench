@@ -155,7 +155,7 @@ test('待办删除接口区分过期版本和记录不存在，成功返回已�
 test('共享待办详情与删除只读取经鉴权上游，本地覆盖可清空字段并检测上游版本变化', async t => {
   const { profile, rootPath } = createNewCase({ caseName: '共享编辑删除接口测试' });
   const headers = { host: '127.0.0.1:5173', 'x-litigation-workbench': '1', origin: 'http://127.0.0.1:5173', cookie: 'other=x; dash_session=fixture', 'sec-fetch-site': 'same-origin' };
-  const node = { id: 17, case_id: 'shared-test', event: '开庭', date: '2099-12-09', status: 'pending', notes: '原共享备注', updated_at: '2026-12-01T10:00:00.000Z' };
+  const node = { id: 17, case_id: 'shared-test', event: '开庭', date: '2099-12-09', time: '10:30', status: 'pending', notes: '原共享备注', updated_at: '2026-12-01T10:00:00.000Z' };
   const upstream = t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
     assert.equal(url, 'http://127.0.0.1:8788/api/data');
     assert.equal(options.method, 'GET');
@@ -210,18 +210,47 @@ test('共享待办详情与删除只读取经鉴权上游，本地覆盖可清�
   assert.equal((await remove(current.updatedAt, { ...authHeaders, host: '127.0.0.1:3090' })).statusCode, 403);
   assert.equal(upstream.mock.callCount(), calls);
 
-  // 旧客户端携带与权威值相同的日期/时间应可正常保存其余字段；实际改动日期或清空时间整单 409。
-  const legacySame = await edit((await list())[0].updatedAt, { title: '带同日期旧客户端', eventDate: '2099-12-09' });
+  // 历史本机日期/时间只作差异投影；旧客户端回传权威同值可保存其他字段，且不得抹掉历史差异。
+  const { getDb } = await import('../db.js');
+  const override = getDb().prepare("SELECT patch_json FROM deadline_local_overrides WHERE deadline_id='shared-17'").get() as { patch_json: string };
+  getDb().prepare("UPDATE deadline_local_overrides SET patch_json=? WHERE deadline_id='shared-17'")
+    .run(JSON.stringify({ ...JSON.parse(override.patch_json), eventDate: '2099-01-01', eventTime: '08:00' }));
+  const withLegacy = (await list())[0];
+  assert.deepEqual(withLegacy.legacyScheduleOverride, { eventDate: '2099-01-01', eventTime: '08:00' });
+  assert.equal(withLegacy.eventDate, '2099-12-09');
+  assert.equal(withLegacy.eventTime, '10:30');
+  const legacySame = await edit(withLegacy.updatedAt, { title: '带同日期旧客户端', eventDate: '2099-12-09', eventTime: '10:30' });
   assert.equal(legacySame.statusCode, 200, legacySame.body);
-  const changedDate = await edit((await list())[0].updatedAt, { title: '改日期', eventDate: '2099-12-10' });
-  assert.equal(changedDate.statusCode, 409);
-  assert.equal(changedDate.json().code, 'SHARED_SCHEDULE_READ_ONLY');
+  assert.deepEqual(legacySame.json().deadline.legacyScheduleOverride, { eventDate: '2099-01-01', eventTime: '08:00' });
+  for (const change of [{ eventDate: '2099-12-10' }, { eventTime: '11:30' }, { eventTime: '' }, { eventTime: null }]) {
+    const denied = await edit((await list())[0].updatedAt, { title: '不得部分写入', ...change });
+    assert.equal(denied.statusCode, 409, JSON.stringify(change));
+    assert.equal(denied.json().code, 'SHARED_SCHEDULE_READ_ONLY');
+  }
+  const afterDenied = (await list())[0];
+  assert.equal(afterDenied.title, '带同日期旧客户端');
+  assert.deepEqual(afterDenied.legacyScheduleOverride, { eventDate: '2099-01-01', eventTime: '08:00' });
 
   const [latest] = await list();
   assert.equal((await remove(latest.updatedAt)).statusCode, 200);
   assert.deepEqual(await list(), []);
   assert.equal(node.notes, '原共享备注');
   assert.equal(node.status, 'pending');
+});
+
+test('17 全局节点查询显式 includeClosed 返回已办结和已取消，默认仍只列待办', async () => {
+  const { createDeadline, setDeadlineStatus } = await import('../workflowService.js');
+  const caseId = createNewCase({ caseName: '恢复列表查询案' }).profile.caseId;
+  const pending = createDeadline({ caseId, eventType: '其他', title: '仍待办', eventDate: '2026-01-01' });
+  const done = createDeadline({ caseId, eventType: '其他', title: '已办结', eventDate: '2026-01-02' });
+  const cancelled = createDeadline({ caseId, eventType: '其他', title: '已取消', eventDate: '2026-01-03' });
+  setDeadlineStatus(done.id, 'done', '办结备注', done.updatedAt);
+  setDeadlineStatus(cancelled.id, 'cancelled', '', cancelled.updatedAt);
+  const open = await app.inject({ url: `/api/deadlines?caseId=${caseId}` });
+  assert.deepEqual(open.json().deadlines.map((item: { id: string }) => item.id), [pending.id]);
+  const all = await app.inject({ url: `/api/deadlines?caseId=${caseId}&includeClosed=true` });
+  assert.equal(all.statusCode, 200);
+  assert.deepEqual(all.json().deadlines.map((item: { id: string }) => item.id), [pending.id, done.id, cancelled.id]);
 });
 
 test('未立项待办路由支持版本化延期、完成和删除审批边界', async () => {
