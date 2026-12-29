@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { DeepSeekHarness } from '@deepseek-ai/dsh-sdk-client';
+import { approveWithReview } from './helpers/approvalSession.js';
 
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-todos-logs-'));
 process.env.CASE_STORAGE_ROOT = path.join(sandbox, 'case-storage');
@@ -178,18 +179,13 @@ test('工作日志支持原地编辑，删除遵循 UI 直连 vs Agent 二次确
     headers: AGENT_HEADERS,
     payload: { expectedRevision: 2, operationId: 'workspace-agent-delete-1' }
   });
-  assert.equal(agentDelRes.statusCode, 409);
+  assert.equal(agentDelRes.statusCode, 409, agentDelRes.body);
   const approvalId = agentDelRes.json().approvalId;
   assert.ok(approvalId);
   assert.equal(listCaseLogs(caseAId).length, 1);
 
   // 批准后删除生效
-  const approveRes = await app.inject({
-    method: 'POST',
-    url: `/api/agent-approvals/${approvalId}/approve`,
-    headers: UI_HEADERS,
-    payload: { decidedBy: '居君' }
-  });
+  const approveRes = await approveWithReview(app, approvalId, '居君');
   assert.equal(approveRes.statusCode, 200);
   assert.equal(listCaseLogs(caseAId).length, 0);
 });
@@ -293,17 +289,12 @@ test('批量事务原子执行本案多项操作，并在混入他案 ID 时整�
     headers: AGENT_HEADERS,
     payload: { deadlineIds: [dlA.id], logIds: [logAId], reason: '测试清理已归档记录' }
   });
-  assert.equal(reqDel.statusCode, 409);
+  assert.equal(reqDel.statusCode, 409, reqDel.body);
   const delBody = reqDel.json();
   assert.equal(delBody.code, 'APPROVAL_REQUIRED');
   assert.equal(delBody.items.length, 2);
 
-  const approveBatch = await app.inject({
-    method: 'POST',
-    url: `/api/agent-approvals/${delBody.approvalId}/approve`,
-    headers: UI_HEADERS,
-    payload: { decidedBy: '居君' }
-  });
+  const approveBatch = await approveWithReview(app, delBody.approvalId, '居君');
   assert.equal(approveBatch.statusCode, 200);
   assert.equal(listDeadlines(caseAId).length, 2);
   assert.equal(listCaseLogs(caseAId).length, 1);
@@ -406,7 +397,7 @@ test('todos_logs 与 assistant 对话通道完全隔离，patch 禁用本地 she
   }
 });
 
-test('todos_logs 对话触发删除审批后自动把 pendingApprovals 挂载到助手消息供内联二次确认', async () => {
+test('todos_logs 对话不凭正文编号猜测审批关联，全局审批按明确记录核对', async () => {
   const dl = createDeadline({ caseId: caseAId, eventType: '开庭', title: '待内联确认删除的待办', eventDate: '2026-12-28' });
   const snapshot = { ...runtimeConfig };
   try {
@@ -441,25 +432,19 @@ test('todos_logs 对话触发删除审批后自动把 pendingApprovals 挂载到
       headers: UI_HEADERS,
       payload: { message: '删掉那个开庭待办', channel: 'todos_logs', defaultAuthorId: lawyerId }
     });
-    assert.equal(chatRes.statusCode, 200);
+    assert.equal(chatRes.statusCode, 200, chatRes.body);
     assert.match(chatRes.body, /event: done/);
 
     const tlMsgs = listChatMessages(caseAId, 'todos_logs');
     assert.equal(tlMsgs.length, 2);
     const assistantMsg = tlMsgs[1];
     assert.equal(assistantMsg.channel, 'todos_logs');
-    assert.equal(assistantMsg.metadata?.pendingApprovals?.length, 1);
-    const approval = assistantMsg.metadata!.pendingApprovals![0];
-    assert.equal(approval.items.length, 1);
-    assert.equal(approval.items[0].id, dl.id);
+    assert.equal(assistantMsg.metadata?.pendingApprovals?.length || 0, 0, '正文提到审批号不构成结构化关联');
+    const approval = listAgentApprovals('pending').find((item) => item.session_key === caseAId && item.tool === 'delete_case_todos_logs');
+    assert.ok(approval, '全局审批中心仍可核对原审批');
     assert.equal(listDeadlines(caseAId).length, 1, '二次确认前不得删除');
 
-    const approveRes = await app.inject({
-      method: 'POST',
-      url: `/api/agent-approvals/${approval.approvalId}/approve`,
-      headers: UI_HEADERS,
-      payload: { decidedBy: '居君' }
-    });
+    const approveRes = await approveWithReview(app, approval.id, '居君');
     assert.equal(approveRes.statusCode, 200);
     assert.equal(listDeadlines(caseAId).length, 0);
   } finally {

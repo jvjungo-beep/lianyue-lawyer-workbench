@@ -12,7 +12,7 @@ import {
   runtimeConfig,
   WORKSPACE_ROOT
 } from './config.js';
-import { closeDb, getDb } from './db.js';
+import { closeDb, ensureWorkbenchUxSchema, getDb } from './db.js';
 import { closeAllCaseWatchers } from './caseManager.js';
 import { startIncrementalCaseScanner, stopIncrementalCaseScanner } from './incrementalCaseScanner.js';
 import { startAutoCaseReconcile, stopAutoCaseReconcile } from './modules/caseManagement/autoReconcileService.js';
@@ -42,6 +42,7 @@ import { verifyRetainerTemplateRegistry } from './templateRegistry.js';
 export async function createApp() {
   ensureStorageRoot();
   getDb();
+  ensureWorkbenchUxSchema();
   reconcileInterruptedTaskRuns(listActiveAgentRunIds());
   syncLedgerFiles();
   try {

@@ -13,8 +13,16 @@ const { createApp } = await import('../index.js');
 const { closeAllCaseWatchers } = await import('../caseManager.js');
 const { saveCaseRow } = await import('../db.js');
 const app = await createApp();
+const { resetWorkbenchSessionForTest } = await import('../workbenchSession.js');
+const bootstrapTicket = resetWorkbenchSessionForTest('chat-recovery-test-ticket-123456');
+const bootstrap = await app.inject({ method: 'POST', url: '/api/workbench/session/bootstrap', payload: { ticket: bootstrapTicket } });
+const sessionCookie = String(bootstrap.headers['set-cookie'] || '').split(';')[0];
+const csrfToken = bootstrap.json().csrfToken as string;
+const sessionHeaders = { cookie: sessionCookie, 'x-litigation-csrf-token': csrfToken, 'x-litigation-workbench': '1' };
 const { __setDshHarnessFactoryForTests } = await import('../dshBridge.js');
 const routes: Array<{ sessionId?: string; prompt: string }> = [];
+let releaseBackgroundRun: (() => void) | undefined;
+let backgroundRunCount = 0;
 __setDshHarnessFactoryForTests((options) => {
   assert.ok(options.launch?.args?.includes('sdk'));
   return {
@@ -23,6 +31,12 @@ __setDshHarnessFactoryForTests((options) => {
     run: async (prompt: string, options: { sessionId?: string }) => {
       routes.push({ sessionId: options.sessionId, prompt });
       if (prompt.includes('仿真运行失败')) throw new Error('dsh 仿真运行失败');
+      if (prompt.includes('后台断流测试')) {
+        backgroundRunCount += 1;
+        return new Promise((resolve) => {
+          releaseBackgroundRun = () => resolve({ finalResponse: '后台任务已完成' });
+        });
+      }
       if (prompt.includes('永久等待测试')) return new Promise(() => {});
       return { finalResponse: '仿真 dsh 已完成' };
     }
@@ -87,7 +101,7 @@ test('请求体读完不会误取消聊天；停止接口才真正终止永久�
   assert.equal(running.status, 'running', '请求体正常读完不得被当成客户端断流');
 
   const cancel = await fetch(`${base}/api/tasks/${taskId}/cancel`, {
-    method: 'POST', headers: { 'X-Litigation-Workbench': '1' }
+    method: 'POST', headers: sessionHeaders
   });
   assert.equal(cancel.status, 200);
   let terminal = '';
@@ -124,6 +138,58 @@ test('dsh 运行失败返回 error/failed，绝不回退到直连或持久化成
   assert.equal(messages.some((message) => message.content.includes('已完成处理')), false);
   const tasks = (await (await fetch(`${base}/api/tasks?limit=1`)).json()).tasks as Array<{ status: string }>;
   assert.equal(tasks[0].status, 'failed');
+});
+
+test('SSE 断开后后台任务继续，运行中禁止删线程，恢复订阅取得同一终态', async () => {
+  const profile = seedChatCase('case_chat_recovery_fixture', '后台断流恢复测试案');
+  const operationId = 'op-chat-recovery';
+  const response = await fetch(`${base}/api/cases/${profile.caseId}/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Litigation-Workbench': '1' },
+    body: JSON.stringify({ message: '后台断流测试', skillId: 'case-qa', operationId, threadId: 'default', originTab: 'assistant' })
+  });
+  const reader = response.body!.getReader();
+  const first = new TextDecoder().decode((await reader.read()).value);
+  const taskId = first.match(/"taskId":"([^"]+)"/)?.[1]!;
+  assert.ok(taskId);
+  await reader.cancel();
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  const progress = await fetch(`${base}/api/tasks/${taskId}/progress`, { headers: sessionHeaders });
+  assert.equal(progress.status, 200);
+  assert.equal((await progress.json()).task.status, 'running');
+  const { findBusyThreadTask } = await import('../modules/system/chatRunService.js');
+  assert.equal(findBusyThreadTask(profile.caseId, 'assistant', 'default')?.id, taskId);
+  const remove = await fetch(`${base}/api/cases/${profile.caseId}/chat/threads/default?channel=assistant`, {
+    method: 'DELETE', headers: { 'X-Litigation-Workbench': '1' }
+  });
+  assert.equal(remove.status, 409);
+  for (let attempt = 0; attempt < 60 && !releaseBackgroundRun; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  }
+  assert.equal(backgroundRunCount, 1, '替身必须已真正进入受控等待点');
+  releaseBackgroundRun?.();
+  let terminal = '';
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const current = (await (await fetch(`${base}/api/tasks/${taskId}/progress`, { headers: sessionHeaders })).json()).task;
+    if (current.status !== 'running') { terminal = current.status; break; }
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  }
+  assert.equal(terminal, 'done');
+  assert.equal(backgroundRunCount, 1);
+  const messages = (await (await fetch(`${base}/api/cases/${profile.caseId}/messages?channel=assistant&threadId=default`)).json()).messages;
+  assert.deepEqual(messages.map((item: any) => item.role), ['user', 'assistant']);
+  const replay = await fetch(`${base}/api/cases/${profile.caseId}/chat`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Litigation-Workbench': '1' },
+    body: JSON.stringify({ message: '后台断流测试', operationId, threadId: 'default' })
+  });
+  assert.equal(replay.status, 409);
+  assert.equal((await replay.json()).taskId, taskId);
+  assert.equal(backgroundRunCount, 1);
+  const { startChatRun } = await import('../modules/system/chatRunService.js');
+  assert.throws(() => startChatRun({
+    caseId: profile.caseId, message: '后台断流测试', channel: 'assistant', threadId: 'default', operationId,
+    originTab: 'assistant', skillId: 'case-qa', apiBase: 'http://127.0.0.1:65534'
+  }), (error: any) => error.code === 'OPERATION_ALREADY_STARTED', '回包端口不属于业务摘要，换端口重连不得误判为不同请求');
 });
 
 test('清空对话轮换 dsh 会话，后续案件对话不再读取已清空的上下文', async () => {

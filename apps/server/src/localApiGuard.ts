@@ -22,9 +22,18 @@ export function isWorkbenchOrigin(origin: string, host: string | undefined): boo
   return Boolean(host && isLoopbackOrigin(origin) && new URL(origin).host === host.toLowerCase());
 }
 
-function isV2WorkbenchPath(requestPath: string): boolean {
-  return requestPath.startsWith('/api/team-collab/v2/')
-    || /^\/api\/cases\/[^/]+\/logs\/export-v2(?:\/timeline)?$/.test(requestPath);
+function isV2WorkbenchPath(method: string, requestPath: string): boolean {
+  if (requestPath.startsWith('/api/team-collab/v2/')) return true;
+  if (requestPath === '/api/workbench/drafts' || requestPath.startsWith('/api/workbench/drafts/')) return true;
+  if (requestPath === '/api/tasks/overview' || /^\/api\/tasks\/[^/]+\/(?:seen|progress|cancel)$/.test(requestPath)) return true;
+  if (requestPath === '/api/agent-approvals' || /^\/api\/agent-approvals\/[^/]+(?:\/(?:approve|reject))?$/.test(requestPath)) return true;
+  if (/^\/api\/deadlines\/[^/]+\/delete-preview$/.test(requestPath)) return true;
+  if (method === 'DELETE' && /^\/api\/deadlines\/[^/]+$/.test(requestPath)) return true;
+  if (method === 'DELETE' && /^\/api\/deadlines\/[^/]+\/complete$/.test(requestPath)) return true;
+  if (/^\/api\/cases\/[^/]+\/export\/evidence-list\/operations\/[^/]+$/.test(requestPath)) return true;
+  if (/^\/api\/cases\/create-operations\/[^/]+$/.test(requestPath)) return true;
+  if (/^\/api\/cases\/[^/]+\/logs\/export-v2(?:\/timeline)?$/.test(requestPath)) return true;
+  return false;
 }
 
 /** 跨站请求基础拒绝；不再把 Origin/Referer 当作会话发放认证依据。 */
@@ -80,7 +89,7 @@ export function registerLocalApiGuard(app: FastifyInstance): void {
     // 引导与刷新 CSRF 由路由自身校验一次性票据 / HttpOnly Cookie，不依赖可伪造头。
     if (requestPath === '/api/workbench/session/bootstrap' || requestPath === '/api/workbench/session/csrf') return;
     // V2 工作台会话隔离覆盖 GET 与全部写接口；必须同时具有 HttpOnly Cookie 与页面级 CSRF 令牌。
-    if (isV2WorkbenchPath(requestPath)) {
+    if (isV2WorkbenchPath(req.method, requestPath)) {
       if (req.method === 'OPTIONS') return;
       if (!isWorkbenchSessionRequest(req)) {
         return reply.code(403).send({

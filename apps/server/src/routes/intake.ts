@@ -49,6 +49,7 @@ import {
   getIntakeCommitOperation,
   getStagedIntakeItem,
   listPendingIntakeCommitOperations,
+  listPendingIntakeCommitOperationsWithDiagnostics,
   listStagedIntakeItems,
   retryIntakeCommitStep,
   openStagedIntakeOriginal,
@@ -702,9 +703,12 @@ export function registerIntakeRoutes(app: FastifyInstance): void {
   });
 
   // 需补办的归档回执：关闭重开后仍可逐项补办或核对，未决不回退为整体失败。
-  app.get('/api/intake/operations/pending', async () => ({
-    operations: listPendingIntakeCommitOperations()
-  }));
+  app.get('/api/intake/operations/pending', async (_req, reply) => {
+    try { return listPendingIntakeCommitOperationsWithDiagnostics(); }
+    catch (error) {
+      return reply.code(503).send({ code: 'INTAKE_PENDING_UNAVAILABLE', error: error instanceof Error ? error.message : String(error) });
+    }
+  });
 
   // 单步补办：仅按原 docId 与冻结计划重做确认未生效的一步；共享总控结果不明只提供核对。
   app.post<{ Params: { operationId: string; stepId: string } }>(

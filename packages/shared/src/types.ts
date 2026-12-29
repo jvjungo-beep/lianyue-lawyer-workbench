@@ -565,6 +565,7 @@ export interface DeadlineRecord {
   propertySummary?: string;
   preservationCourt?: string;
   relatedDeadlineId?: string;
+  legacyScheduleOverride?: { eventDate?: string; eventTime?: string };
   locallyEdited?: boolean;
   sourceKind?: 'local' | 'imported' | 'shared';
   createdAt: string;
@@ -686,6 +687,54 @@ export interface TaskRunRecord {
   eventSeq?: number;
   allowedActions?: Array<'cancel' | 'approve' | 'reject' | 'retry' | 'view_origin' | 'view_only'>;
   locationState?: 'exact' | 'legacy_readonly';
+  channel?: ChatMessageChannel;
+  originTab?: string;
+  userMessageId?: string;
+  assistantMessageId?: string;
+  approvalIds?: string[];
+  revision?: number;
+  phase?: string;
+}
+
+export interface TaskApprovalSummary {
+  approvalId: string;
+  tool: string;
+  risk: string;
+  summary: string;
+  createdAt: string;
+  taskId?: string;
+}
+
+export interface TaskOverview {
+  asOf: string;
+  counts: { active: number | null; pendingApprovals: number | null; unseenDone: number | null; failed: number | null };
+  items: TaskRunRecord[];
+  approvals?: TaskApprovalSummary[];
+  nextCursor?: string;
+  missingSources?: string[];
+}
+
+export interface PrivateDraftSummary {
+  draftId: string;
+  kind: string;
+  subjectKey: string;
+  version: number;
+  updatedAt: string;
+  state: 'editing' | 'pending_verification' | 'submitted' | 'discarded';
+  editorId: string;
+}
+
+export interface PrivateDraftRecord<T = Record<string, unknown>> {
+  draftId: string;
+  kind: string;
+  subjectKey: string;
+  editorId: string;
+  version: number;
+  baseVersion?: string;
+  payload: T;
+  state: 'editing' | 'pending_verification' | 'submitted' | 'discarded';
+  operationId?: string;
+  updatedAt: string;
 }
 
 export type StandaloneTodoStatus = 'pending' | 'done' | 'cancelled';
@@ -729,7 +778,10 @@ export interface StandaloneTodoDocument {
   archive?: { caseId: string; folderPath: string; reason: string };
 }
 
+export type DashboardSourceStatus = { state: 'ready' | 'not_configured' | 'error' | 'forbidden'; asOf?: string; code?: string };
+
 export interface DashboardData {
+  sourceStatus?: { local: DashboardSourceStatus; shared: DashboardSourceStatus; standalone: DashboardSourceStatus };
   sharedWarning?: string;
   hearingSchedule?: DeadlineRecord[];
   today: string;
@@ -2168,6 +2220,10 @@ export interface AgentApprovalItem {
   created_at: string;
   decided_at: string | null;
   decided_by: string | null;
+  summary?: string;
+  executionState?: 'unclaimed' | 'executing' | 'committed' | 'blocked' | 'unknown';
+  canReview?: boolean;
+  blockedReason?: string;
 }
 
 // ─── 案件「待办与日志」合并工作台：转日志、编辑与本案批量事务 ─────────────
@@ -2331,6 +2387,10 @@ export interface CaseTodosLogsDeleteInput {
   deadlineIds?: string[];
   logIds?: string[];
   logTargets?: Array<{ logId: string; expectedRevision: number; operationId: string; confirmationId?: string }>;
+  /** 人工直连批量删除须逐项绑定 delete-preview 的核对凭证；代理提议由服务端冻结完整集合与版本。 */
+  deadlineTargets?: Array<{ deadlineId: string; expectedUpdatedAt: string; targetDigest?: string; confirmationToken?: string }>;
+  operationId?: string;
+  confirmed?: boolean;
   reason?: string;
 }
 

@@ -205,7 +205,7 @@ export const intakeApi = {
       method: 'POST'
     }),
   /** 仍需补办或待核实的归档回执：关闭重开后仍可见。 */
-  listPendingIntakeOperations: () =>
+  listPendingIntakeOperations: (signal?: AbortSignal) =>
     req<{
       operations: Array<{
         operationId: string;
@@ -218,7 +218,9 @@ export const intakeApi = {
         updatedAt: string;
         steps: IntakeCommitStep[];
       }>;
-    }>('/api/intake/operations/pending'),
+      readStatus?: 'ready' | 'partial';
+      unreadableCount?: number;
+    }>('/api/intake/operations/pending', { signal }),
   listStagedIntake: (signal?: AbortSignal) =>
     req<{ items: IntakeStagedItem[]; todoAddedIds: string[] }>('/api/intake/staged', { signal }),
   discardIntake: (intakeId: string) =>

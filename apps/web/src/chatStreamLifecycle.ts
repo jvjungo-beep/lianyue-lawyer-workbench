@@ -1,3 +1,15 @@
+export function detachChatStreamSubscription({ abortRef, controller }: {
+  abortRef: { current: AbortController | null };
+  controller?: AbortController;
+}): boolean {
+  if (controller && abortRef.current !== controller) return false;
+  const active = abortRef.current;
+  if (!active) return false;
+  active.abort();
+  abortRef.current = null;
+  return true;
+}
+
 interface ChatStreamResetters {
   abortRef: { current: AbortController | null };
   /** When supplied, only this request's finally may reset state. */

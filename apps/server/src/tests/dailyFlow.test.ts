@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
+import { bootstrapTestWorkbenchSession } from './helpers/approvalSession.js';
 import {INBOX_FOLDER_PATH} from '@litigation/shared';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'harness-daily-'));
@@ -125,15 +126,25 @@ test('待办删除接口区分过期版本和记录不存在，成功返回已�
   const { createDeadline, editDeadline } = await import('../workflowService.js');
   const first = createDeadline({ caseId: profile.caseId, eventType: '其他', title: '测试待办', eventDate: '2099-12-09' });
   const edited = editDeadline(first.id, { expectedUpdatedAt: first.updatedAt, title: '修改后的测试待办' });
-  const remove = (expectedUpdatedAt: string) => app.inject({
-    method: 'DELETE', url: `/api/deadlines/${first.id}`, headers: { 'x-litigation-workbench': '1', 'x-litigation-direct-user': '1' }, payload: { expectedUpdatedAt }
-  });
+  const session = await bootstrapTestWorkbenchSession(app);
+  const remove = async (expectedUpdatedAt: string) => {
+    const preview = await app.inject({
+      method: 'POST', url: `/api/deadlines/${first.id}/delete-preview`, headers: session, payload: { expectedUpdatedAt }
+    });
+    if (preview.statusCode !== 200) return preview;
+    const body = preview.json();
+    return app.inject({
+      method: 'DELETE', url: `/api/deadlines/${first.id}`,
+      headers: { ...session, 'x-litigation-direct-user': '1' },
+      payload: { expectedUpdatedAt, confirmed: true, targetDigest: body.targetDigest, confirmationToken: body.confirmationToken }
+    });
+  };
 
   const stale = await remove(first.updatedAt);
   assert.equal(stale.statusCode, 409);
   assert.match(stale.json().error, /刷新/);
   const deleted = await remove(edited.updatedAt);
-  assert.equal(deleted.statusCode, 200);
+  assert.equal(deleted.statusCode, 200, deleted.body);
   assert.deepEqual(deleted.json().deletedIds, [first.id]);
   const missing = await remove(edited.updatedAt);
   assert.equal(missing.statusCode, 404);
@@ -155,13 +166,23 @@ test('共享待办详情与删除只读取经鉴权上游，本地覆盖可清�
   const caseUrl = `/api/cases/${profile.caseId}`;
   const deadlineUrl = '/api/deadlines/shared-17';
   assert.equal((await app.inject({ method: 'POST', url: `${caseUrl}/bind-ledger`, headers })).statusCode, 200);
-  const list = async () => (await app.inject({ url: `${caseUrl}/deadlines`, headers })).json().deadlines;
+  const workbench = await bootstrapTestWorkbenchSession(app);
+  const authHeaders = { ...headers, ...workbench, cookie: `${workbench.cookie}; dash_session=fixture` };
+  const list = async () => (await app.inject({ url: `${caseUrl}/deadlines`, headers: authHeaders })).json().deadlines;
   const edit = (expectedUpdatedAt: string, changes: object) => app.inject({
-    method: 'PATCH', url: `${deadlineUrl}/details`, headers, payload: { expectedUpdatedAt, ...changes }
+    method: 'PATCH', url: `${deadlineUrl}/details`, headers: authHeaders, payload: { expectedUpdatedAt, ...changes }
   });
-  const remove = (expectedUpdatedAt: string, requestHeaders = headers) => app.inject({
-    method: 'DELETE', url: deadlineUrl, headers: requestHeaders, payload: { expectedUpdatedAt }
-  });
+  const remove = async (expectedUpdatedAt: string, requestHeaders = authHeaders) => {
+    const preview = await app.inject({
+      method: 'POST', url: `${deadlineUrl}/delete-preview`, headers: requestHeaders, payload: { expectedUpdatedAt }
+    });
+    if (preview.statusCode !== 200) return preview;
+    const body = preview.json();
+    return app.inject({
+      method: 'DELETE', url: deadlineUrl, headers: requestHeaders,
+      payload: { expectedUpdatedAt, confirmed: true, targetDigest: body.targetDigest, confirmationToken: body.confirmationToken }
+    });
+  };
 
   const [before] = await list();
   const edited = await edit(before.updatedAt, { title: '工作台显示名称', notes: null });
@@ -175,11 +196,26 @@ test('共享待办详情与删除只读取经鉴权上游，本地覆盖可清�
   node.updated_at = '2026-12-02T10:00:00.000Z';
   assert.equal((await remove(current.updatedAt)).statusCode, 409);
 
+  // 无工作台会话的删除请求被拒绝，且不得触发上游请求。
+  const noSession = await app.inject({
+    method: 'DELETE', url: deadlineUrl,
+    headers: { ...headers, 'x-litigation-workbench': '1' },
+    payload: { expectedUpdatedAt: current.updatedAt, confirmed: true, targetDigest: 'x', confirmationToken: 'y' }
+  });
+  assert.equal(noSession.statusCode, 403);
+
   const calls = upstream.mock.callCount();
-  assert.equal((await remove(current.updatedAt, { ...headers, cookie: '' })).statusCode, 401);
-  assert.equal((await remove(current.updatedAt, { ...headers, origin: 'https://other.invalid' })).statusCode, 403);
-  assert.equal((await remove(current.updatedAt, { ...headers, host: '127.0.0.1:3090' })).statusCode, 403);
+  assert.equal((await remove(current.updatedAt, { ...authHeaders, cookie: workbench.cookie })).statusCode, 401);
+  assert.equal((await remove(current.updatedAt, { ...authHeaders, origin: 'https://other.invalid' })).statusCode, 403);
+  assert.equal((await remove(current.updatedAt, { ...authHeaders, host: '127.0.0.1:3090' })).statusCode, 403);
   assert.equal(upstream.mock.callCount(), calls);
+
+  // 旧客户端携带与权威值相同的日期/时间应可正常保存其余字段；实际改动日期或清空时间整单 409。
+  const legacySame = await edit((await list())[0].updatedAt, { title: '带同日期旧客户端', eventDate: '2099-12-09' });
+  assert.equal(legacySame.statusCode, 200, legacySame.body);
+  const changedDate = await edit((await list())[0].updatedAt, { title: '改日期', eventDate: '2099-12-10' });
+  assert.equal(changedDate.statusCode, 409);
+  assert.equal(changedDate.json().code, 'SHARED_SCHEDULE_READ_ONLY');
 
   const [latest] = await list();
   assert.equal((await remove(latest.updatedAt)).statusCode, 200);

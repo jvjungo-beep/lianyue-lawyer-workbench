@@ -24,11 +24,13 @@ import { ensureCollabLocalSchema } from './modules/teamCollab/localStore.js';
 import { ensureLogLocalSchemaV2 } from './modules/teamCollab/logLocalStoreV2.js';
 
 let dbInstance: DatabaseSync | null = null;
+let workbenchUxBackupCreatedForCurrentDb = false;
 
 export function getDb(): DatabaseSync {
   if (dbInstance) return dbInstance;
   ensureStorageRoot();
   const dbPath = path.join(runtimeConfig.caseStorageRoot, '.litigation-harness.db');
+  workbenchUxBackupCreatedForCurrentDb = false;
   const dbExistedBeforeOpen = fs.existsSync(dbPath) && fs.statSync(dbPath).size > 0;
   const db = new DatabaseSync(dbPath);
   db.exec('PRAGMA journal_mode = WAL;');
@@ -51,6 +53,7 @@ export function getDb(): DatabaseSync {
       if (missingCaseCols || missingTaskCols || missingMappingVersion || missingOperationsTable) {
         const backup = createConsistentSqliteBackup(db, dbPath);
         preChangeBackupCreated = true;
+        workbenchUxBackupCreatedForCurrentDb = true;
         console.log(`[db] 已在本轮结构变更前创建备份：${backup}`);
       }
     } catch (error) {
@@ -505,6 +508,7 @@ export function getDb(): DatabaseSync {
   ensureCollabLocalSchema(db, { skipBackup: preChangeBackupCreated });
   ensureLogLocalSchemaV2(db, { skipBackup: preChangeBackupCreated });
   dbInstance = db;
+  ensureWorkbenchUxSchema();
   return db;
 }
 
@@ -1550,4 +1554,89 @@ export function closeDb(): void {
   if (!dbInstance) return;
   dbInstance.close();
   dbInstance = null;
+}
+
+export function ensureWorkbenchUxSchema(): void {
+  const db = getDb();
+  const required = [
+    'ux_task_context', 'ux_task_reads', 'ux_task_approvals', 'ux_private_drafts',
+    'ux_approval_targets', 'ux_evidence_operations', 'ux_deadline_completions'
+  ];
+  const existing = new Set((db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'ux_%'").all() as Array<{ name: string }>).map((row) => row.name));
+  if (required.every((name) => existing.has(name))) return;
+  const dbPath = path.join(runtimeConfig.caseStorageRoot, '.litigation-harness.db');
+  let hasExistingBusinessData = false;
+  const userTables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('cases','documents','case_logs','deadlines','standalone_todos','chat_messages','task_runs','agent_approvals','intake_commit_operations')").all() as Array<{ name: string }>;
+  for (const table of userTables) {
+    const row = db.prepare(`SELECT COUNT(*) AS count FROM "${table.name.replace(/"/g, '""')}"`).get() as { count?: number };
+    if (Number(row.count || 0) > 0) { hasExistingBusinessData = true; break; }
+  }
+  if (!workbenchUxBackupCreatedForCurrentDb && hasExistingBusinessData && fs.existsSync(dbPath) && fs.statSync(dbPath).size > 0) {
+    const backupPath = createConsistentSqliteBackup(db, dbPath);
+    // 备份必须可独立打开并读到结构；校验失败即停，不建立任何侧表。
+    let backupReadable = false;
+    try {
+      const verifyDb = new DatabaseSync(backupPath, { readOnly: true });
+      try {
+        const row = verifyDb.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type='table'").get() as { count?: number };
+        backupReadable = Number(row?.count || 0) > 0;
+      } finally {
+        verifyDb.close();
+      }
+    } catch { backupReadable = false; }
+    if (!backupReadable) {
+      throw new Error('UX 侧表升级前备份文件不可读，已中止且未建立任何侧表');
+    }
+    workbenchUxBackupCreatedForCurrentDb = true;
+  }
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS ux_task_context (
+        task_id TEXT PRIMARY KEY, scope_id TEXT, case_id TEXT NOT NULL, channel TEXT NOT NULL,
+        thread_id TEXT NOT NULL DEFAULT 'default', origin_tab TEXT, request_hash TEXT NOT NULL,
+        user_message_id TEXT, assistant_message_id TEXT, phase TEXT NOT NULL,
+        progress_text TEXT, progress_at TEXT, revision INTEGER NOT NULL DEFAULT 1,
+        terminal_code TEXT, artifact_ids_json TEXT
+      );
+      CREATE TABLE IF NOT EXISTS ux_task_reads (
+        scope_id TEXT NOT NULL, task_id TEXT NOT NULL, seen_revision INTEGER NOT NULL,
+        seen_at TEXT NOT NULL, PRIMARY KEY(scope_id, task_id)
+      );
+      CREATE TABLE IF NOT EXISTS ux_task_approvals (
+        task_id TEXT NOT NULL, approval_id TEXT NOT NULL, PRIMARY KEY(task_id, approval_id)
+      );
+      CREATE TABLE IF NOT EXISTS ux_private_drafts (
+        scope_id TEXT NOT NULL, draft_id TEXT NOT NULL, kind TEXT NOT NULL,
+        subject_key TEXT NOT NULL, editor_id TEXT NOT NULL, version INTEGER NOT NULL,
+        base_version TEXT, payload_json TEXT NOT NULL, state TEXT NOT NULL,
+        operation_id TEXT, updated_at TEXT NOT NULL, request_hash TEXT NOT NULL,
+        PRIMARY KEY(scope_id, draft_id)
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_ux_private_drafts_active
+        ON ux_private_drafts(scope_id, kind, subject_key) WHERE state IN ('editing','pending_verification');
+      CREATE INDEX IF NOT EXISTS idx_ux_private_drafts_subject ON ux_private_drafts(scope_id, kind, subject_key);
+      CREATE TABLE IF NOT EXISTS ux_approval_targets (
+        approval_id TEXT PRIMARY KEY, scope_id TEXT, snapshot_json TEXT NOT NULL,
+        target_digest TEXT NOT NULL, execution_state TEXT NOT NULL DEFAULT 'unclaimed',
+        claim_id TEXT, claimed_at TEXT, completed_at TEXT, error_code TEXT
+      );
+      CREATE TABLE IF NOT EXISTS ux_evidence_operations (
+        operation_id TEXT PRIMARY KEY, scope_id TEXT, case_id TEXT NOT NULL,
+        request_hash TEXT NOT NULL, source_snapshot_json TEXT NOT NULL,
+        state TEXT NOT NULL, attempt INTEGER NOT NULL DEFAULT 1, document_id TEXT,
+        rel_path TEXT, sha256 TEXT, size_bytes INTEGER, receipt_json TEXT,
+        updated_at TEXT NOT NULL, error_code TEXT
+      );
+      CREATE TABLE IF NOT EXISTS ux_deadline_completions (
+        operation_id TEXT PRIMARY KEY, scope_id TEXT, deadline_id TEXT NOT NULL,
+        case_id TEXT NOT NULL, expected_version TEXT NOT NULL, request_hash TEXT NOT NULL,
+        state TEXT NOT NULL, next_id TEXT, receipt_json TEXT, updated_at TEXT NOT NULL
+      );
+    `);
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
 }

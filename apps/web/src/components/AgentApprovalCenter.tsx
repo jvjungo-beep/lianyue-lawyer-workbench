@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Bell, Check, Loader2, ShieldAlert, X, XCircle } from 'lucide-react';
 import type { AgentApprovalItem } from '@litigation/shared';
 import { api } from '../api';
+import { ApprovalTargetReview } from './ApprovalTargetReview';
 
 const TOOL_LABELS: Record<string, string> = {
   dismiss_case: '移出平台（只删登记与索引）',
@@ -50,16 +51,19 @@ export function AgentApprovalCenter() {
   useEffect(() => {
     mounted.current = true;
     void refreshCount();
+    const openHandler = () => { setOpen(true); void load('pending'); };
+    window.addEventListener('litigation:open-approvals', openHandler);
     const timer = window.setInterval(() => void refreshCount(), 20000);
     return () => {
       mounted.current = false;
+      window.removeEventListener('litigation:open-approvals', openHandler);
       window.clearInterval(timer);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshCount]);
 
   const load = useCallback(async (nextTab: 'pending' | 'history') => {
     setLoading(true);
-    setNotice('');
     try {
       if (nextTab === 'pending') {
         const data = await api.listAgentApprovals('pending');
@@ -181,15 +185,11 @@ export function AgentApprovalCenter() {
                           >
                             <XCircle className="h-3.5 w-3.5" />拒绝
                           </button>
-                          <button
-                            type="button"
-                            disabled={busyId !== null}
-                            onClick={() => void decide(item, 'approve')}
-                            className="brand-primary flex items-center gap-1 px-3 py-1.5 text-xs text-white cursor-pointer disabled:opacity-40"
-                          >
-                            {busyId === item.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
-                            批准并执行
-                          </button>
+                          <ApprovalTargetReview approvalId={item.id} onDecided={async (message) => {
+                            setNotice(message);
+                            await load(tab);
+                            await refreshCount();
+                          }} />
                         </div>
                       )}
                       {item.status !== 'pending' && (

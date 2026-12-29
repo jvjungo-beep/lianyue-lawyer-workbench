@@ -82,9 +82,10 @@ test('R19 模板搜索去空白、第21次留版先另存或取消，律师函�
   assert.match(letter, /保存回包丢失，结果待核实/);
 });
 
-test('R20 任务中心按原线程/审批/成果返回，5 秒轮询离开停止，旧任务只读且取消保留检查点', () => {
+test('R20 任务中心按原线程/审批/成果返回，共用根级订阅，旧任务只读且取消保留检查点', () => {
   const tc = fs.readFileSync(new URL('./components/TaskCenter.tsx', import.meta.url), 'utf8');
-  assert.match(tc, /window\.setInterval\([\s\S]*5000\)/);
+  assert.match(tc, /store\.refresh\('all'\)/);
+  assert.match(tc, /if \(store\)/, '任务页使用根级订阅而非组件内第二个计时器');
   assert.match(tc, /旧任务缺定位，仅只读/);
   assert.match(tc, /审批 \{task\.approvalId\}/);
   assert.match(tc, /产物 \{task\.artifactIds\?\.length \?\? 0\}/);

@@ -23,6 +23,9 @@ import {
   removedPartyNamesFromPatch
 } from '../caseProfileAutoSave';
 import type { CaseProfileDraft, ProfileEditableField } from '../caseProfileAutoSave';
+import { useProtectedDraft } from '../useProtectedDraft';
+import { draftSubjectKey } from '../privateDrafts';
+import { captureProfileDraft, type ProfileDraftRecovery } from '../profileDraftRecovery';
 
 const FIELD_LABELS: Record<string, string> = {
   caseNumber: '案号', court: '法院', causeOfAction: '案由', ourParties: '我方当事人', opponentParties: '对方当事人', thirdParties: '第三人'
@@ -91,6 +94,30 @@ export const CaseInfoPanel: React.FC<{
   const notesTimerRef = useRef<number | null>(null);
   const onProfileUpdatedRef = useRef(onProfileUpdated);
   const confirmedRemovalRef = useRef<{ caseId: string; signature: string } | null>(null);
+  const recoveryDraft = useProtectedDraft({
+    kind: 'case-profile', subjectKey: draftSubjectKey({ caseId: profile.caseId, form: 'profile' }),
+    editorId: 'case-info-panel', initialPayload: {}
+  });
+  const restoredRecoveryRef = useRef(false);
+  useEffect(() => { restoredRecoveryRef.current = false; }, [profile.caseId]);
+  useEffect(() => {
+    if (!recoveryDraft.loaded || restoredRecoveryRef.current) return;
+    restoredRecoveryRef.current = true;
+    const recovery = recoveryDraft.payload as unknown as ProfileDraftRecovery;
+    if (recovery.caseId !== profile.caseId || !recovery.rawValues) return;
+    draftRef.current = recovery.rawValues;
+    setDraft(recovery.rawValues);
+    dirtyFieldsRef.current = new Set(recovery.dirtyFields || []);
+    setSaveState(recovery.pendingPatch ? 'error' : 'pending');
+    if (recovery.pendingPatch) setSaveError('档案未保存，草稿已保存在本机；请核实原保存结果后重试');
+  }, [recoveryDraft.loaded, profile.caseId]);
+  useEffect(() => {
+    if (!restoredRecoveryRef.current) return;
+    recoveryDraft.update(captureProfileDraft({
+      caseId: profile.caseId, baseline: baselineRef.current, draft, dirtyFields: dirtyFieldsRef.current
+    }) as unknown as Record<string, unknown>);
+  }, [draft, saveState, profile.caseId]);
+
   const mountedRef = useRef(true);
   const requests = useMemo(() => new CandidateReviewRequests(), [profile.caseId]);
   const activeRequests = useRef(requests);
@@ -229,12 +256,17 @@ export const CaseInfoPanel: React.FC<{
     inFlightRef.current = true;
     setSaveState('saving');
     setSaveError('');
+    recoveryDraft.update(captureProfileDraft({
+      caseId, baseline: baselineRef.current, draft: submittedDraft, dirtyFields: dirtyFieldsRef.current, pendingPatch: patch
+    }) as unknown as Record<string, unknown>);
+    await recoveryDraft.flush();
+    const expectedValues = Object.fromEntries(fields.map((field) => [field, baselineRef.current[field]])) as Partial<CaseProfile>;
     try {
-      const result = await api.updateCaseProfile(
-        caseId,
-        patch,
-        confirmRemovedParties ? { confirmRemovedParties } : undefined
-      );
+      const result = await api.updateCaseProfile(caseId, patch, {
+        ...(confirmRemovedParties ? { confirmRemovedParties } : undefined),
+        expectedUpdatedAt: baselineRef.current.updatedAt,
+        expectedValues
+      });
       if (!isCurrent()) return;
       baselineRef.current = result.profile;
       for (const field of fields) {
@@ -246,6 +278,8 @@ export const CaseInfoPanel: React.FC<{
       confirmedRemovalRef.current = null;
       setPartyRemovalPrompt(null);
       setSaveState(dirtyFieldsRef.current.size ? 'pending' : 'saved');
+      recoveryDraft.update(captureProfileDraft({ caseId, baseline: result.profile, draft: draftRef.current, dirtyFields: dirtyFieldsRef.current }) as unknown as Record<string, unknown>);
+      await recoveryDraft.flush();
     } catch (err) {
       if (!isCurrent()) return;
       failed = true;
@@ -254,6 +288,8 @@ export const CaseInfoPanel: React.FC<{
       }
       setSaveState('error');
       setSaveError(err instanceof Error ? err.message : String(err));
+      recoveryDraft.update(captureProfileDraft({ caseId, baseline: baselineRef.current, draft: draftRef.current, dirtyFields: dirtyFieldsRef.current, pendingPatch: patch }) as unknown as Record<string, unknown>);
+      await recoveryDraft.flush();
     } finally {
       if (isCurrent()) {
         inFlightRef.current = false;
@@ -594,6 +630,7 @@ export const CaseInfoPanel: React.FC<{
             {saveState === 'saving' && <span className="flex items-center gap-1 text-slate-500"><Loader2 className="h-3 w-3 animate-spin" />保存中</span>}
             {saveState === 'saved' && <span className="flex items-center gap-1 text-emerald-700"><CheckCircle2 className="h-3 w-3" />已自动保存</span>}
             {saveState === 'idle' && <span className="text-slate-400">修改后自动保存，并同步案件摘要</span>}
+            {recoveryDraft.state.memoryOnly && <span className="text-amber-700">仅当前窗口保留，离开可能丢失：{recoveryDraft.state.error}</span>}
             {saveState === 'error' && (
               <span className="flex flex-wrap items-center gap-2 text-rose-700">
                 <span className="flex items-center gap-1"><AlertCircle className="h-3 w-3" />保存失败：{saveError}；输入已保留，可重试</span>

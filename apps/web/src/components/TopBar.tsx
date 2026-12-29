@@ -25,6 +25,8 @@ import { matchesCaseSearch } from '../caseListFilters';
 import { getMainCaseListEligibleCases } from '../mainCaseList';
 import { SettingsModal } from './SettingsModal';
 import { AgentApprovalCenter } from './AgentApprovalCenter';
+import { TaskStatusMenu } from './TaskStatusMenu';
+import type { WorkbenchTaskStore } from '../taskStore';
 
 interface TopBarProps {
   viewMode: 'today' | 'overview' | 'case' | 'tasks' | 'contract' | 'case-fact';
@@ -44,6 +46,7 @@ interface TopBarProps {
   onCaseCreated: (caseId: string) => void;
   onSettingsUpdated: (settings: RuntimeSettingsPublic) => void;
   onOpenTasks?: () => void;
+  taskStore?: WorkbenchTaskStore;
   onOpenContractReview?: () => void;
   onTogglePreview: () => void;
   hidePreviewToggle?: boolean;
@@ -76,6 +79,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onCaseCreated,
   onSettingsUpdated,
   onOpenTasks,
+  taskStore,
   onOpenContractReview,
   onTogglePreview,
   hidePreviewToggle = false,
@@ -236,6 +240,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               </button>
             )}
           </nav>
+          {taskStore && onOpenTasks && <TaskStatusMenu store={taskStore} onOpenTasks={onOpenTasks} onOpenApprovals={() => window.dispatchEvent(new Event('litigation:open-approvals'))} />}
 
           {viewMode === 'case' && <div className="hidden xl:block h-4 w-px bg-slate-200" />}
 

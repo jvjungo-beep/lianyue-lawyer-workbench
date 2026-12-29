@@ -3,6 +3,7 @@ import { ArrowLeft, ChevronLeft, ChevronRight } from 'lucide-react';
 import type { CaseLogEntry } from '@litigation/shared';
 import { buildScheduleMonthCells, shiftScheduleMonth } from '../scheduleCalendar';
 import { splitCellEntries, type ScheduleEntry } from '../scheduleProjection';
+import { scheduleEmptyMessage, type ScheduleSources } from '../scheduleSources';
 
 interface DashboardMiniCalendarProps {
   monthAnchor: Date;
@@ -22,6 +23,8 @@ interface DashboardMiniCalendarProps {
   onSelectDate: (date: string) => void;
   onBack: () => void;
   onEnterCase: (caseId: string, tab: 'deadlines' | 'logs', deadlineId?: string) => void;
+  onOpenStandalone?: (entry: ScheduleEntry) => void;
+  sources?: ScheduleSources;
 }
 
 const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'];
@@ -53,10 +56,13 @@ export const DashboardMiniCalendar: React.FC<DashboardMiniCalendarProps> = ({
   onMonthChange,
   onSelectDate,
   onBack,
-  onEnterCase
+  onEnterCase,
+  onOpenStandalone,
+  sources
 }) => {
   const [allUndated, setAllUndated] = useState(false);
   const openEntry = (entry: ScheduleEntry) => {
+    if (entry.standalone || entry.source === 'standalone') { onOpenStandalone?.(entry); return; }
     if (entry.caseId) onEnterCase(entry.caseId, 'deadlines', entry.deadline?.id);
   };
 
@@ -70,7 +76,7 @@ export const DashboardMiniCalendar: React.FC<DashboardMiniCalendarProps> = ({
         key={entry.id}
         type="button"
         onClick={() => openEntry(entry)}
-        disabled={!entry.caseId}
+        disabled={!entry.caseId && !entry.standalone}
         className="block w-full cursor-pointer rounded-lg border border-[#eadde1] bg-white px-2.5 py-2 text-left hover:border-[#d9aab7] hover:bg-[#fff7f9] disabled:cursor-default"
         aria-label={entryAriaLabel(entry)}
       >
@@ -127,8 +133,8 @@ export const DashboardMiniCalendar: React.FC<DashboardMiniCalendarProps> = ({
             <span className="text-[9px] text-slate-400">开庭 / 保全到期 / 待办 / 团队任务</span>
           </div>
           {items.length === 0 ? (
-            <p className="rounded-lg border border-dashed border-[#eadde1] bg-white px-2 py-2.5 text-center text-[10.5px] text-slate-400">
-              {sourceNotice ? '有来源未读取，暂无法确认当天是否还有其他安排' : '当天没有待办理的待办、庭期或团队任务'}
+            <p role="status" className="rounded-lg border border-dashed border-[#eadde1] bg-white px-2 py-2.5 text-center text-[10.5px] text-slate-400">
+              {sources ? scheduleEmptyMessage(sources, items) : (sourceNotice ? '有来源未读取，暂无法确认当天是否还有其他安排' : '当天没有待办理的待办、庭期或团队任务')}
             </p>
           ) : (
             <div className="space-y-1.5">
@@ -250,7 +256,7 @@ export const DashboardMiniCalendar: React.FC<DashboardMiniCalendarProps> = ({
             <button
               key={entry.id}
               type="button"
-              disabled={!entry.caseId}
+              disabled={!entry.caseId && !entry.standalone}
               onClick={() => openEntry(entry)}
               className="ml-1 underline disabled:no-underline cursor-pointer"
             >

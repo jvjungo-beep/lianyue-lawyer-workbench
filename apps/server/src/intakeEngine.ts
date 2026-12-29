@@ -969,19 +969,41 @@ export function getIntakeCommitOperation(operationId: string): IntakeCommitOpera
   }
 }
 
-export function listPendingIntakeCommitOperations(): IntakeCommitOperationRecord[] {
+export function listPendingIntakeCommitOperationsWithDiagnostics(): {
+  operations: IntakeCommitOperationRecord[];
+  readStatus: 'ready' | 'partial';
+  unreadableCount: number;
+} {
   const db = getDb();
-  const rows = db.prepare('SELECT record_json FROM intake_commit_operations ORDER BY updated_at DESC')
-    .all() as Array<{ record_json: string }>;
+  const rows = db.prepare('SELECT operation_id, record_json FROM intake_commit_operations ORDER BY updated_at DESC')
+    .all() as Array<{ operation_id: string; record_json: string }>;
   const records: IntakeCommitOperationRecord[] = [];
+  let unreadableCount = 0;
   const deadlineState = db.prepare('SELECT status, event_date, deleted_at FROM deadlines WHERE id = ?');
+  const validStepKinds = new Set(['file', 'hearing', 'preservation', 'appeal']);
+  const validStepStates = new Set(['committed', 'reused', 'already_exists', 'not_selected', 'not_applicable', 'needs_review', 'not_applied', 'unknown']);
+  const validStepShape = (step: unknown): boolean => {
+    if (!step || typeof step !== 'object' || Array.isArray(step)) return false;
+    const record = step as Record<string, unknown>;
+    if (typeof record.stepId !== 'string' || !record.stepId.trim()) return false;
+    if (typeof record.kind !== 'string' || !validStepKinds.has(record.kind)) return false;
+    if (typeof record.state !== 'string' || !validStepStates.has(record.state)) return false;
+    for (const optional of ['title', 'date', 'dateStatus', 'refId', 'candidateId', 'message']) {
+      if (record[optional] !== undefined && typeof record[optional] !== 'string') return false;
+    }
+    if (record.actions !== undefined && (!Array.isArray(record.actions) || record.actions.some((item) => typeof item !== 'string'))) return false;
+    return true;
+  };
   for (const row of rows) {
     try {
       const rawParsed = JSON.parse(row.record_json) as IntakeCommitOperationRecord;
-      if (!rawParsed || typeof rawParsed.operationId !== 'string' || !Array.isArray(rawParsed.steps)) continue;
+      if (!rawParsed || typeof rawParsed.operationId !== 'string' || !rawParsed.operationId ||
+          rawParsed.operationId !== row.operation_id || !Array.isArray(rawParsed.steps) ||
+          rawParsed.steps.length > 500 || !rawParsed.steps.every(validStepShape)) {
+        unreadableCount += 1;
+        continue;
+      }
       const parsed = materializeReminderPlanSteps(rawParsed);
-      // 待补办/待核实包含未生效、未知/人工核对步骤；已登记的 needs_review 仅在对应待办仍为
-      // 未办结且日期未被人工改掉时才继续提示，避免编辑/办结后横幅永不消退。
       if (parsed.steps.some((step) => {
         if (['not_applied', 'needs_review', 'unknown'].includes(step.state)) return true;
         if (step.dateStatus !== 'needs_review' || step.state === 'not_selected' || !step.refId) return false;
@@ -990,9 +1012,13 @@ export function listPendingIntakeCommitOperations(): IntakeCommitOperationRecord
       })) {
         records.push(parsed);
       }
-    } catch { /* ignore malformed record */ }
+    } catch { unreadableCount += 1; }
   }
-  return records;
+  return { operations: records, readStatus: unreadableCount > 0 ? 'partial' : 'ready', unreadableCount };
+}
+
+export function listPendingIntakeCommitOperations(): IntakeCommitOperationRecord[] {
+  return listPendingIntakeCommitOperationsWithDiagnostics().operations;
 }
 
 function reminderIdFromResult(result: unknown): string | undefined {

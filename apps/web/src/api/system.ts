@@ -10,9 +10,13 @@ import type {
   CourtIntakeSettings,
   SkillInfo,
   TaskRunRecord,
-  AgentApprovalItem
-} from '@litigation/shared';
+  TaskOverview,
+  PrivateDraftRecord,
+  AgentApprovalItem, PrivateDraftSummary } from '@litigation/shared';
 import { BASE, ApiError, CHAT_CANCEL_REQUEST_FAILED, CHAT_CASE_ACTIVATION_ABORT, req, type LedgerStatus } from './client';
+import { commandDraftOwnerKey } from '../commandDraft';
+
+const privateDraftHeaders = () => ({ 'X-Litigation-Work-Author': commandDraftOwnerKey() });
 
 /** Layer 0：台账状态、系统设置、文件树/预览/SuperDoc、技能、审批中心与对话流接口。 */
 export const systemApi = {
@@ -188,9 +192,11 @@ export const systemApi = {
       draftId?: string;
       draftRevision?: number;
       operationId?: string;
+      originTab?: string;
     },
     handlers: {
       onStart?: (taskId: string) => void;
+      onEvent?: (event: string, data: Record<string, unknown>) => void;
       onDelta?: (delta: string) => void;
       onTool?: (event: { name: string; status: string; summary?: string }) => void;
       onStatus?: (status: string) => void;
@@ -217,7 +223,13 @@ export const systemApi = {
         body: JSON.stringify(payload),
         signal
       });
-      if (!res.ok || !res.body) throw new Error(await res.text() || `请求失败（${res.status}）`);
+      if (!res.ok || !res.body) {
+        const text = await res.text();
+        let details: Record<string, unknown> = {};
+        try { details = JSON.parse(text) as Record<string, unknown>; } catch { /* plain error */ }
+        throw new ApiError(typeof details.error === 'string' ? details.error : text || `请求失败（${res.status}）`, res.status,
+          typeof details.code === 'string' ? details.code : undefined, details);
+      }
 
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
@@ -245,6 +257,7 @@ export const systemApi = {
           } catch {
             continue;
           }
+          handlers.onEvent?.(eventName, parsed);
           if (eventName === 'start' && parsed.taskId) handlers.onStart?.(String(parsed.taskId));
           else if (eventName === 'delta') handlers.onDelta?.(String(parsed.text || ''));
           else if (eventName === 'tool') handlers.onTool?.(parsed as unknown as { name: string; status: string; summary?: string });
@@ -271,8 +284,7 @@ export const systemApi = {
         if (signal.reason === CHAT_CANCEL_REQUEST_FAILED || signal.reason === CHAT_CASE_ACTIVATION_ABORT) {
           return { outcome: 'aborted' };
         }
-        handlers.onCancelled?.('已停止本次处理');
-        return { outcome: 'cancelled' };
+        return { outcome: 'aborted' };
       }
       if (!terminal) {
         reportError('处理连接已中断，未收到完成结果；请刷新后核对任务状态，不要重复提交');
@@ -286,8 +298,7 @@ export const systemApi = {
         if (signal.reason === CHAT_CANCEL_REQUEST_FAILED || signal.reason === CHAT_CASE_ACTIVATION_ABORT) {
           return { outcome: 'aborted' };
         }
-        handlers.onCancelled?.('已停止本次处理');
-        return { outcome: 'cancelled' };
+        return { outcome: 'aborted' };
       }
       reportError(error instanceof Error ? error.message : String(error));
       return { outcome: 'error', error: lastError };
@@ -298,9 +309,14 @@ export const systemApi = {
   // Agent 高危操作审批中心（仅 UI 使用，不对 agent 开放）
   listAgentApprovals: (status?: 'pending' | 'approved' | 'rejected' | 'expired') =>
     req<{ approvals: AgentApprovalItem[]; pendingCount: number }>(`/api/agent-approvals${status ? `?status=${status}` : ''}`),
-  approveAgentApproval: (id: string, decidedBy?: string) =>
-    req<{ result: unknown }>(`/api/agent-approvals/${encodeURIComponent(id)}/approve`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decidedBy })
+  getAgentApproval: (id: string) => req<{
+    approval: AgentApprovalItem; targets: Array<{ kind: string; id: string; caseId?: string; caseName?: string; title: string; date?: string; relPath?: string; version: string; impact: string }>;
+    targetDigest: string; canApprove: boolean; blockedReason?: string; confirmationToken?: string; expiresAt?: string;
+  }>(`/api/agent-approvals/${encodeURIComponent(id)}`),
+  approveAgentApproval: (id: string, decidedBy?: string, confirmation?: { targetDigest: string; confirmationToken: string }) =>
+    req<{ result: unknown; executionState?: string }>(`/api/agent-approvals/${encodeURIComponent(id)}/approve`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ decidedBy, ...(confirmation ? { confirmed: true, ...confirmation } : {}) })
     }),
   rejectAgentApproval: (id: string, reason?: string, decidedBy?: string) =>
     req<{ ok: boolean }>(`/api/agent-approvals/${encodeURIComponent(id)}/reject`, {
@@ -315,5 +331,33 @@ export const systemApi = {
     return req<{ tasks: TaskRunRecord[]; serverSeq?: number }>(`/api/tasks${query ? `?${query}` : ''}`);
   },
   getTaskByOperation: (operationId: string) =>
-    req<{ task: TaskRunRecord | null }>(`/api/tasks/by-operation/${encodeURIComponent(operationId)}`)
+    req<{ task: TaskRunRecord | null }>(`/api/tasks/by-operation/${encodeURIComponent(operationId)}`),
+  getTaskProgress: (taskId: string) => req<{
+    task: TaskRunRecord; revision: number; phase: string; startedAt: string; progressAt?: string;
+    partialText?: string; truncated?: boolean; tools?: Array<{ name: string; status: string; summary?: string }>;
+  }>(`/api/tasks/${encodeURIComponent(taskId)}/progress`),
+  getTaskOverview: (bucket = 'active', cursor?: string) => {
+    const params = new URLSearchParams({ bucket });
+    if (cursor) params.set('cursor', cursor);
+    return req<TaskOverview>(`/api/tasks/overview?${params}`);
+  },
+  markTaskSeen: (taskId: string, revision: number, assistantMessageId?: string) =>
+    req<{ taskId: string; seenRevision: number; seenAt: string }>(`/api/tasks/${encodeURIComponent(taskId)}/seen`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ revision, assistantMessageId })
+    }),
+  listPrivateDrafts: (kind?: string, subjectKey?: string) => {
+    const params = new URLSearchParams();
+    if (kind) params.set('kind', kind);
+    if (subjectKey) params.set('subjectKey', subjectKey);
+    return req<{ items: PrivateDraftSummary[] }>(`/api/workbench/drafts${params.size ? `?${params}` : ''}`, { headers: privateDraftHeaders() });
+  },
+  getPrivateDraft: (draftId: string) => req<{ draft: PrivateDraftRecord }>(`/api/workbench/drafts/${encodeURIComponent(draftId)}`, { headers: privateDraftHeaders() }),
+  putPrivateDraft: (draftId: string, input: Record<string, unknown>) =>
+    req<{ draft: PrivateDraftRecord }>(`/api/workbench/drafts/${encodeURIComponent(draftId)}`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json', ...privateDraftHeaders() }, body: JSON.stringify(input)
+    }),
+  settlePrivateDraft: (draftId: string, input: Record<string, unknown>) =>
+    req<{ draftId: string; state: string; version: number }>(`/api/workbench/drafts/${encodeURIComponent(draftId)}/settle`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...privateDraftHeaders() }, body: JSON.stringify(input)
+    })
 };

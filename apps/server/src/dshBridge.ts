@@ -86,6 +86,8 @@ export interface AgentPresentedFile {
 export interface AgentTurnResult {
   finalText: string;
   toolTrace: Array<{ name: string; status: string; summary?: string }>;
+  /** 结构化工具回执（仅本进程内用于任务产物/审批关联，不直接下发客户端）。 */
+  toolResults?: unknown[];
   engineUsed: 'dsh' | 'direct';
   modelLabel: string;
   presentedFiles?: AgentPresentedFile[];
@@ -1006,6 +1008,7 @@ async function runDirectDeepSeekLoop(params: {
   ];
 
   const toolTrace: Array<{ name: string; status: string; summary?: string }> = [];
+  const toolResults: unknown[] = [];
   let finalText = '';
   let completed = false;
 
@@ -1246,6 +1249,7 @@ async function runDirectDeepSeekLoop(params: {
         tool_call_id: tc.id,
         content: JSON.stringify(toolResultObj)
       });
+      toolResults.push(toolResultObj);
     }
   }
 
@@ -1256,6 +1260,7 @@ async function runDirectDeepSeekLoop(params: {
   return {
     finalText,
     toolTrace,
+    toolResults,
     engineUsed: 'direct',
     modelLabel: describeActualModel(chatModel)
   };

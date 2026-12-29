@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowRight, CalendarClock, Check, ChevronDown, Loader2, Pencil, Trash2 } from 'lucide-react';
+import { ArrowRight, CalendarClock, Check, ChevronDown, Loader2, Pencil, RotateCcw, Trash2 } from 'lucide-react';
 import type { DeadlineRecord } from '@litigation/shared';
 import { api } from '../api';
 import {
@@ -8,9 +8,10 @@ import {
   type DeadlineActionVerb
 } from '../deadlineActions';
 import { DeadlineEditorModal } from './DeadlineEditorModal';
+import { buildDeadlineCompletion } from '../deadlineCompletion';
 
-type ActionPanel = 'reschedule' | 'more' | 'delete';
-type BusyKey = 'complete' | 'reschedule' | 'moreComplete' | 'cancel' | 'delete';
+type ActionPanel = 'reschedule' | 'more' | 'delete' | 'restore';
+type BusyKey = 'complete' | 'reschedule' | 'moreComplete' | 'cancel' | 'delete' | 'restore';
 
 export interface DeadlineRescheduleRequest {
   date: string;
@@ -63,6 +64,7 @@ export function useDeadlineItemActions(
   const [reschedule, setReschedule] = useState({ date: deadline.eventDate, time: deadline.eventTime || '' });
   const [resultDraft, setResultDraft] = useState('');
   const [nextDraft, setNextDraft] = useState({ title: '', eventDate: '' });
+  const completionOperationRef = useRef<{ key: string; operationId: string } | null>(null);
 
   const callbacksRef = useRef({ onChanged: options.onChanged, onNotify: options.onNotify, onError: options.onError });
   callbacksRef.current = { onChanged: options.onChanged, onNotify: options.onNotify, onError: options.onError };
@@ -78,7 +80,7 @@ export function useDeadlineItemActions(
   }, [expanded]);
 
   useEffect(() => {
-    if (deadline.status !== 'pending' && panel && panel !== 'delete') setPanel(null);
+    if (deadline.status !== 'pending' && panel && panel !== 'delete' && panel !== 'restore') setPanel(null);
   }, [deadline.status, panel]);
 
   const rescheduleToken = rescheduleRequest?.token;
@@ -115,31 +117,45 @@ export function useDeadlineItemActions(
   };
 
   const complete = async (withDrafts: boolean) => {
+    const hasDraft = Boolean(resultDraft.trim() || nextDraft.title.trim() || nextDraft.eventDate.trim());
+    if (!withDrafts && hasDraft) {
+      setPanel('more');
+      callbacksRef.current.onNotify('请核对同一份备注和下一节点，再点「保存并办结」；折叠不会丢失草稿');
+      return;
+    }
+    let prepared: ReturnType<typeof buildDeadlineCompletion>;
+    try {
+      prepared = buildDeadlineCompletion({
+        deadline, result: withDrafts ? resultDraft : '', next: withDrafts ? nextDraft : { title: '', eventDate: '' }, operationId: 'pending'
+      });
+    } catch (error) {
+      setPanel('more');
+      callbacksRef.current.onNotify(error instanceof Error ? error.message : String(error));
+      return;
+    }
+    if (prepared.kind === 'review' || !prepared.payload) {
+      setPanel('more');
+      callbacksRef.current.onNotify(prepared.reason || '请核对办结内容');
+      return;
+    }
+    const payloadWithoutOperation = { ...prepared.payload };
+    const key = JSON.stringify(payloadWithoutOperation);
+    if (completionOperationRef.current?.key !== key) {
+      completionOperationRef.current = { key, operationId: `complete:${crypto.randomUUID()}` };
+    }
+    const operationId = completionOperationRef.current.operationId;
     await runBusy(withDrafts ? 'moreComplete' : 'complete', async () => {
-      const result = withDrafts ? resultDraft.trim() : '';
-      const isPreservation = /保全|续封/.test(deadline.eventType);
-      const nextDate = withDrafts ? nextDraft.eventDate.trim() : '';
-      const next = nextDate ? {
-        eventType: isPreservation ? '保全到期' : '其他',
-        title: nextDraft.title.trim() || (isPreservation ? '下一次保全到期' : '后续跟进'),
-        eventDate: nextDate,
-        ...(isPreservation ? {
-          propertySummary: deadline.propertySummary,
-          preservationCourt: deadline.preservationCourt,
-          relatedDeadlineId: deadline.id,
-          remindBeforeDays: [30, 15, 7, 1]
-        } : {})
-      } : undefined;
       try {
-        await api.completeDeadline(deadline.id, {
-          expectedUpdatedAt: deadline.updatedAt,
-          ...(result ? { result } : {}),
-          ...(next ? { next } : {})
-        });
+        const response = await api.completeDeadline(deadline.id, { ...payloadWithoutOperation, operationId });
         setPanel(null);
         setResultDraft('');
         setNextDraft({ title: '', eventDate: '' });
-        callbacksRef.current.onNotify(result ? '已记录备注并办结该事项' : '事项已办结');
+        completionOperationRef.current = null;
+        callbacksRef.current.onNotify([
+          '已办结',
+          payloadWithoutOperation.result ? '备注已保存' : '',
+          response.next ? `已创建下一节点《${response.next.title}》` : ''
+        ].filter(Boolean).join('，'));
         await callbacksRef.current.onChanged();
       } catch (error) {
         await reportFailure('办结', error);
@@ -184,12 +200,29 @@ export function useDeadlineItemActions(
   const remove = async () => {
     await runBusy('delete', async () => {
       try {
-        await api.deleteDeadline(deadline.id, { expectedUpdatedAt: deadline.updatedAt });
+        const preview = shared ? null : await api.previewDeadlineDelete(deadline.id, deadline.updatedAt);
+        await api.deleteDeadline(deadline.id, {
+          expectedUpdatedAt: deadline.updatedAt,
+          ...(preview ? { confirmed: true, targetDigest: preview.targetDigest, confirmationToken: preview.confirmationToken } : {})
+        });
         setPanel(null);
         callbacksRef.current.onNotify(shared ? '已在工作台隐藏该共享待办，业务总控源文件未修改。' : '待办已删除，案卷文件未受影响。');
         await callbacksRef.current.onChanged();
       } catch (error) {
         await reportFailure('删除', error);
+      }
+    });
+  };
+
+  const restoreNode = async () => {
+    await runBusy('restore', async () => {
+      try {
+        await api.updateDeadline(deadline.id, { status: 'pending', expectedUpdatedAt: deadline.updatedAt });
+        setPanel(null);
+        callbacksRef.current.onNotify('已恢复为待办，原日志和后续节点保留；过期日期未改，可另行改期');
+        await callbacksRef.current.onChanged();
+      } catch (error) {
+        await reportFailure('恢复', error);
       }
     });
   };
@@ -260,6 +293,12 @@ export function useDeadlineItemActions(
             <ChevronDown className={`h-3.5 w-3.5 transition-transform ${panel === 'more' ? 'rotate-180' : ''}`} />
           </button>
         </>
+      )}
+      {!pending && !shared && (
+        <button type="button" disabled={busy !== null} onClick={() => setPanel(panel === 'restore' ? null : 'restore')}
+          title="恢复为待办（保留原日志和后续节点）" aria-label={`恢复为待办：${deadline.title}`} data-deadline-action="restore" className={neutralButton}>
+          <RotateCcw className="h-3.5 w-3.5" />
+        </button>
       )}
       <button
         type="button"
@@ -351,6 +390,7 @@ export function useDeadlineItemActions(
               className="rounded border border-slate-200 p-2 text-xs"
             />
           </div>
+          {/保全|续封/.test(deadline.eventType) && nextDraft.eventDate && <p className="text-[11px] text-slate-500">提前天数仅作工作台记录和查看。目前不保证桌面通知或定时推送，请另行安排提醒。</p>}
           <div className="flex justify-end gap-2">
             <button
               type="button"
@@ -369,6 +409,14 @@ export function useDeadlineItemActions(
               <Check className="h-3.5 w-3.5" />{busy === 'moreComplete' ? '办结中…' : '保存并办结'}
             </button>
           </div>
+        </div>
+      )}
+
+      {!pending && !shared && panel === 'restore' && (
+        <div role="alertdialog" aria-label={`恢复待办：${deadline.title}`} className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-950">
+          <p>恢复《{deadline.title}》为待办？原日期 {deadline.eventDate || '待定'}，原状态 {deadline.status}，备注 {deadline.result || '无'}。</p>
+          <p className="mt-1 text-[11px]">已知派生事项或已转日志会保留，不会撤回下游事实；过期日期将立即显示逾期。</p>
+          <div className="mt-2 flex gap-2"><button type="button" disabled={busy !== null} onClick={() => void restoreNode()} className="brand-primary px-2.5 py-1 text-white cursor-pointer">确认恢复为待办</button><button type="button" disabled={busy !== null} onClick={() => setPanel(null)} className="btn-secondary px-2.5 py-1 cursor-pointer">取消</button></div>
         </div>
       )}
 

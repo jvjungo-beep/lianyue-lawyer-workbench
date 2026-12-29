@@ -18,7 +18,9 @@ import { DashboardMiniCalendar } from './DashboardMiniCalendar';
 import { ToLogConfirmDialog } from './ToLogConfirmDialog';
 import { useWorkAuthor } from '../workAuthor';
 import { getDashboardScheduleItems } from '../scheduleCalendar';
-import { businessDateOf, getSameDayGroups, getTimeOverlapGroups, projectSchedule } from '../scheduleProjection';
+import { businessDateOf, getSameDayGroups, getTimeOverlapGroups, projectSchedule, type ScheduleEntry } from '../scheduleProjection';
+import { deriveScheduleSources, scheduleSourceNotice } from '../scheduleSources';
+import { StandaloneTodoActions } from './StandaloneTodoActions';
 
 import type { LegacyCaseWorkspaceTab } from '../caseWorkspace';
 import type { UniversalIntakeRequest } from '../universalInput';
@@ -196,6 +198,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   const [calendarLogsError, setCalendarLogsError] = useState('');
   const calendarLogRequest = useRef(0);
   const [scheduleTab, setScheduleTab] = useState<'recent' | 'future' | 'standalone'>('recent');
+  const [showAllStandalone, setShowAllStandalone] = useState(false);
   const [moreToolsOpen, setMoreToolsOpen] = useState(false);
   const [manualScanRunning, setManualScanRunning] = useState(false);
   const [contractReviewDropActive, setContractReviewDropActive] = useState(false);
@@ -213,6 +216,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   const logRequestSeq = useRef(0);
   const [deleteTarget, setDeleteTarget] = useState<ScheduleDeleteTarget | null>(null);
   const [standalonePostpone, setStandalonePostpone] = useState<{ todo: StandaloneTodoRecord; eventDate: string } | null>(null);
+  const [miniStandalone, setMiniStandalone] = useState<StandaloneTodoRecord | null>(null);
   const [mutatingId, setMutatingId] = useState('');
   const mutationLock = useRef(false);
   const [operationError, setOperationError] = useState('');
@@ -377,23 +381,33 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   const backlog = getOverduePendingItems(data?.overdueItems || [], today);
   const standaloneTodos = data?.standaloneTodos || [];
   // 统一投影：首页月历、摘要与团队排期共用，ID 集合一致。
+  const sources = useMemo(() => deriveScheduleSources({
+    dashboard: data, dashboardError: error, dashboardLoading: loading, dashboardUpdatedAt,
+    team: teamOverview, teamError, teamLoading, teamUpdatedAt
+  }), [data, error, loading, dashboardUpdatedAt, teamOverview, teamError, teamLoading, teamUpdatedAt]);
   const schedule = useMemo(() => projectSchedule({
     deadlines: getDashboardScheduleItems(data),
     teamTodos: teamOverview?.activeItems || [],
+    standaloneTodos,
     members: teamOverview?.members || [],
     caseMap,
     today,
     deadlineStatus: {
-      ok: !error,
-      error: error || undefined,
+      ok: sources.local.state === 'ready' && (sources.shared.state === 'ready' || sources.shared.state === 'not_configured'),
+      error: sources.shared.state === 'forbidden' ? '共享台账未授权或登录已过期' : sources.shared.state === 'error' ? '共享台账未载入' : sources.local.state === 'error' ? '本地日程读取失败' : undefined,
       updatedAt: dashboardUpdatedAt || undefined
     },
     teamStatus: {
-      ok: !teamError,
-      error: teamError || undefined,
+      ok: sources.team.state === 'ready' || sources.team.state === 'not_configured',
+      error: sources.team.state === 'error' ? (teamError || '团队任务读取失败') : undefined,
       updatedAt: teamUpdatedAt || undefined
+    },
+    standaloneStatus: {
+      ok: sources.standalone.state === 'ready',
+      error: sources.standalone.state === 'error' ? '未立项日程读取失败' : undefined,
+      updatedAt: dashboardUpdatedAt || undefined
     }
-  }), [data, teamOverview, caseMap, today, error, teamError, dashboardUpdatedAt, teamUpdatedAt]);
+  }), [data, teamOverview, caseMap, today, sources, dashboardUpdatedAt, teamUpdatedAt, teamError]);
   const sameDayGroups = useMemo(() => getSameDayGroups(schedule), [schedule]);
   const timeOverlapGroups = useMemo(() => getTimeOverlapGroups(schedule), [schedule]);
   const sameDay = sameDayGroups;
@@ -408,7 +422,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
     | { kind: 'deadline'; item: DeadlineRecord }
     | { kind: 'standalone'; item: StandaloneTodoRecord }
   > = scheduleTab === 'standalone'
-    ? standaloneTodos.slice(0, 5).map((item) => ({ kind: 'standalone', item }))
+    ? (showAllStandalone ? standaloneTodos : standaloneTodos.slice(0, 5)).map((item) => ({ kind: 'standalone', item }))
     : (scheduleTab === 'future' ? futureItems.slice(0, 5) : recentSchedule).map((item) => ({ kind: 'deadline', item }));
 
   if (scheduleDetailOpen) {
@@ -418,6 +432,9 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
           cases={cases}
           dashboardData={data}
           loadingDashboard={loading}
+          dashboardError={error}
+          dashboardUpdatedAt={dashboardUpdatedAt}
+          sources={sources}
           initialTeamOverview={teamOverview || undefined}
           onBack={() => setScheduleDetailOpen(false)}
           onEnterCase={(caseId, tab, deadlineId) => {
@@ -490,7 +507,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                 }}
                 className="cursor-pointer hover:text-[#17243a]"
               >
-                同日多场 / 时间相同<strong className={`ml-1 font-semibold tabular-nums ${(sameDay.length + timeOverlapGroups.length) > 0 ? 'text-[#b42343]' : 'text-[#17243a]'}`}>{data && !error ? sameDay.length + timeOverlapGroups.length : '—'}</strong>
+                同日多项 / 同一时刻<strong className={`ml-1 font-semibold tabular-nums ${(sameDay.length + timeOverlapGroups.length) > 0 ? 'text-[#b42343]' : 'text-[#17243a]'}`}>{data && !error ? `${sameDay.length} 天 / ${timeOverlapGroups.length} 组` : '—'}</strong>
               </button>
             </div>
           </div>
@@ -718,7 +735,9 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                 selectedDate={selectedCalendarDate}
                 itemsByDate={schedule.byDate}
                 undatedItems={schedule.undated}
-                sourceNotice={schedule.gapNotices.join('；')}
+                sourceNotice={scheduleSourceNotice(sources) || schedule.gapNotices.join('；')}
+                sources={sources}
+                onOpenStandalone={(entry: ScheduleEntry) => { if (entry.standalone) setMiniStandalone(entry.standalone); }}
                 caseMap={caseMap}
                 logs={calendarLogs}
                 logsLoading={calendarLogsLoading}
@@ -731,6 +750,23 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
             )}
           </section>
         </div>
+
+        {miniStandalone && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4" role="dialog" aria-modal="true" aria-label={`未立项待办：${miniStandalone.title}`}>
+            <div className="w-[360px] rounded-xl border border-slate-200 bg-white p-4 shadow-xl">
+              <div className="mb-3 flex items-center justify-between">
+                <div><h2 className="text-sm font-semibold">{miniStandalone.title}</h2><p className="mt-1 text-xs text-slate-500">未立项 · {miniStandalone.eventDate} {miniStandalone.eventTime || '时间待定'}</p></div>
+                <button type="button" aria-label="关闭未立项详情" onClick={() => setMiniStandalone(null)} className="cursor-pointer p-1 text-slate-400">×</button>
+              </div>
+              <StandaloneTodoActions
+                todo={miniStandalone}
+                onChanged={async () => { await load(); setMiniStandalone(null); }}
+                onOpenDocument={miniStandalone.source === 'intake' && miniStandalone.sourceIntakeId ? () => { const id = miniStandalone.sourceIntakeId!; setMiniStandalone(null); onOpenIntakeItem(id); } : undefined}
+                onError={setOperationError}
+              />
+            </div>
+          </div>
+        )}
 
         <section
           id="schedule-overview"
@@ -782,6 +818,11 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
               <div className="mt-2 text-[11px] text-slate-500">
                 摘要显示前 {scheduleTab === 'future' ? Math.min(5, futureItems.length) : 5} 项，另有 {Math.max(0, (scheduleTab === 'future' ? futureItems.length : recentScheduleTotal) - 5)} 项 · 今日共 {todayEntryCount} 项
                 <button type="button" onClick={() => setScheduleDetailOpen(true)} className="ml-2 text-[#9f1e3a] hover:underline cursor-pointer">展开全部 →</button>
+              </div>
+            )}
+            {scheduleTab === 'standalone' && standaloneTodos.length > 5 && (
+              <div className="mt-2 text-[11px] text-slate-500">已显示 {Math.min(showAllStandalone ? standaloneTodos.length : 5, standaloneTodos.length)} / {standaloneTodos.length} 条
+                <button type="button" onClick={() => setShowAllStandalone((value) => !value)} className="ml-2 text-[#9f1e3a] hover:underline cursor-pointer">{showAllStandalone ? '收起摘要' : `查看全部 ${standaloneTodos.length} 条`}</button>
               </div>
             )}
             {operationError && <div role="alert" className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11.5px] text-rose-700">{operationError}</div>}
@@ -891,7 +932,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                         )}
                         {deleteTarget?.id === todo.id && (
                           <div className="ml-[66px] mt-2 rounded-lg border border-rose-200 bg-rose-50 p-2.5" aria-label={`确认删除未立项待办：${todo.title}`}>
-                            <p className="text-[11px] leading-5 text-rose-900">确定删除“{deleteTarget.title}”这条提醒吗？不会删除收件箱原件；保留取消记录以防止重复导入。</p>
+                            <p className="text-[11px] leading-5 text-rose-900">确认删除未立项提醒《{deleteTarget.title}》（{todo.eventDate}）？收件箱原件不会删除；保留取消记录以防止重复导入。</p>
                             <div className="mt-2 flex gap-2">
                               <button type="button" disabled={Boolean(mutatingId)} onClick={() => void removeScheduleItem()} className="rounded-md bg-rose-700 px-2.5 py-1 text-[11px] font-medium text-white cursor-pointer disabled:opacity-45">确认删除</button>
                               <button type="button" disabled={Boolean(mutatingId)} onClick={() => setDeleteTarget(null)} className="btn-secondary px-2.5 py-1 text-[11px] cursor-pointer disabled:opacity-45">保留提醒</button>

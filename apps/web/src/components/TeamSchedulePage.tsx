@@ -52,6 +52,8 @@ import {
 import { isTeamTodoConflictError } from '../teamTodoApi';
 import { buildScheduleMonthCells } from '../scheduleCalendar';
 import { projectSchedule, splitCellEntries, type ScheduleEntry } from '../scheduleProjection';
+import { StandaloneTodoActions } from './StandaloneTodoActions';
+import { deriveScheduleSources, scheduleEmptyMessage, scheduleSourceNotice, type ScheduleSources } from '../scheduleSources';
 
 type ScheduleViewMode = 'people' | 'week' | 'month';
 type ScheduleTypeFilter = 'all' | 'hearing_preservation' | 'team';
@@ -66,6 +68,9 @@ interface TeamSchedulePageProps {
   cases: CaseSummary[];
   dashboardData: DashboardData | null;
   loadingDashboard: boolean;
+  dashboardError?: string;
+  dashboardUpdatedAt?: string;
+  sources?: ScheduleSources;
   onBack: () => void;
   onEnterCase: (caseId: string, tab?: 'deadlines', deadlineId?: string) => void;
   onOpenTodoDocument: (todo: StandaloneTodoRecord) => void;
@@ -103,6 +108,9 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
   cases,
   dashboardData,
   loadingDashboard,
+  dashboardError = '',
+  dashboardUpdatedAt,
+  sources: inputSources,
   onBack,
   onEnterCase,
   onOpenTodoDocument,
@@ -119,8 +127,10 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
   const [weekAnchor, setWeekAnchor] = useState<Date>(() => new Date());
   const [monthAnchor, setMonthAnchor] = useState<Date>(() => new Date());
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
+  const [actionStandalone, setActionStandalone] = useState<StandaloneTodoRecord | null>(null);
   const [teamOverview, setTeamOverview] = useState<TeamTodoOverview | null>(initialTeamOverview ?? null);
   const [teamLoading, setTeamLoading] = useState(!initialTeamOverview);
+  const [teamUpdatedAt, setTeamUpdatedAt] = useState<string | undefined>(undefined);
   const [errorChannels, setErrorChannels] = useState<TeamScheduleErrorChannels>(
     initialErrorChannels ?? { readError: '', operationError: '' }
   );
@@ -160,6 +170,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
       const overview = await api.getTeamTodoOverview();
       if (!overviewGuard.current.isCurrent(token)) return;
       setTeamOverview(overview);
+      setTeamUpdatedAt(new Date().toISOString());
       if (!options?.preserveConflicts) setLocalConflictIds(new Set());
     } catch (err) {
       if (overviewGuard.current.isCurrent(token)) {
@@ -211,23 +222,34 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
     return [...overdue, ...upcoming];
   }, [dashboardData]);
 
+  const sources = useMemo<ScheduleSources>(() => inputSources || deriveScheduleSources({
+    dashboard: dashboardData, dashboardError, dashboardLoading: loadingDashboard, dashboardUpdatedAt,
+    team: teamOverview, teamError, teamLoading, teamUpdatedAt
+  }), [inputSources, dashboardData, dashboardError, loadingDashboard, dashboardUpdatedAt, teamOverview, teamError, teamLoading, teamUpdatedAt]);
   // 与首页月历、摘要共用同一统一投影（来源+稳定 ID，纯日期/带时区时刻分开归日）。
   const scheduleProjection = useMemo(() => projectSchedule({
     deadlines: allDeadlines,
     teamTodos: teamOverview?.activeItems || [],
+    standaloneTodos: dashboardData?.standaloneTodos || [],
     members: teamOverview?.members || [],
     caseMap,
     today,
     deadlineStatus: {
-      ok: Boolean(dashboardData) || loadingDashboard,
-      error: !dashboardData && !loadingDashboard ? '未读取到案卷日程' : undefined
+      ok: sources.local.state === 'ready' && (sources.shared.state === 'ready' || sources.shared.state === 'not_configured'),
+      error: sources.shared.state === 'forbidden' ? '共享台账未授权或登录已过期' : sources.shared.state === 'error' ? '共享台账未载入' : sources.local.state === 'error' ? '本地日程读取失败' : sources.local.state === 'loading' || sources.shared.state === 'loading' ? undefined : undefined,
+      updatedAt: dashboardUpdatedAt
     },
     teamStatus: {
-      // 初载期间 teamOverview 尚未返回但仍在读取，不得闪现“缺少团队任务来源”。
-      ok: Boolean(teamOverview) || teamLoading,
-      error: !teamLoading && teamError ? teamError : undefined
+      ok: sources.team.state === 'ready' || sources.team.state === 'not_configured',
+      error: sources.team.state === 'error' ? (teamError || '团队任务读取失败') : undefined,
+      updatedAt: teamUpdatedAt
+    },
+    standaloneStatus: {
+      ok: sources.standalone.state === 'ready',
+      error: sources.standalone.state === 'error' ? '未立项日程读取失败' : undefined,
+      updatedAt: dashboardData?.sourceStatus?.standalone.asOf
     }
-  }), [allDeadlines, teamOverview, caseMap, today, dashboardData, loadingDashboard, teamError, teamLoading]);
+  }), [allDeadlines, teamOverview, caseMap, today, sources, dashboardUpdatedAt, teamError, teamLoading, teamUpdatedAt]);
 
   const entryMatchesTypeFilter = useCallback((entry: ScheduleEntry): boolean => {
     if (typeFilter === 'all') return true;
@@ -498,6 +520,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
   };
 
   const openScheduleEntry = (entry: ScheduleEntry) => {
+    if (entry.standalone) { setActionStandalone(entry.standalone); return; }
     if (entry.caseId) onEnterCase(entry.caseId, 'deadlines', entry.deadline?.id);
   };
 
@@ -505,7 +528,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
     <button
       key={entry.id}
       type="button"
-      disabled={!entry.caseId}
+      disabled={!entry.caseId && !entry.standalone}
       onClick={() => openScheduleEntry(entry)}
       className="flex w-full items-start justify-between gap-2 rounded border border-slate-200 bg-white px-2 py-1.5 text-left text-[11.5px] hover:border-[#d9aab7] cursor-pointer disabled:cursor-default"
     >
@@ -646,7 +669,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
         )}
         {scheduleProjection.gapNotices.length > 0 && (
           <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-900">
-            {scheduleProjection.gapNotices.join('；')}。存在来源缺口，不能据此认定当天没有安排。
+            {scheduleSourceNotice(sources) || scheduleProjection.gapNotices.join('；')}。存在来源缺口，不能据此认定当天没有安排。
           </div>
         )}
         {undatedEntries.length > 0 && (
@@ -1009,6 +1032,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                       <div key={todo.id} className="rounded-xl border border-[#ebdcb8] bg-white p-3.5 space-y-2">
                         <div className="text-[13px] font-medium text-[#17243a]">{todo.title}</div>
                         <div className="text-[11.5px] text-slate-400">{todo.eventDate}</div>
+                        <StandaloneTodoActions todo={todo} onChanged={() => refreshAll({ preserveConflicts: true })} onOpenDocument={todo.source === 'intake' && todo.sourceIntakeId ? onOpenTodoDocument : undefined} onError={setOperationError} />
                         {todo.source === 'intake' && todo.sourceIntakeId && (
                           <button type="button" onClick={() => onOpenTodoDocument(todo)} className="text-[11.5px] font-medium text-[#9f1e3a] hover:underline cursor-pointer">
                             查看原件并归档
@@ -1041,7 +1065,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                       <span className={`text-xs tabular-nums ${isToday ? 'font-semibold text-[#b42343]' : 'text-slate-400'}`}>{day.day}</span>
                     </div>
                     {day.entries.length === 0 && (
-                      <div className="text-[11px] text-slate-400">{scheduleProjection.hasGap ? '有来源未读取，暂无法确认当天是否还有其他安排' : '当天没有安排'}</div>
+                      <div className="text-[11px] text-slate-400">{scheduleEmptyMessage(sources, [], typeFilter !== 'all')}</div>
                     )}
                     {day.entries.map((entry) => (
                       <div key={entry.id}>{renderDayEntry(entry)}</div>
@@ -1074,7 +1098,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                   const timed = entries.filter((entry) => entry.time);
                   const untimed = entries.filter((entry) => !entry.time);
                   if (!entries.length) {
-                    return <div className="text-[11px] text-slate-400">{scheduleProjection.hasGap ? '有来源未读取，暂无法确认当天是否还有其他安排' : '当天没有安排'}</div>;
+                    return <div className="text-[11px] text-slate-400">{scheduleEmptyMessage(sources, [], typeFilter !== 'all')}</div>;
                   }
                   return (
                     <div className="space-y-1.5">
@@ -1115,8 +1139,8 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                           <button
                             key={entry.id}
                             type="button"
-                            disabled={!entry.caseId}
-                            onClick={() => (entry.caseId ? openScheduleEntry(entry) : setSelectedDay(cell.iso))}
+                            disabled={!entry.caseId && !entry.standalone}
+                            onClick={() => (entry.caseId || entry.standalone ? openScheduleEntry(entry) : setSelectedDay(cell.iso))}
                             className="block w-full truncate rounded bg-[#f9edf0] px-1.5 py-0.5 text-left text-[10.5px] font-medium text-[#9f1e3a] hover:bg-[#f4e1e6] cursor-pointer disabled:cursor-default"
                           >
                             {entry.time || '待定'} · {entry.kindLabel} · {entry.title}
@@ -1230,6 +1254,14 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
           </div>
         );
       })()}
+      {actionStandalone && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4" role="dialog" aria-modal="true" aria-label={`未立项待办：${actionStandalone.title}`}>
+          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-xl">
+            <div className="mb-3 flex items-center justify-between"><div><h2 className="text-sm font-semibold">{actionStandalone.title}</h2><p className="mt-1 text-xs text-slate-500">未立项 · {actionStandalone.eventDate} {actionStandalone.eventTime || '时间待定'}</p></div><button type="button" aria-label="关闭未立项详情" onClick={() => setActionStandalone(null)} className="cursor-pointer p-1 text-slate-400"><X className="h-4 w-4" /></button></div>
+            <StandaloneTodoActions todo={actionStandalone} onChanged={async () => { await refreshAll({ preserveConflicts: true }); setActionStandalone(null); }} onOpenDocument={actionStandalone.source === 'intake' && actionStandalone.sourceIntakeId ? onOpenTodoDocument : undefined} onError={setOperationError} />
+          </div>
+        </div>
+      )}
     </div>
   );
 };

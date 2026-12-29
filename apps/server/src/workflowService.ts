@@ -40,10 +40,9 @@ export async function flushLedgerRefresh(): Promise<void> {
 }
 
 function localDateString(date = new Date()): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(date);
+  const pick = (type: string) => parts.find((part) => part.type === type)?.value || '';
+  return `${pick('year')}-${pick('month')}-${pick('day')}`;
 }
 
 function parseJsonArraySafe(raw: unknown): number[] | undefined {
@@ -330,28 +329,41 @@ export function editDeadline(id: string, patch: DeadlineEditInput): DeadlineReco
   return updated;
 }
 
+/** 删除同一开庭事件时会一并处理的所有本地节点（供删除预览、审批与批量删除共用）。 */
+export function listDeadlineDeleteTargets(deadline: DeadlineRecord): DeadlineRecord[] {
+  const key = hearingEventKey(deadline);
+  if (!key) return [deadline];
+  const rows = getDb().prepare(`SELECT * FROM deadlines WHERE case_id=? AND event_date=? AND event_time=? AND deleted_at IS NULL ORDER BY id`)
+    .all(deadline.caseId, deadline.eventDate, deadline.eventTime || '') as Array<Record<string, unknown>>;
+  const result: DeadlineRecord[] = [deadline];
+  const seen = new Set([deadline.id]);
+  for (const row of rows) {
+    const candidate = mapDeadline(row);
+    if (candidate.id === deadline.id || seen.has(candidate.id)) continue;
+    if (hearingEventKey(candidate) !== key) continue;
+    seen.add(candidate.id);
+    result.push(candidate);
+  }
+  return result;
+}
+
 export function deleteDeadlineInTx(id: string, expectedUpdatedAt: string): DeadlineDeleteResult {
   const current = getDeadline(id);
   if (!current) fail('该待办不存在或已删除，请刷新后重试', 404);
   if (expectedUpdatedAt !== current.updatedAt) fail('该待办已在其他页面修改，请刷新后重试', 409);
   const db = getDb();
-  const deletedIds = [id];
+  const targets = listDeadlineDeleteTargets(current);
+  const deletedIds: string[] = [];
   const remove = db.prepare(`UPDATE deadlines SET deleted_at=?, locally_edited=1, updated_at=?,
     source_snapshot_json=COALESCE(source_snapshot_json,?) WHERE id=? AND updated_at=? AND deleted_at IS NULL`);
   const now = nextDeadlineVersion(current.updatedAt);
-  if (!remove.run(now, now, eventSnapshot(current), id, expectedUpdatedAt).changes) {
-    fail('该待办已被修改，请刷新后重试', 409);
-  }
-  const key = hearingEventKey(current);
-  if (key) {
-    const rows = db.prepare(`SELECT * FROM deadlines WHERE case_id=? AND event_date=? AND event_time=? AND deleted_at IS NULL`)
-      .all(current.caseId, current.eventDate, current.eventTime!) as Array<Record<string, unknown>>;
-    for (const row of rows) {
-      const candidate = mapDeadline(row);
-      if (hearingEventKey(candidate) !== key) continue;
-      const version = nextDeadlineVersion(candidate.updatedAt);
-      if (remove.run(now, version, eventSnapshot(candidate), candidate.id, candidate.updatedAt).changes) deletedIds.push(candidate.id);
+  for (const target of targets) {
+    const version = target.id === current.id ? now : nextDeadlineVersion(target.updatedAt);
+    if (!remove.run(now, version, eventSnapshot(target), target.id, target.updatedAt).changes) {
+      if (target.id === current.id) fail('该待办已被修改，请刷新后重试', 409);
+      continue;
     }
+    deletedIds.push(target.id);
   }
   return { id, caseId: current.caseId, deleted: true, deletedIds };
 }
@@ -416,6 +428,8 @@ export function setDeadlineStatus(id: string, status: DeadlineStatus, result: st
   return updated;
 }
 
+import { normalizeNextDeadline } from './modules/caseManagement/nextDeadline.js';
+
 export function completeDeadlineWithNextInTx(
   id: string,
   result = '',
@@ -424,6 +438,7 @@ export function completeDeadlineWithNextInTx(
 ): { completed: DeadlineRecord; next?: DeadlineRecord } {
   const current = getDeadline(id);
   if (!current) throw new Error('节点不存在');
+  if (next) next = normalizeNextDeadline(next, { caseId: current.caseId, currentDeadlineId: current.id });
   const expected = expectedUpdatedAt || current.updatedAt;
   if (expected !== current.updatedAt) fail('节点版本已变更，请刷新后重试', 409);
   const completed = setDeadlineStatusInTx(id, 'done', result.trim(), expected);
@@ -453,6 +468,7 @@ export function completeDeadlineWithNext(
 ): { completed: DeadlineRecord; next?: DeadlineRecord } {
   const current = getDeadline(id);
   if (!current) throw new Error('节点不存在');
+  if (next) next = normalizeNextDeadline(next, { caseId: current.caseId, currentDeadlineId: current.id });
   const expected = expectedUpdatedAt || current.updatedAt;
   if (expected !== current.updatedAt) fail('节点版本已变更，请刷新后重试', 409);
   const db = getDb();
@@ -495,38 +511,35 @@ function collectArtifactIds(value: unknown, result: Set<string>, depth = 0): voi
   for (const key of ['toolTrace', 'result', 'results', 'items', 'documents']) collectArtifactIds(record[key], result, depth + 1);
 }
 
+/** 受限任务仅对所属私有分区可见；无 scope_id 的历史记录维持原案件级访问。 */
+export function isTaskVisibleInScope(taskId: string, scopeId?: string | null): boolean {
+  const row = getDb().prepare('SELECT scope_id FROM ux_task_context WHERE task_id=?').get(taskId) as { scope_id?: string | null } | undefined;
+  if (!row || !row.scope_id) return true;
+  return Boolean(scopeId && row.scope_id === scopeId);
+}
+
 /** R20：任务中心投影补充原线程/审批/成果与事件序号，供前台按序补查而不跳相邻会话。 */
-export function listTaskCenterRecords(caseId?: string, limit = 100, sinceSeq?: number): TaskRunRecord[] {
+export function listTaskCenterRecords(caseId?: string, limit = 100, sinceSeq?: number, scopeId?: string | null): TaskRunRecord[] {
   const tasks = listTasks(caseId, limit);
   const db = getDb();
-  const approvals = (() => {
-    try { return db.prepare('SELECT id, session_key, created_at, args_json, status FROM agent_approvals ORDER BY created_at DESC LIMIT 300').all() as Array<{ id: string; session_key: string; created_at: string; args_json: string; status: string }>; }
-    catch { return []; }
-  })();
-  return tasks.map((task) => {
-    const threadId = task.threadId || 'default';
-    const legacy = !task.threadId && !task.operationId;
-    let approvalId: string | undefined;
-    if (task.status === 'waiting_approval') {
-      const candidates = approvals.filter((item) => item.status === 'pending' && (item.session_key === task.caseId || item.session_key === task.id));
-      approvalId = candidates[0]?.id;
+  const visibleTasks = scopeId === undefined
+    ? tasks
+    : tasks.filter((task) => isTaskVisibleInScope(task.id, scopeId));
+  return visibleTasks.map((task) => {
+    const context = db.prepare('SELECT * FROM ux_task_context WHERE task_id=?').get(task.id) as Record<string, unknown> | undefined;
+    const approvalIds = context
+      ? (db.prepare('SELECT approval_id FROM ux_task_approvals WHERE task_id=? ORDER BY approval_id').all(task.id) as Array<{ approval_id: string }>).map((row) => row.approval_id)
+      : [];
+    let artifactIds: string[] = [];
+    if (context?.artifact_ids_json) {
+      try {
+        const parsed = JSON.parse(String(context.artifact_ids_json)) as unknown;
+        if (Array.isArray(parsed)) artifactIds = parsed.filter((item): item is string => typeof item === 'string').slice(0, 50);
+      } catch { /* malformed context remains read-only */ }
     }
-    const artifactIds = new Set<string>();
-    try {
-      const rows = db.prepare(`SELECT metadata_json FROM chat_messages
-        WHERE case_id=? AND role='assistant' AND created_at>=? AND created_at<=?
-          AND COALESCE(NULLIF(thread_id,''),'default')=? ORDER BY created_at DESC LIMIT 20`)
-        .all(task.caseId, task.createdAt, task.updatedAt, threadId) as Array<{ metadata_json: string | null }>;
-      for (const row of rows) {
-        if (!row.metadata_json) continue;
-        try {
-          const metadata = JSON.parse(row.metadata_json) as Record<string, unknown>;
-          collectArtifactIds(metadata.toolTrace, artifactIds);
-        } catch { /* ignore malformed legacy metadata */ }
-      }
-    } catch { /* ignore missing chat table */ }
+    const exact = Boolean(context && context.user_message_id && context.channel && context.thread_id);
     const eventSeq = Number.isFinite(Date.parse(task.updatedAt)) ? Date.parse(task.updatedAt) : 0;
-    const allowedActions: NonNullable<TaskRunRecord['allowedActions']> = legacy
+    const allowedActions: NonNullable<TaskRunRecord['allowedActions']> = !exact
       ? ['view_only']
       : task.status === 'running' || task.status === 'queued'
         ? ['cancel', 'view_origin']
@@ -536,14 +549,27 @@ export function listTaskCenterRecords(caseId?: string, limit = 100, sinceSeq?: n
     return {
       ...task,
       taskId: task.id,
-      approvalId,
-      artifactIds: [...artifactIds].slice(0, 50),
-      progressUpdatedAt: task.updatedAt,
+      ...(context ? {
+        channel: String(context.channel) as 'assistant' | 'todos_logs',
+        threadId: String(context.thread_id || 'default'),
+        ...(context.origin_tab ? { originTab: String(context.origin_tab) } : {}),
+        ...(context.user_message_id ? { userMessageId: String(context.user_message_id) } : {}),
+        ...(context.assistant_message_id ? { assistantMessageId: String(context.assistant_message_id) } : {}),
+        revision: Number(context.revision || 1), phase: String(context.phase || task.status),
+        progressUpdatedAt: context.progress_at ? String(context.progress_at) : task.updatedAt
+      } : { progressUpdatedAt: task.updatedAt }),
+      ...(approvalIds.length ? { approvalId: approvalIds[0], approvalIds } : {}),
+      artifactIds,
       eventSeq,
       allowedActions,
-      locationState: (legacy ? 'legacy_readonly' : 'exact') as 'exact' | 'legacy_readonly'
+      locationState: (exact ? 'exact' : 'legacy_readonly') as 'exact' | 'legacy_readonly'
     };
   }).filter((task) => sinceSeq === undefined || (task.eventSeq || 0) > sinceSeq);
+}
+
+export function getTaskRun(id: string): TaskRunRecord | undefined {
+  const row = getDb().prepare('SELECT * FROM task_runs WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  return row ? mapTask(row) : undefined;
 }
 
 export function createTaskRun(input: {
@@ -621,16 +647,28 @@ export function reconcileInterruptedTaskRuns(
       ? '服务重启或连接中断，任务已取消；请核对处理记录后重新发起。'
       : '服务重启或连接中断，任务已中断；请核对处理记录后重新发起。'
   );
-  const staleRows = (getDb().prepare(`SELECT * FROM task_runs WHERE status = 'running' ORDER BY created_at ASC`)
+  const reconcileDb = getDb();
+  const staleRows = (reconcileDb.prepare(`SELECT * FROM task_runs WHERE status = 'running' ORDER BY created_at ASC`)
     .all() as Array<Record<string, unknown>>).filter((row) => !active.has(String(row.id)));
   const reconciled: TaskRunRecord[] = [];
-  for (const row of staleRows) {
-    const now = nowIso();
-    const changed = getDb().prepare(`UPDATE task_runs SET status = ?, error_message = ?, updated_at = ?, completed_at = ?
-      WHERE id = ? AND status = 'running'`).run(status, reason, now, now, String(row.id));
-    if (!changed.changes) continue;
-    const updated = getDb().prepare('SELECT * FROM task_runs WHERE id = ?').get(String(row.id)) as Record<string, unknown>;
-    reconciled.push(mapTask(updated));
+  if (!staleRows.length) return reconciled;
+  reconcileDb.exec('BEGIN IMMEDIATE');
+  try {
+    for (const row of staleRows) {
+      const now = nowIso();
+      const changed = reconcileDb.prepare(`UPDATE task_runs SET status = ?, error_message = ?, updated_at = ?, completed_at = ?
+        WHERE id = ? AND status = 'running'`).run(status, reason, now, now, String(row.id));
+      if (!changed.changes) continue;
+      // 同事务同步侧表阶段与修订号，避免重启后界面永久停留在思考态。
+      reconcileDb.prepare(`UPDATE ux_task_context SET phase=?,terminal_code=?,progress_text=COALESCE(?,progress_text),
+        progress_at=?,revision=revision+1 WHERE task_id=?`).run(status, status, reason, now, String(row.id));
+      const updated = reconcileDb.prepare('SELECT * FROM task_runs WHERE id = ?').get(String(row.id)) as Record<string, unknown>;
+      reconciled.push(mapTask(updated));
+    }
+    reconcileDb.exec('COMMIT');
+  } catch (error) {
+    reconcileDb.exec('ROLLBACK');
+    throw error;
   }
   return reconciled;
 }
@@ -664,8 +702,14 @@ function hearingConflictSlotKey(item: Pick<DeadlineRecord, 'id' | 'caseId' | 'ev
   return `id:${item.id}`;
 }
 
-export function getDashboardData(shared:DeadlineRecord[] = []): DashboardData {
+export function getDashboardData(shared:DeadlineRecord[] = [], options: {
+  sharedWarning?: string;
+  sharedState?: 'ready' | 'not_configured' | 'forbidden' | 'error';
+  sharedCode?: string;
+  scopeId?: string | null;
+} = {}): DashboardData {
   const today = localDateString();
+  const asOf = new Date().toISOString();
   const allCases = listCases();
   const hiddenCaseIds = new Set(
     allCases.filter((item) => item.excluded || isCaseUnderExcludedSyncRoot(item.rootPath)).map((item) => item.id)
@@ -687,7 +731,15 @@ export function getDashboardData(shared:DeadlineRecord[] = []): DashboardData {
     hearingDays.set(d.eventDate, slots);
   }
   const pendingDocuments = visibleCases.reduce((sum, c) => sum + c.inboxCount, 0);
+  const sharedState = options.sharedState || (options.sharedWarning ? 'error' : 'ready');
   return {
+    sourceStatus: {
+      local: { state: 'ready', asOf },
+      standalone: { state: 'ready', asOf },
+      shared: sharedState === 'ready'
+        ? { state: 'ready', asOf }
+        : { state: sharedState, ...(options.sharedCode ? { code: options.sharedCode } : {}) }
+    },
     today,
     totalCases: visibleCases.length,
     pendingDocuments,
@@ -698,6 +750,7 @@ export function getDashboardData(shared:DeadlineRecord[] = []): DashboardData {
     unscheduledItems,
     standaloneTodos: listStandaloneTodos('pending'),
     hearingSchedule,
-    recentTasks: listTasks(undefined, 12).filter((task) => !hiddenCaseIds.has(task.caseId))
+    recentTasks: listTasks(undefined, 12).filter((task) => !hiddenCaseIds.has(task.caseId)
+      && (options.scopeId === undefined || isTaskVisibleInScope(task.id, options.scopeId)))
   };
 }

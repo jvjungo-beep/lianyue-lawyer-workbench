@@ -134,13 +134,17 @@ export const casesAndDashboardApi = {
       `/api/cases/${encodeURIComponent(caseId)}/formal-archive/reopen`,
       { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }
     ),
-  updateCaseProfile: (caseId: string, patch: Partial<CaseProfile>, options?: { confirmRemovedParties?: string[] }) =>
+  getCaseCreateOperation: (operationId: string) =>
+    req<{ state: 'committed' | 'unknown'; caseId?: string; requestHash?: string }>(`/api/cases/create-operations/${encodeURIComponent(operationId)}`),
+  updateCaseProfile: (caseId: string, patch: Partial<CaseProfile>, options?: { confirmRemovedParties?: string[]; expectedUpdatedAt?: string; expectedValues?: Partial<CaseProfile> }) =>
     req<{ profile: CaseProfile }>(`/api/cases/${encodeURIComponent(caseId)}/profile`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         ...patch,
-        ...(options?.confirmRemovedParties ? { confirmRemovedParties: options.confirmRemovedParties } : {})
+        ...(options?.confirmRemovedParties ? { confirmRemovedParties: options.confirmRemovedParties } : {}),
+        ...(options?.expectedUpdatedAt ? { expectedUpdatedAt: options.expectedUpdatedAt } : {}),
+        ...(options?.expectedValues ? { expectedValues: options.expectedValues } : {})
       })
     }),
   updateCaseWorkStatus: (caseId: string, workStatus: CaseWorkStatus) =>
@@ -268,7 +272,11 @@ export const casesAndDashboardApi = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     }),
-  deleteDeadline: (deadlineId: string, payload: { expectedUpdatedAt: string }) =>
+  previewDeadlineDelete: (deadlineId: string, expectedUpdatedAt: string) =>
+    req<{ targets: DeadlineRecord[]; targetDigest: string; confirmationToken: string; expiresAt: string }>(`/api/deadlines/${encodeURIComponent(deadlineId)}/delete-preview`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expectedUpdatedAt })
+    }),
+  deleteDeadline: (deadlineId: string, payload: { expectedUpdatedAt: string; confirmed?: boolean; targetDigest?: string; confirmationToken?: string }) =>
     req<DeadlineDeleteResult>(`/api/deadlines/${encodeURIComponent(deadlineId)}`, {
       method: 'DELETE',
       headers: { 'Content-Type': 'application/json' },
@@ -276,6 +284,7 @@ export const casesAndDashboardApi = {
     }),
   completeDeadline: (deadlineId: string, payload: {
     expectedUpdatedAt: string;
+    operationId?: string;
     result?: string;
     next?: {
       eventType: string;
@@ -290,7 +299,7 @@ export const casesAndDashboardApi = {
       preservationCourt?: string;
       relatedDeadlineId?: string;
     };
-  }) => req<{ completed: DeadlineRecord; next?: DeadlineRecord }>(`/api/deadlines/${encodeURIComponent(deadlineId)}/complete`, {
+  }) => req<{ completed: DeadlineRecord; next?: DeadlineRecord; operationId?: string; state?: string; replayed?: boolean }>(`/api/deadlines/${encodeURIComponent(deadlineId)}/complete`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)

@@ -162,8 +162,14 @@ export async function ensureWorkbenchCsrfToken(): Promise<string> {
 }
 
 function isV2WorkbenchUrl(url: string): boolean {
-  return url.startsWith('/api/team-collab/v2/')
-    || /^\/api\/cases\/[^/]+\/logs\/export-v2(?:\/timeline)?$/.test(url);
+  const path = url.split('?')[0];
+  return path.startsWith('/api/team-collab/v2/')
+    || path === '/api/workbench/drafts' || path.startsWith('/api/workbench/drafts/')
+    || path === '/api/tasks/overview' || /^\/api\/tasks\/[^/]+\/(?:seen|progress)$/.test(path)
+    || /^\/api\/agent-approvals\/[^/]+(?:\/(?:approve|reject))?$/.test(path)
+    || /^\/api\/deadlines\/[^/]+\/delete-preview$/.test(path)
+    || /^\/api\/cases\/create-operations\/[^/]+$/.test(path)
+    || /^\/api\/cases\/[^/]+\/logs\/export-v2(?:\/timeline)?$/.test(path);
 }
 
 const workbenchHeaders = (init?: RequestInit, csrfToken?: string) => ({

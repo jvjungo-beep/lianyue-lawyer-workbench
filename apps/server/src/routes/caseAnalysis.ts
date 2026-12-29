@@ -5,6 +5,8 @@ import { caseEvents } from '../caseManager.js';
 import { EvidenceRegistrationError } from '../modules/caseAnalysis/evidenceRegistration.js';
 import { getCaseOcrStatus, runCaseIncrementalOcr } from '../caseOcrService.js';
 import { exportEvidenceList } from '../docxExporter.js';
+import { beginEvidenceOperation, failEvidenceOperation, getEvidenceOperation, preflightEvidenceOperation } from '../modules/caseAnalysis/evidenceOperations.js';
+import { privateScopeForRequest } from '../modules/system/privateScope.js';
 import { OUR_EVIDENCE_FOLDER, buildEvidenceListEntries, isEvidenceFolderOrChild, type EvidenceListEntryInput } from '../evidenceListRules.js';
 import { extractCaseProfileFromMaterials } from '../caseProfileExtractor.js';
 import { syncLedgerFiles } from '../ledgerService.js';
@@ -337,7 +339,15 @@ export function registerCaseAnalysisRoutes(app: FastifyInstance): void {
   });
 
 
-  // Export 《证据清单》 .docx
+  app.get<{ Params: { caseId: string; operationId: string } }>('/api/cases/:caseId/export/evidence-list/operations/:operationId', async (req, reply) => {
+    const scope = privateScopeForRequest(req);
+    if (!scope) return reply.code(403).send({ code: 'WORKBENCH_SESSION_REQUIRED', error: '需要有效的工作台会话' });
+    if (!getCaseRow(req.params.caseId)) return reply.code(404).send({ code: 'CASE_NOT_FOUND', error: '案件不存在' });
+    const result = getEvidenceOperation(req.params.caseId, req.params.operationId);
+    if (result.state === 'not_found') return reply.code(404).send({ code: 'OPERATION_NOT_FOUND', error: '未找到原生成操作' });
+    return result;
+  });
+
   app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/export/evidence-list', async (req, reply) => {
     const caseRow = getCaseRow(req.params.caseId);
     if (!caseRow) return reply.code(404).send({ error: '案件不存在' });
@@ -345,6 +355,9 @@ export function registerCaseAnalysisRoutes(app: FastifyInstance): void {
       title?: string;
       entries?: EvidenceListEntryInput[];
       documentIds?: string[];
+      operationId?: string;
+      sourceVersions?: Array<{ docId: string; sha256: string }>;
+      retryConfirmed?: boolean;
     };
     if ((body.entries !== undefined && !Array.isArray(body.entries)) ||
         (body.documentIds !== undefined && !Array.isArray(body.documentIds))) {
@@ -353,8 +366,36 @@ export function registerCaseAnalysisRoutes(app: FastifyInstance): void {
     if (Object.hasOwn(body, 'docId') || Object.hasOwn(body, 'documentId') || Object.hasOwn(body, 'pageCountOverrideFor')) {
       return reply.code(400).send({ error: '请在证据行内指定登记标识或页数覆盖版本，批量选择请用 documentIds' });
     }
+    // 有号请求必须先核验原操作与原请求，再解析当前案卷（避免材料变化造成误冲突或重复生成）。
+    const preflight = preflightEvidenceOperation(req.params.caseId, body);
+    if (preflight.action === 'replay') return preflight.result;
+    if (preflight.action === 'conflict') return reply.code(409).send({ code: 'OPERATION_CONFLICT', error: preflight.message });
+    if (preflight.action === 'confirm_retry') {
+      return reply.code(409).send({ code: 'RETRY_REQUIRES_CONFIRMATION', error: '原操作确证未执行，请按原请求显式重试', operationId: preflight.operationId, canRetry: true });
+    }
+    if (preflight.action === 'in_progress') {
+      return reply.code(409).send({ code: 'OPERATION_IN_PROGRESS', error: '原操作已受理或进行中，请只读查询原号', operationId: preflight.operationId });
+    }
+    if (preflight.action === 'unknown') {
+      return reply.code(409).send({ code: 'OPERATION_RESULT_UNKNOWN', error: '原操作结果待核实，请只读查询原号', operationId: preflight.operationId });
+    }
     const caseDocs = listDocuments(req.params.caseId);
     const byId = new Map(caseDocs.map(doc => [doc.id, doc]));
+    if (body.sourceVersions !== undefined) {
+      if (!Array.isArray(body.sourceVersions)) return reply.code(400).send({ error: 'sourceVersions 必须为数组', field: 'sourceVersions' });
+      for (const item of body.sourceVersions) {
+        if (!item || typeof item.docId !== 'string' || typeof item.sha256 !== 'string') {
+          return reply.code(400).send({ error: 'sourceVersions 每项须包含 docId 与 sha256', field: 'sourceVersions' });
+        }
+        const doc = byId.get(item.docId);
+        if (!doc || doc.caseId !== req.params.caseId) {
+          return reply.code(409).send({ code: 'SOURCE_VERSION_CHANGED', field: 'sourceVersions', error: '所选材料不在本案或已失效，请重新选择' });
+        }
+        if (doc.sha256 !== item.sha256) {
+          return reply.code(409).send({ code: 'SOURCE_VERSION_CHANGED', field: 'sourceVersions', error: '所选材料内容已变化，请重新核对后发起新的生成请求' });
+        }
+      }
+    }
     const selected = body.documentIds ? [...new Set(body.documentIds)].map(id => byId.get(id)) : null;
     if (selected?.some((d) => !d)) return reply.code(400).send({ error: '所选材料与当前案件不匹配' });
     // 编号/来源/页数/证明目的/原始路径统一由 evidenceListRules 产出（与 evidence-list 技能同一套规则）；
@@ -367,19 +408,46 @@ export function registerCaseAnalysisRoutes(app: FastifyInstance): void {
     if (entries.length === 0) {
       return reply.code(400).send({ error: '本案尚无我方证据材料可列入清单。默认只收录我方证据目录中已登记的文件，请先登记或重新选择材料' });
     }
+    let operationId: string | undefined;
+    try {
+      operationId = beginEvidenceOperation(
+        req.params.caseId, body,
+        { input: { ...body, operationId: undefined, retryConfirmed: undefined }, entries },
+        privateScopeForRequest(req)?.scopeId
+      );
+    } catch (error) {
+      const typed = error as { statusCode?: number; code?: string; operationId?: string };
+      return reply.code(typed.statusCode || 409).send({ code: typed.code || 'OPERATION_IN_PROGRESS', error: error instanceof Error ? error.message : String(error), ...(typed.operationId ? { operationId: typed.operationId } : {}) });
+    }
     try {
       const result = await exportEvidenceList({
         caseId: req.params.caseId, rootPath: caseRow.rootPath, profile: caseRow.profile, title: body.title, entries,
-        documentIds: body.entries?.length ? body.documentIds : undefined
+        documentIds: body.entries?.length ? body.documentIds : undefined, operationId
       });
+      if (operationId) {
+        const { getDb } = await import('../db.js');
+        const row = getDb().prepare('SELECT receipt_json FROM ux_evidence_operations WHERE operation_id=?').get(operationId) as { receipt_json?: string } | undefined;
+        const saved = row?.receipt_json ? JSON.parse(row.receipt_json) as { receipt: import('../modules/caseAnalysis/evidenceOperations.js').EvidenceOperationReceipt } : undefined;
+        const receipt = saved?.receipt;
+        if (!receipt) throw Object.assign(new Error('证据清单回执登记缺失，请核对原操作'), { statusCode: 409, code: 'OPERATION_RESULT_UNKNOWN', operationId });
+        caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'doc_created', docId: result.document.id });
+        return { ...result, operationId, state: 'committed', receipt };
+      }
       caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'doc_created', docId: result.document.id });
       return result;
     } catch (error) {
-      if (!(error instanceof EvidenceRegistrationError)) throw error;
-      return reply.code(error.status).send({ error: error.message, currentRegistration: error.currentRegistration });
+      if (error instanceof EvidenceRegistrationError) {
+        if (operationId) failEvidenceOperation(operationId, 'REGISTRATION_CHANGED', true);
+        return reply.code(error.status).send({ error: error.message, currentRegistration: error.currentRegistration });
+      }
+      const typed = error as { statusCode?: number; code?: string; operationId?: string; message?: string };
+      if (typed.statusCode) {
+        return reply.code(typed.statusCode).send({ code: typed.code, error: typed.message || String(error), ...(operationId ? { operationId } : {}) });
+      }
+      if (operationId) failEvidenceOperation(operationId, 'PUBLISH_RESULT_UNKNOWN', false);
+      return reply.code(500).send({ code: 'PUBLISH_RESULT_UNKNOWN', error: error instanceof Error ? error.message : String(error), operationId });
     }
   });
-
 
   // 刑事阅卷：精确 PDF 快照、只读预检、后台批次与续阅
   app.post('/api/cases/:caseId/criminal-review/preflight', handleCriminalReviewPreflight);

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { approveWithReview } from './helpers/approvalSession.js';
 
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-agent-approvals-'));
 process.env.CASE_STORAGE_ROOT = path.join(sandbox, 'case-storage');
@@ -136,12 +137,7 @@ test('路由集成：agent 通道删除案件需审批，批准后删除；人�
   assert.equal(pending.session_key, caseId);
 
   // 批准：执行删除，案件消失
-  const approved = await app.inject({
-    method: 'POST',
-    url: `/api/agent-approvals/${pending.id}/approve`,
-    headers: workbenchHeaders,
-    payload: { decidedBy: '测试律师' }
-  });
+  const approved = await approveWithReview(app, pending.id, '测试律师');
   assert.equal(approved.statusCode, 200);
   const again = await app.inject({ method: 'DELETE', url: `/api/cases/${caseId}`, headers: workbenchHeaders, payload });
   // 已批准且已执行：同指纹幂等返回结果，不再重复删除

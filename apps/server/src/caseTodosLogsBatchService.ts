@@ -26,6 +26,7 @@ import {
   deleteDeadlineInTx,
   editDeadlineInTx,
   getDeadline,
+  listDeadlineDeleteTargets,
   listDeadlines,
   rescheduleDeadlineInTx,
   setDeadlineStatusInTx,
@@ -46,6 +47,7 @@ export interface DeleteTargetSummaryItem {
   id: string;
   title: string;
   date?: string;
+  version?: string;
 }
 
 function assertRegisteredCase(caseId: string): CaseProfile {
@@ -348,7 +350,13 @@ export function applyCaseTodosLogsBatch(
 export function validateAndBuildDeleteSummary(
   caseId: string,
   input: CaseTodosLogsDeleteInput
-): { caseId: string; deadlineIds: string[]; logIds: string[]; items: DeleteTargetSummaryItem[] } {
+): {
+  caseId: string;
+  deadlineIds: string[];
+  logIds: string[];
+  items: DeleteTargetSummaryItem[];
+  deadlineTargets: Array<{ deadlineId: string; expectedUpdatedAt: string }>;
+} {
   assertRegisteredCase(caseId);
   const deadlineIds = Array.from(new Set((input.deadlineIds || []).filter((id) => typeof id === 'string' && id.trim())));
   const logIds = Array.from(new Set([
@@ -362,14 +370,18 @@ export function validateAndBuildDeleteSummary(
   }
 
   const items: DeleteTargetSummaryItem[] = [];
+  const deadlineTargets: Array<{ deadlineId: string; expectedUpdatedAt: string }> = [];
+  const expandedIds = new Set<string>();
   for (const deadlineId of deadlineIds) {
     const deadline = assertOwnedDeadline(caseId, deadlineId);
-    items.push({
-      kind: 'deadline',
-      id: deadline.id,
-      title: deadline.title,
-      date: deadline.eventDate
-    });
+    for (const target of listDeadlineDeleteTargets(deadline)) {
+      if (expandedIds.has(target.id)) continue;
+      expandedIds.add(target.id);
+      deadlineTargets.push({ deadlineId: target.id, expectedUpdatedAt: target.updatedAt });
+      items.push({
+        kind: 'deadline', id: target.id, title: target.title, date: target.eventDate, version: target.updatedAt
+      });
+    }
   }
   for (const logId of logIds) {
     const log = assertOwnedLog(caseId, logId);
@@ -381,13 +393,14 @@ export function validateAndBuildDeleteSummary(
       date: log.date
     });
   }
-  return { caseId, deadlineIds, logIds, items };
+  return { caseId, deadlineIds, logIds, items, deadlineTargets };
 }
 
 export function executeDeleteCaseTodosLogs(args: {
   caseId: string;
   deadlineIds: string[];
   logIds: string[];
+  deadlineTargets?: Array<{ deadlineId: string; expectedUpdatedAt: string }>;
   logTargets?: Array<{ logId: string; expectedRevision: number; operationId: string; confirmationId?: string }>;
   agentApprovalId?: string;
 }): { ok: true; caseId: string; deletedDeadlineIds: string[]; deletedLogIds: string[] } {
@@ -395,25 +408,60 @@ export function executeDeleteCaseTodosLogs(args: {
   const db = getDb();
   const deletedDeadlineIds: string[] = [];
   const deletedLogIds: string[] = [];
+  const targetMap = new Map((args.deadlineTargets || []).map((target) => [target.deadlineId, target.expectedUpdatedAt]));
 
   db.exec('BEGIN IMMEDIATE');
   try {
+    // 事务内一次性严格核对全体待办 ID、所属案、所见版本与完整影响集合；不允许跳过或现场替换版本。
+    const planned: Array<{ deadlineId: string; expectedUpdatedAt: string }> = [];
+    const expectedExpanded = new Set<string>();
     for (const deadlineId of args.deadlineIds || []) {
       if (deadlineId.startsWith('shared-')) {
         throw new CaseLogError('共享总控待办不支持在此批量删除', 400);
       }
       const current = getDeadline(deadlineId);
-      if (!current) continue;
+      if (!current) throw new CaseLogError(`未找到待办 ${deadlineId}`, 404);
       if (current.caseId !== args.caseId) {
         throw new CaseLogError(`禁止跨案删除其他案件的待办（${deadlineId}）`, 403, 'CASE_SCOPE_VIOLATION');
       }
-      const res = deleteDeadlineInTx(deadlineId, current.updatedAt);
-      deletedDeadlineIds.push(...(res.deletedIds || [deadlineId]));
+      const expectedUpdatedAt = targetMap.get(deadlineId);
+      if (!expectedUpdatedAt) {
+        throw new CaseLogError(`待办 ${deadlineId} 缺少冻结版本，请重新核对并要求升级客户端`, 426, 'CLIENT_UPGRADE_REQUIRED');
+      }
+      if (current.updatedAt !== expectedUpdatedAt) {
+        throw new CaseLogError(`待办 ${deadlineId} 版本已变化，请重新核对`, 409, 'DEADLINE_VERSION_CHANGED');
+      }
+      const expanded = listDeadlineDeleteTargets(current);
+      for (const item of expanded) {
+        if (item.caseId !== args.caseId) {
+          throw new CaseLogError(`禁止跨案删除其他案件的待办（${item.id}）`, 403, 'CASE_SCOPE_VIOLATION');
+        }
+        const frozen = targetMap.get(item.id);
+        if (!frozen || frozen !== item.updatedAt) {
+          throw new CaseLogError('待办影响范围已变化，请重新核对', 409, 'DEADLINE_IMPACT_CHANGED');
+        }
+        expectedExpanded.add(item.id);
+      }
+      planned.push({ deadlineId, expectedUpdatedAt });
+    }
+    for (const frozenId of targetMap.keys()) {
+      if (!expectedExpanded.has(frozenId)) {
+        throw new CaseLogError('待办影响范围已变化，请重新核对', 409, 'DEADLINE_IMPACT_CHANGED');
+      }
+    }
+    const deletedSet = new Set<string>();
+    for (const plan of planned) {
+      if (deletedSet.has(plan.deadlineId)) continue;
+      const res = deleteDeadlineInTx(plan.deadlineId, plan.expectedUpdatedAt);
+      for (const id of res.deletedIds || [plan.deadlineId]) {
+        deletedSet.add(id);
+        deletedDeadlineIds.push(id);
+      }
     }
 
     for (const logId of args.logIds || []) {
       const current = getCaseLog(logId);
-      if (!current) continue;
+      if (!current) throw new CaseLogError(`未找到日志 ${logId}`, 404);
       if (current.caseId !== args.caseId) {
         throw new CaseLogError(`禁止跨案删除其他案件的日志（${logId}）`, 403, 'CASE_SCOPE_VIOLATION');
       }
@@ -430,7 +478,7 @@ export function executeDeleteCaseTodosLogs(args: {
 
     db.exec('COMMIT');
   } catch (error) {
-    db.exec('ROLLBACK');
+    if (db.isTransaction) db.exec('ROLLBACK');
     throw error;
   }
 

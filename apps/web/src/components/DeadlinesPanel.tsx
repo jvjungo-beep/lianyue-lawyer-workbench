@@ -64,7 +64,7 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({
   const scrollBodyTop = () => {
     window.requestAnimationFrame(() => bodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' }));
   };
-  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'done'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'done' | 'cancelled'>('all');
   const [manual, setManual] = useState<ManualDraftState>();
   const [confirming, setConfirming] = useState(false);
   const [planNotice, setPlanNotice] = useState('');
@@ -241,7 +241,8 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({
   const counts = useMemo(() => ({
     all: deadlines.length,
     pending: deadlines.filter((d) => d.status === 'pending').length,
-    done: deadlines.filter((d) => d.status === 'done').length
+    done: deadlines.filter((d) => d.status === 'done').length,
+    cancelled: deadlines.filter((d) => d.status === 'cancelled').length
   }), [deadlines]);
 
   const filteredDeadlines = useMemo(() => {
@@ -290,7 +291,8 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({
             {([
               ['all', `全部 (${counts.all})`],
               ['pending', `待办 (${counts.pending})`],
-              ['done', `已办结 (${counts.done})`]
+              ['done', `已办结 (${counts.done})`],
+              ['cancelled', `已取消 (${counts.cancelled})`]
             ] as const).map(([key, label]) => (
               <button
                 key={key}
@@ -615,7 +617,7 @@ const DeadlineCard: React.FC<DeadlineCardProps> = ({
             </div>
             <div className="text-[11px] text-slate-500 mt-1 flex items-center gap-2 flex-wrap">
               <span className="break-words">{d.eventType} · {d.eventDate}{d.eventTime ? ` ${d.eventTime}` : ''}{d.place ? ` · ${d.place}` : ''}</span>
-              {!!d.remindBeforeDays?.length && <span className="shrink-0 text-[10px] text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded">提前 {d.remindBeforeDays.join('、')} 天</span>}
+              {!!d.remindBeforeDays?.length && <span className="shrink-0 text-[10px] text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded" title="提前天数仅作工作台记录和查看。目前不保证桌面通知或定时推送，请另行安排提醒。">提前 {d.remindBeforeDays.join('、')} 天 · 仅记录，未承诺主动推送</span>}
             </div>
           </div>
         </div>

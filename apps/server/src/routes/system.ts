@@ -8,9 +8,8 @@ import {
   QWEN_REASONING_EFFORTS,
   type CaseDocument,
   type ChatMessageChannel,
-  type ChatMessageRecord,
-  type ChatPendingApprovalSummary,
-  type QwenReasoningEffort
+  type QwenReasoningEffort,
+  type AgentApprovalItem
 } from '@litigation/shared';
 import {
   expandHome,
@@ -26,7 +25,7 @@ import {
   getCaseRow,
   getDocument,
   getDocumentPages,
-  insertChatMessage,
+  getDb,
   listChatMessages,
   listChatThreads,
   listDocuments,
@@ -61,19 +60,24 @@ import { readTextContent, saveTextContent } from '../textEditor.js';
 import { saveSuperDocFile, serveSuperDocFile } from '../superdocEditor.js';
 import { testMineruConnection } from '../mineruClient.js';
 import { isInternalSkillId, listPublicSkills } from '../skillLoader.js';
-import { closeCaseRuntime, runAgentTurn } from '../dshBridge.js';
-import { AgentRunControlError, cancelAgentRun, getAgentRunControlError } from '../agentRunRegistry.js';
+import { closeCaseRuntime } from '../dshBridge.js';
+import { cancelAgentRun } from '../agentRunRegistry.js';
+import { findBusyThreadTask, getChatTaskProgress, startChatRun, subscribeChatRun } from '../modules/system/chatRunService.js';
+import { privateScopeForRequest } from '../modules/system/privateScope.js';
+import { getPrivateDraft, listActivePrivateDraftSummaries, putPrivateDraft, settlePrivateDraft } from '../modules/system/privateDrafts.js';
+import { getTaskOverview, markTaskSeen } from '../modules/system/taskOverview.js';
+import { claimApprovalTargetExecution, completeApprovalTargetExecution, getApprovalTargetReview } from '../modules/system/approvalTargets.js';
 import {
   approveAgentApproval,
   countPendingAgentApprovals,
+  executeApprovedAgentApproval,
   getAgentApproval,
   listAgentApprovals,
   rejectAgentApproval,
   withAgentApproval,
   type AgentApprovalStatus
 } from '../agentApprovals.js';
-import { createTaskRun, findTaskRunByOperationId, finishTaskRun, listTasks, listTaskCenterRecords } from '../workflowService.js';
-import { describeActualModel, resolveChatModel } from '../modelProvider.js';
+import { findTaskRunByOperationId, isTaskVisibleInScope, listTaskCenterRecords } from '../workflowService.js';
 
 /** Layer 0：系统健康、台账、设置、模板、通用文件/预览/编辑、审批中心、技能与 AI 对话路由。 */
 export function registerSystemRoutes(app: FastifyInstance): void {
@@ -390,19 +394,72 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     const status = (req.query as { status?: string }).status;
     const allowed: AgentApprovalStatus[] = ['pending', 'approved', 'rejected', 'expired'];
     const filter = allowed.includes(status as AgentApprovalStatus) ? (status as AgentApprovalStatus) : undefined;
-    return { approvals: listAgentApprovals(filter), pendingCount: countPendingAgentApprovals() };
+    const approvals = listAgentApprovals(filter).map((item) => {
+      const target = getDb().prepare('SELECT execution_state FROM ux_approval_targets WHERE approval_id=?').get(item.id) as { execution_state?: AgentApprovalItem['executionState'] } | undefined;
+      const executionState = target?.execution_state || 'unclaimed';
+      return {
+        ...item, executionState, canReview: Boolean(target),
+        canApprove: item.status === 'pending' && Boolean(target) && executionState === 'unclaimed',
+        ...(target ? {} : { blockedReason: '旧审批缺少可信对象快照，只能拒绝或人工核查' })
+      };
+    });
+    return { approvals, pendingCount: countPendingAgentApprovals() };
   });
-  app.post<{ Params: { id: string }; Body: { decidedBy?: string } }>('/api/agent-approvals/:id/approve', async (req) => {
-    const row = getAgentApproval(req.params.id);
-    const result = await approveAgentApproval(req.params.id, (req.body?.decidedBy || '律师').slice(0, 40));
-    if (row?.session_key && ['delete_case_todos_logs', 'delete_case_log', 'delete_deadline'].includes(row.tool)) {
-      caseEvents.emit('case_update', { caseId: row.session_key, type: 'todos_logs_updated' });
+  app.get<{ Params: { id: string } }>('/api/agent-approvals/:id', async (req, reply) => {
+    const scope = privateScopeForRequest(req);
+    if (!scope) return reply.code(403).send({ code: 'WORKBENCH_SESSION_REQUIRED', error: '需要有效的工作台会话' });
+    try {
+      const review = getApprovalTargetReview(req.params.id, scope.scopeId);
+      return { approval: review.approval, targets: review.targets, targetDigest: review.targetDigest,
+        canApprove: review.canApprove, blockedReason: review.blockedReason,
+        confirmationToken: review.confirmationToken, expiresAt: review.expiresAt };
+    } catch (error) {
+      return reply.code((error as { statusCode?: number }).statusCode || 500).send({ error: error instanceof Error ? error.message : String(error) });
     }
-    return { result };
   });
-  app.post<{ Params: { id: string }; Body: { decidedBy?: string; reason?: string } }>('/api/agent-approvals/:id/reject', async (req) => {
-    rejectAgentApproval(req.params.id, (req.body?.decidedBy || '律师').slice(0, 40), (req.body?.reason || '').slice(0, 200));
-    return { ok: true };
+
+  app.post<{ Params: { id: string }; Body: { decidedBy?: string; confirmed?: boolean; targetDigest?: string; confirmationToken?: string } }>('/api/agent-approvals/:id/approve', async (req, reply) => {
+    const scope = privateScopeForRequest(req);
+    if (!scope) return reply.code(403).send({ code: 'WORKBENCH_SESSION_REQUIRED', error: '需要有效的工作台会话' });
+    try {
+      if (req.body?.confirmed !== true || !req.body.targetDigest || !req.body.confirmationToken) {
+        return reply.code(409).send({ code: 'CONFIRMATION_REQUIRED', error: '请先逐项核对对象并确认' });
+      }
+      const decidedBy = (req.body?.decidedBy || '律师').slice(0, 40);
+      claimApprovalTargetExecution(req.params.id, scope.scopeId, req.body.targetDigest, req.body.confirmationToken, decidedBy);
+      const row = getAgentApproval(req.params.id);
+      let result: unknown;
+      try {
+        result = await executeApprovedAgentApproval(req.params.id);
+      } catch (error) {
+        completeApprovalTargetExecution(req.params.id, 'unknown', 'EXECUTION_RESULT_UNKNOWN');
+        throw error;
+      }
+      completeApprovalTargetExecution(req.params.id, 'committed');
+      if (row?.session_key && ['delete_case_todos_logs', 'delete_case_log', 'delete_deadline'].includes(row.tool)) {
+        try { caseEvents.emit('case_update', { caseId: row.session_key, type: 'todos_logs_updated' }); } catch { /* 通知失败不改写已提交回执 */ }
+      }
+      return { result, executionState: 'committed' };
+    } catch (error) {
+      const typed = error as { statusCode?: number; code?: string };
+      const status = typed.statusCode || (typed.code && typed.code.startsWith('APPROVAL_') ? 409 : 500);
+      return reply.code(status).send({
+        code: typed.code || 'APPROVAL_RESULT_UNKNOWN', error: error instanceof Error ? error.message : String(error)
+      });
+    }
+  });
+  app.post<{ Params: { id: string }; Body: { decidedBy?: string; reason?: string } }>('/api/agent-approvals/:id/reject', async (req, reply) => {
+    const scope = privateScopeForRequest(req);
+    if (!scope) return reply.code(403).send({ code: 'WORKBENCH_SESSION_REQUIRED', error: '需要有效的工作台会话' });
+    try {
+      rejectAgentApproval(req.params.id, (req.body?.decidedBy || '律师').slice(0, 40), (req.body?.reason || '').slice(0, 200));
+      return { ok: true };
+    } catch (error) {
+      const typed = error as { statusCode?: number; code?: string };
+      return reply.code(typed.statusCode || (typed.code && typed.code.startsWith('APPROVAL_') ? 409 : 500)).send({
+        code: typed.code || 'APPROVAL_REJECTED', error: error instanceof Error ? error.message : String(error)
+      });
+    }
   });
 
 
@@ -451,6 +508,8 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     async (req, reply) => {
       if (!getCaseRow(req.params.caseId)) return reply.code(404).send({ error: '案件不存在' });
       const channel: ChatMessageChannel = req.query?.channel === 'todos_logs' ? 'todos_logs' : 'assistant';
+      const busy = findBusyThreadTask(req.params.caseId, channel, req.params.threadId);
+      if (busy) return reply.code(409).send({ code: 'THREAD_BUSY', error: '任务运行或停止中，暂不能删除原会话', taskId: busy.id });
       await closeCaseRuntime(req.params.caseId, '用户删除本案对话线程', { channel });
       const ok = deleteChatThread(req.params.caseId, channel, req.params.threadId);
       if (!ok) return reply.code(404).send({ error: '对话不存在或不属于当前案件' });
@@ -468,30 +527,100 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     if (!getCaseRow(req.params.caseId)) return reply.code(404).send({ error: '案件不存在' });
     const channel: ChatMessageChannel = req.query?.channel === 'todos_logs' ? 'todos_logs' : 'assistant';
     const threadId = req.query?.threadId?.trim() || undefined;
+    const busy = findBusyThreadTask(req.params.caseId, channel, threadId);
+    if (busy) return reply.code(409).send({ code: 'THREAD_BUSY', error: '任务运行或停止中，暂不能清空原会话', taskId: busy.id });
     await closeCaseRuntime(req.params.caseId, '用户清空本案对话', { channel });
     clearChatMessages(req.params.caseId, channel, threadId);
     return { ok: true };
   });
 
+  app.get('/api/workbench/drafts', async (req, reply) => {
+    const scope = privateScopeForRequest(req);
+    if (!scope) return reply.code(403).send({ code: 'WORKBENCH_SESSION_REQUIRED', error: '需要有效的工作台会话' });
+    const query = req.query as { kind?: string; subjectKey?: string };
+    return { items: listActivePrivateDraftSummaries(scope.scopeId, query) };
+  });
+  app.get<{ Params: { draftId: string } }>('/api/workbench/drafts/:draftId', async (req, reply) => {
+    const scope = privateScopeForRequest(req);
+    if (!scope) return reply.code(403).send({ code: 'WORKBENCH_SESSION_REQUIRED', error: '需要有效的工作台会话' });
+    const draft = getPrivateDraft(scope.scopeId, req.params.draftId);
+    if (!draft) return reply.code(404).send({ code: 'DRAFT_NOT_FOUND', error: '草稿不存在或不可见' });
+    return { draft };
+  });
+  app.put<{ Params: { draftId: string } }>('/api/workbench/drafts/:draftId', async (req, reply) => {
+    const scope = privateScopeForRequest(req);
+    if (!scope) return reply.code(403).send({ code: 'WORKBENCH_SESSION_REQUIRED', error: '需要有效的工作台会话' });
+    try {
+      const body = req.body as Omit<Parameters<typeof putPrivateDraft>[0], 'scopeId' | 'draftId'>;
+      const draft = putPrivateDraft({ ...body, scopeId: scope.scopeId, draftId: req.params.draftId });
+      return { draft };
+    } catch (error) {
+      const typed = error as { statusCode?: number; code?: string };
+      return reply.code(typed.statusCode || 500).send({ code: typed.code, error: error instanceof Error ? error.message : String(error) });
+    }
+  });
+  app.post<{ Params: { draftId: string } }>('/api/workbench/drafts/:draftId/settle', async (req, reply) => {
+    const scope = privateScopeForRequest(req);
+    if (!scope) return reply.code(403).send({ code: 'WORKBENCH_SESSION_REQUIRED', error: '需要有效的工作台会话' });
+    try {
+      const body = req.body as Omit<Parameters<typeof settlePrivateDraft>[0], 'scopeId' | 'draftId'>;
+      return settlePrivateDraft({ ...body, scopeId: scope.scopeId, draftId: req.params.draftId });
+    } catch (error) {
+      const typed = error as { statusCode?: number; code?: string };
+      return reply.code(typed.statusCode || 500).send({ code: typed.code, error: error instanceof Error ? error.message : String(error) });
+    }
+  });
+
+  app.get('/api/tasks/overview', async (req, reply) => {
+    const scope = privateScopeForRequest(req);
+    if (!scope) return reply.code(403).send({ code: 'WORKBENCH_SESSION_REQUIRED', error: '需要有效的工作台会话' });
+    const query = req.query as { bucket?: 'active' | 'pendingApprovals' | 'unseenDone' | 'failed' | 'all'; cursor?: string; limit?: string };
+    return getTaskOverview({ scopeId: scope.scopeId, bucket: query.bucket, cursor: query.cursor, limit: Number(query.limit || 50) });
+  });
+  app.post<{ Params: { taskId: string }; Body: { revision: number; assistantMessageId?: string } }>('/api/tasks/:taskId/seen', async (req, reply) => {
+    const scope = privateScopeForRequest(req);
+    if (!scope) return reply.code(403).send({ code: 'WORKBENCH_SESSION_REQUIRED', error: '需要有效的工作台会话' });
+    try { return markTaskSeen(scope.scopeId, req.params.taskId, req.body.revision, req.body.assistantMessageId); }
+    catch (error) {
+      const typed = error as { statusCode?: number; code?: string };
+      return reply.code(typed.statusCode || 500).send({ code: typed.code, error: error instanceof Error ? error.message : String(error) });
+    }
+  });
+
+  app.get<{ Params: { taskId: string } }>('/api/tasks/:taskId/progress', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const scope = privateScopeForRequest(req);
+    const progress = getChatTaskProgress(req.params.taskId, scope?.scopeId);
+    if (!progress) return reply.code(404).send({ code: 'TASK_NOT_FOUND', error: '任务不存在或不可用' });
+    return progress;
+  });
+
   app.post<{ Params: { taskId: string } }>('/api/tasks/:taskId/cancel', async (req, reply) => {
+    const scope = privateScopeForRequest(req);
+    if (!scope) return reply.code(403).send({ code: 'WORKBENCH_SESSION_REQUIRED', error: '需要有效的工作台会话' });
+    if (!isTaskVisibleInScope(req.params.taskId, scope.scopeId)) {
+      return reply.code(403).send({ code: 'TASK_SCOPE_FORBIDDEN', error: '无权停止该任务' });
+    }
     const transition = cancelAgentRun(req.params.taskId, { reason: '用户停止本次处理' });
-    if (!transition.record) return reply.code(404).send({ error: '任务不存在或尚未开始运行' });
+    if (!transition.record) {
+      const progress = getChatTaskProgress(req.params.taskId, scope.scopeId);
+      if (!progress) return reply.code(404).send({ error: '任务不存在或尚未开始运行' });
+      return { ok: true, status: progress.task.status, message: '任务已有持久状态，未重复停止' };
+    }
     return {
       ok: true,
       status: transition.record.status,
-      message: transition.alreadyTerminal ? '任务已经结束' : '已请求停止，正在关闭办案引擎'
+      message: transition.alreadyTerminal ? '任务已经结束' : '停止请求已发送，正在核实最终状态'
     };
   });
 
   app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/chat', async (req, reply) => {
     const caseId = req.params.caseId;
-    const caseRow = getCaseRow(caseId);
-    if (!caseRow) return reply.code(404).send({ error: '案件不存在' });
-
     const body = (req.body || {}) as {
       message?: string;
       channel?: ChatMessageChannel;
       threadId?: string;
+      originTab?: string;
       defaultAuthorId?: string | null;
       skillId?: string;
       referencedDocIds?: string[];
@@ -501,195 +630,61 @@ export function registerSystemRoutes(app: FastifyInstance): void {
       draftRevision?: number;
       operationId?: string;
     };
-    const requestedEffort = QWEN_REASONING_EFFORTS.includes(body.reasoningEffort as QwenReasoningEffort)
-      ? body.reasoningEffort
-      : undefined;
-    const userText = (body.message || '').trim();
-    if (!userText) return reply.code(400).send({ error: '消息不能为空' });
     const channel: ChatMessageChannel = body.channel === 'todos_logs' ? 'todos_logs' : 'assistant';
-    const threadId = body.threadId?.trim() || 'default';
-    if (!canUseChatThread(caseId, channel, threadId)) {
-      return reply.code(400).send({ error: '对话线程不存在、已删除或不属于当前案件/频道' });
+    const operationId = body.operationId?.trim() || `chat:${crypto.randomUUID()}`;
+    const address = app.server.address();
+    let started: ReturnType<typeof startChatRun>;
+    try {
+      started = startChatRun({
+        caseId, message: body.message || '', channel, threadId: body.threadId?.trim() || 'default',
+        originTab: body.originTab || 'assistant', operationId, defaultAuthorId: body.defaultAuthorId,
+        skillId: body.skillId, referencedDocIds: body.referencedDocIds, externalReferences: body.externalReferences,
+        reasoningEffort: QWEN_REASONING_EFFORTS.includes(body.reasoningEffort as QwenReasoningEffort) ? body.reasoningEffort : undefined,
+        draftId: body.draftId, draftRevision: body.draftRevision,
+        apiBase: typeof address === 'object' && address ? `http://127.0.0.1:${address.port}` : undefined,
+        scopeId: privateScopeForRequest(req)?.scopeId
+      });
+    } catch (error) {
+      const typed = error as { statusCode?: number; code?: string; taskId?: string; status?: string };
+      return reply.code(typed.statusCode || 500).send({
+        error: error instanceof Error ? error.message : String(error), code: typed.code,
+        ...(typed.taskId ? { taskId: typed.taskId, status: typed.status } : {})
+      });
     }
-
-    const operationId = typeof body.operationId === 'string' ? body.operationId.trim() : '';
-    // 已启动任务后重试：先找原任务并返回其 ID，不重复执行写工具。
-    if (operationId) {
-      const existingTask = findTaskRunByOperationId(operationId);
-      if (existingTask) {
-        return reply.code(409).send({
-          error: '原任务已启动，请到任务中心或原会话核对结果，不会重复执行',
-          code: 'OPERATION_ALREADY_STARTED',
-          taskId: existingTask.id,
-          caseId: existingTask.caseId,
-          threadId: existingTask.threadId,
-          status: existingTask.status
-        });
-      }
-    }
-    const clientContext = {
-      ...(typeof body.draftId === 'string' && body.draftId ? { draftId: body.draftId } : {}),
-      ...(typeof body.draftRevision === 'number' ? { draftRevision: body.draftRevision } : {}),
-      ...(operationId ? { operationId } : {}),
-      ...(Array.isArray(body.referencedDocIds) ? { referencedDocIds: body.referencedDocIds } : {}),
-      threadId
-    };
-    const userMsg: ChatMessageRecord = {
-      id: `msg_${crypto.randomUUID().slice(0, 8)}`,
-      caseId,
-      channel,
-      ...(threadId && threadId !== 'default' ? { threadId } : {}),
-      role: 'user',
-      skillId: body.skillId,
-      content: userText,
-      ...(Object.keys(clientContext).length > 0 ? { metadata: { type: 'normal' as const, clientContext } } : {}),
-      createdAt: new Date().toISOString()
-    };
-    insertChatMessage(userMsg);
-
-    const existingPendingIds = channel === 'todos_logs'
-      ? new Set(
-          listAgentApprovals('pending')
-            .filter((item) => item.session_key === caseId)
-            .map((item) => item.id)
-        )
-      : new Set<string>();
-
     reply.raw.writeHead(200, {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive'
+      'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive'
     });
     const sendSse = (event: string, data: unknown) => {
-      if (reply.raw.writableEnded || reply.raw.destroyed) return;
-      reply.raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      if (!reply.raw.writableEnded && !reply.raw.destroyed) reply.raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     };
-    let actualModelLabel = '未识别模型';
-    try {
-      actualModelLabel = describeActualModel(resolveChatModel());
-    } catch (err) {
-      actualModelLabel = err instanceof Error && err.message.includes('隐私模式')
-        ? '已被隐私模式拦截'
-        : '模型配置待完善';
-    }
-    const taskRun = createTaskRun({
-      caseId,
-      title: userText.slice(0, 80),
-      skillId: body.skillId,
-      inputSummary: userText.slice(0, 500),
-      modelLabel: actualModelLabel,
-      ...(threadId && threadId !== 'default' ? { threadId } : {}),
-      ...(operationId ? { operationId } : {})
+    sendSse('start', {
+      taskId: started.taskRun.id, operationId, caseId, channel, threadId: body.threadId?.trim() || 'default',
+      originTab: body.originTab || 'assistant', startedAt: started.taskRun.createdAt, revision: 1
     });
-    const disconnectController = new AbortController();
-    reply.raw.once('close', () => {
-      if (reply.raw.writableEnded) return;
-      cancelAgentRun(taskRun.id, { reason: '处理连接已断开', code: 'AGENT_RUN_DISCONNECTED' });
-      disconnectController.abort(new AgentRunControlError('AGENT_RUN_DISCONNECTED', '处理连接已断开'));
+    const unsubscribe = subscribeChatRun(started.taskRun.id, ({ event, data }) => {
+      sendSse(event, data);
+      if (event === 'done' || event === 'cancelled' || event === 'error') reply.raw.end();
     });
-    sendSse('start', { taskId: taskRun.id, caseId, channel });
-
-    try {
-      const address = app.server.address();
-      const result = await runAgentTurn({
-        taskId: taskRun.id,
-        caseId,
-        channel,
-        threadId,
-        defaultAuthorId: body.defaultAuthorId ?? null,
-        requireDsh: true,
-        apiBase: typeof address === 'object' && address ? `http://127.0.0.1:${address.port}` : undefined,
-        signal: disconnectController.signal,
-        userMessage: userText,
-        skillId: body.skillId,
-        referencedDocIds: body.referencedDocIds,
-        externalReferences: body.externalReferences,
-        reasoningEffort: requestedEffort,
-        callbacks: {
-          onStatus: (message) => sendSse('status', { message }),
-          onHeartbeat: (heartbeat) => sendSse('heartbeat', heartbeat),
-          onTool: (tool) => sendSse('tool', tool),
-          onDelta: (text) => sendSse('delta', { text })
-        }
-      });
-
-      const pendingApprovals: ChatPendingApprovalSummary[] = [];
-      if (channel === 'todos_logs') {
-        const matchedApprovals = listAgentApprovals('pending').filter((item) => {
-          if (item.session_key !== caseId) return false;
-          if (!['delete_case_todos_logs', 'delete_case_log'].includes(item.tool)) return false;
-          return !existingPendingIds.has(item.id) || (result.finalText || '').includes(item.id);
-        });
-        for (const item of matchedApprovals) {
-          try {
-            const args = JSON.parse(item.args_json) as {
-              items?: ChatPendingApprovalSummary['items'];
-              reason?: string;
-            };
-            const items = Array.isArray(args.items) ? args.items : [];
-            pendingApprovals.push({
-              approvalId: item.id,
-              tool: item.tool,
-              summary: args.reason || `共 ${items.length || 1} 项待删除`,
-              items
-            });
-          } catch {
-            pendingApprovals.push({
-              approvalId: item.id,
-              tool: item.tool,
-              summary: '待确认删除本案待办或日志',
-              items: []
-            });
-          }
-        }
-      }
-
-      const assistantMsg: ChatMessageRecord = {
-        id: `msg_${crypto.randomUUID().slice(0, 8)}`,
-        caseId,
-        channel,
-        ...(threadId && threadId !== 'default' ? { threadId } : {}),
-        role: 'assistant',
-        skillId: body.skillId,
-        content: result.finalText || '（已完成处理）',
-        metadata: {
-          type: 'normal',
-          toolTrace: result.toolTrace,
-          engineUsed: result.engineUsed,
-          modelLabel: result.modelLabel,
-          ...(pendingApprovals.length ? { pendingApprovals } : {})
-        },
-        createdAt: new Date().toISOString()
-      };
-      insertChatMessage(assistantMsg);
-      finishTaskRun(taskRun.id, 'done', { outputSummary: assistantMsg.content.slice(0, 1000) });
-      sendSse('done', { message: assistantMsg, taskId: taskRun.id });
-    } catch (err) {
-      const controlError = getAgentRunControlError(err);
-      const errorMessage = err instanceof Error ? err.message : String(err);
-      if (controlError?.terminalStatus === 'cancelled') {
-        try { finishTaskRun(taskRun.id, 'cancelled', { errorMessage }); } catch { /* case may already be deleted */ }
-        sendSse('cancelled', { taskId: taskRun.id, message: errorMessage || '已停止本次处理' });
-      } else {
-        try { finishTaskRun(taskRun.id, 'failed', { errorMessage }); } catch { /* case may already be deleted */ }
-        sendSse('error', { error: errorMessage, taskId: taskRun.id });
-      }
-    } finally {
-      reply.raw.end();
-    }
+    reply.raw.once('close', unsubscribe);
   });
 
 
-  app.get<{ Querystring: { caseId?: string; limit?: string; sinceSeq?: string } }>('/api/tasks', async (req) => ({
-    tasks: listTaskCenterRecords(
-      req.query.caseId,
-      Number(req.query.limit || 100),
-      req.query.sinceSeq !== undefined && Number.isFinite(Number(req.query.sinceSeq)) ? Number(req.query.sinceSeq) : undefined
-    ),
-    serverSeq: Date.now()
-  }));
-  app.get<{ Params: { operationId: string } }>('/api/tasks/by-operation/:operationId', async (req) => ({
-    task: findTaskRunByOperationId(req.params.operationId) || null
-  }));
+  app.get<{ Querystring: { caseId?: string; limit?: string; sinceSeq?: string } }>('/api/tasks', async (req) => {
+    const scopeId = privateScopeForRequest(req)?.scopeId ?? null;
+    return {
+      tasks: listTaskCenterRecords(
+        req.query.caseId,
+        Number(req.query.limit || 100),
+        req.query.sinceSeq !== undefined && Number.isFinite(Number(req.query.sinceSeq)) ? Number(req.query.sinceSeq) : undefined,
+        scopeId
+      ),
+      serverSeq: Date.now()
+    };
+  });
+  app.get<{ Params: { operationId: string } }>('/api/tasks/by-operation/:operationId', async (req) => {
+    const task = findTaskRunByOperationId(req.params.operationId) || null;
+    const scopeId = privateScopeForRequest(req)?.scopeId ?? null;
+    return { task: task && isTaskVisibleInScope(task.id, scopeId) ? task : null };
+  });
 
 }

@@ -4,13 +4,13 @@ import { registerAgentExecutor } from './agentApprovals.js';
 import { bulkDismissCases, dismissCase, previewCaseDismissalImpact, removeDismissal, restoreDismissal } from './caseDismissalService.js';
 import { cancelDailyCaseLogItem, deleteCaseLog } from './caseLogService.js';
 import { executeDeleteCaseTodosLogs } from './caseTodosLogsBatchService.js';
-import { closeCaseWatcher, deleteDocument, relocateCaseFolder } from './caseManager.js';
+import { closeCaseWatcher, computeSha256, deleteDocument, relocateCaseFolder, resolveSafeCasePath } from './caseManager.js';
 import { setCaseExcluded } from './caseExclusion.js';
 import { cleanupStandaloneContractReviewCases } from './contractReviewCleanup.js';
 import { getPortableId } from './caseIdentity.js';
 import { readCaseIdentityMarker } from './caseIdentityMarker.js';
 import { resolveDuplicateCaseIdentity, upsertCaseIdentityCache } from './modules/caseManagement/folderTagService.js';
-import { deleteCaseRow, getCaseRow as getCaseRowForExecutor, getDb } from './db.js';
+import { deleteCaseRow, getCaseRow as getCaseRowForExecutor, getDb, getDocument } from './db.js';
 import { prepareTeamLogsForCaseRemoval } from './modules/teamCollab/teamLogLifecycle.js';
 import { closeCaseRuntime } from './dshBridge.js';
 import { syncLedgerFiles } from './ledgerService.js';
@@ -154,8 +154,29 @@ export function registerAllAgentExecutors(): void {
   });
 
   registerAgentExecutor('delete_document', (args: { docId: string }) => {
-    deleteDocument(args.docId);
-    return { ok: true };
+    // 执行前重新校验登记、所属案、真实路径与磁盘内容，对象失踪不得按成功返回。
+    const document = getDocument(args.docId);
+    if (!document) throw Object.assign(new Error('待删除文件登记不存在或已变更，无法执行'), { statusCode: 404, code: 'DOCUMENT_NOT_FOUND' });
+    const caseRow = getCaseRowForExecutor(document.caseId);
+    if (!caseRow) throw Object.assign(new Error('待删除文件所属案件不存在'), { statusCode: 404, code: 'CASE_NOT_FOUND' });
+    let absPath = '';
+    try {
+      absPath = resolveSafeCasePath(caseRow.rootPath, document.relPath);
+    } catch {
+      throw Object.assign(new Error('待删除文件路径超出案件目录，拒绝执行'), { statusCode: 400, code: 'DOCUMENT_PATH_INVALID' });
+    }
+    if (!fs.existsSync(absPath)) throw Object.assign(new Error('待删除文件在磁盘上已失踪，请刷新核对原位置'), { statusCode: 404, code: 'DOCUMENT_FILE_MISSING' });
+    let stat: fs.Stats;
+    try { stat = fs.statSync(absPath); } catch { throw Object.assign(new Error('待删除文件无法读取'), { statusCode: 409, code: 'DOCUMENT_FILE_MISSING' }); }
+    if (!stat.isFile()) throw Object.assign(new Error('待删除对象不是普通文件'), { statusCode: 409, code: 'DOCUMENT_FILE_INVALID' });
+    if (document.sha256) {
+      const actualSha = computeSha256(fs.readFileSync(absPath));
+      if (actualSha !== document.sha256) {
+        throw Object.assign(new Error('待删除文件磁盘内容与登记版本不一致，请重新核对'), { statusCode: 409, code: 'DOCUMENT_CONTENT_CHANGED' });
+      }
+    }
+    deleteDocument(document.id);
+    return { ok: true, document: { id: document.id, caseId: document.caseId, fileName: document.fileName } };
   });
 
   registerAgentExecutor('delete_deadline', (args: { deadlineId: string; expectedUpdatedAt: string }) =>

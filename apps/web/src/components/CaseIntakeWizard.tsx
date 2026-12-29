@@ -24,6 +24,9 @@ import {
   localDateString, makeFilingDraft, parseMoneyToCents, resolveFilingFee
 } from '@litigation/shared';
 import { api } from '../api';
+import { useProtectedDraft } from '../useProtectedDraft';
+import { draftSubjectKey } from '../privateDrafts';
+import { createCaseIntakeDraftSnapshot, type CaseIntakeDraftSnapshot } from '../caseIntakeDraft';
 import { ApiError } from '../api/client';
 import type { Retainer342TemplateCatalog } from '../api/retainer';
 import {
@@ -109,13 +112,11 @@ function groupProceduralTemplates(items: Retainer342TemplateCatalog['procedural'
 const CASE_PARENT_DIR_KEY = 'litigation.caseParentDir';
 
 function rememberedCaseParentDir(): string {
-  try { return localStorage.getItem(CASE_PARENT_DIR_KEY) || ''; } catch { return ''; }
+  return '';
 }
 
-function rememberCaseParentDir(dir: string): void {
-  try {
-    if (dir.trim()) localStorage.setItem(CASE_PARENT_DIR_KEY, dir.trim());
-  } catch { /* 浏览器禁用本地存储时忽略 */ }
+function rememberCaseParentDir(_dir: string): void {
+  // 原共享 localStorage 键不再写入路径；最近目录只随本人私有向导草稿恢复。
 }
 
 function initialForm() {
@@ -231,6 +232,42 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
   const [draftPartyRemovalPrompt, setDraftPartyRemovalPrompt] = useState<{ id: string; name: string } | null>(null);
   const [syncPartyRemovalPrompt, setSyncPartyRemovalPrompt] = useState<{ signature: string; removed: RetainerRemovedParty[]; intent: 'generate' | 'sync' } | null>(null);
   const confirmedSyncRemovalRef = useRef('');
+  const wizardMode = letterOnly ? 'letterOnly' : documentsOnly ? 'documentsOnly' : caseId ? 'existing' : 'new';
+  const wizardDraft = useProtectedDraft({
+    kind: 'case-intake', subjectKey: draftSubjectKey({ wizardId: caseId || 'new', mode: wizardMode }),
+    editorId: 'case-intake-wizard', initialPayload: {}
+  });
+  const restoredWizardRef = useRef(false);
+  useEffect(() => {
+    restoredWizardRef.current = false;
+  }, [open, caseId, wizardMode]);
+  useEffect(() => {
+    if (!open || !wizardDraft.loaded || restoredWizardRef.current) return;
+    void Promise.resolve().then(() => {
+      if (!open || restoredWizardRef.current) return;
+      restoredWizardRef.current = true;
+      const snapshot = wizardDraft.payload as unknown as CaseIntakeDraftSnapshot;
+      if (!snapshot.form || typeof snapshot.form !== 'object') return;
+      setForm((previous) => ({ ...previous, ...snapshot.form }) as FormState);
+      if (snapshot.step) setStep(snapshot.step);
+      if (snapshot.createAttempt) createAttempt.current = snapshot.createAttempt;
+      if (snapshot.partyDrafts) setPartyDrafts(snapshot.partyDrafts as unknown as RetainerPartyDraft[]);
+      if (snapshot.selectedLawyerIds) setSelectedLawyerIds(snapshot.selectedLawyerIds);
+      if (snapshot.proceduralTemplateIds) setProceduralTemplateIds(snapshot.proceduralTemplateIds);
+      if (snapshot.createdCaseId) {
+        void api.getCase(snapshot.createdCaseId).then((detail) => {
+          setCreated({ caseId: snapshot.createdCaseId!, profile: detail.profile, rootPath: detail.rootPath });
+        }).catch(() => undefined);
+      }
+    });
+  }, [open, wizardDraft.loaded]);
+  useEffect(() => {
+    if (!open || !restoredWizardRef.current) return;
+    wizardDraft.update(createCaseIntakeDraftSnapshot({
+      step, form: form as unknown as Record<string, unknown>, partyDrafts: partyDrafts as unknown as Array<Record<string, unknown>>,
+      selectedLawyerIds, proceduralTemplateIds, createAttempt: createAttempt.current, createdCaseId: created?.caseId
+    }) as unknown as Record<string, unknown>);
+  }, [open, step, form, partyDrafts, selectedLawyerIds, proceduralTemplateIds, created?.caseId]);
 
   const invalidateObservedForm = useCallback(() => {
     setReviewedFingerprint(''); setFormMessage(''); setObservedParties(null); setObservedRouteSummary('');
@@ -473,8 +510,13 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
       };
       const key = JSON.stringify(payload);
       if (createAttempt.current?.key !== key) createAttempt.current = { key, operationId: crypto.randomUUID() };
-      const result = await api.createCase({ ...payload, operationId: createAttempt.current.operationId });
-      createAttempt.current = null;
+      const attempt = createAttempt.current;
+      wizardDraft.update(createCaseIntakeDraftSnapshot({
+        step, form: form as unknown as Record<string, unknown>, partyDrafts: partyDrafts as unknown as Array<Record<string, unknown>>,
+        selectedLawyerIds, proceduralTemplateIds, createAttempt: attempt
+      }) as unknown as Record<string, unknown>);
+      if ((await wizardDraft.flush()).dirty) throw new Error('冻结请求未能保存在本机，尚未提交建案');
+      const result = await api.createCase({ ...payload, operationId: attempt.operationId });
       rememberCaseParentDir(form.caseParentDir);
       const next = { caseId: result.profile.caseId, profile: result.profile, rootPath: result.rootPath };
       setCreated(next);
@@ -482,7 +524,25 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
       setStep(2);
       await onCaseCreated(result.profile.caseId);
       onNotify('案件已建立；返回上一步不会重复建案');
-    } catch (error) { onNotify(`建立案件失败：${error instanceof Error ? error.message : String(error)}`); }
+    } catch (error) {
+      const attempt = createAttempt.current;
+      let recovered = false;
+      if (attempt) {
+        try {
+          const lookup = await api.getCaseCreateOperation(attempt.operationId);
+          if (lookup.state === 'committed' && lookup.caseId) {
+            const detail = await api.getCase(lookup.caseId);
+            setCreated({ caseId: lookup.caseId, profile: detail.profile, rootPath: detail.rootPath });
+            setForm((previous) => ({ ...previous, saveTargetDir: defaultRetainerTargetDir(detail.rootPath) }));
+            setStep(2);
+            await onCaseCreated(lookup.caseId);
+            onNotify('原建案请求已核实完成，已恢复原案件，未重复建案');
+            recovered = true;
+          }
+        } catch { /* 保留冻结卡继续核实 */ }
+      }
+      if (!recovered) onNotify(`建立案件结果待核实：${error instanceof Error ? error.message : String(error)}；已保留原操作号，不会自动重试`);
+    }
     finally { setBusy(false); }
   };
 
@@ -1055,6 +1115,25 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
     </div>;
   };
 
+  const requestClose = async () => {
+    if (busy) { onNotify('当前有未决写入，已保留冻结请求；请先核实结果再关闭'); return; }
+    const hasDraft = Boolean(form.caseName.trim() || form.causeOfAction.trim() || form.ourPartyName.trim() || form.oppPartyName.trim() || step > 1);
+    if (!hasDraft) { onClose(); return; }
+    if (window.confirm('保存草稿并关闭？取消可选择继续填写或放弃草稿。')) {
+      wizardDraft.update(createCaseIntakeDraftSnapshot({
+        step, form: form as unknown as Record<string, unknown>, partyDrafts: partyDrafts as unknown as Array<Record<string, unknown>>,
+        selectedLawyerIds, proceduralTemplateIds, createAttempt: createAttempt.current, createdCaseId: created?.caseId
+      }) as unknown as Record<string, unknown>);
+      if ((await wizardDraft.flush()).dirty) { onNotify('草稿保存失败，已保留当前向导，未关闭'); return; }
+      onClose();
+      return;
+    }
+    if (window.confirm('继续填写？取消进入放弃草稿核对。')) return;
+    if (!window.confirm(`放弃这份建案草稿（${form.caseName.trim() || '未命名案件'}）？已创建的案件不会删除。`)) return;
+    if (!(await wizardDraft.discard())) { onNotify('草稿仍未能保存，未放弃也未关闭'); return; }
+    onClose();
+  };
+
   if (!open) return null;
   const activeReceiptStep = progress?.inFlight || progress?.nextStep;
   const filingFactsLocked = progress?.status === 'authorized' || progress?.status === 'monitoring' || progress?.status === 'verified';
@@ -1067,7 +1146,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
       <div className="flex h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
         <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-4 py-3">
           <div><h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900"><Gavel className="h-4 w-4 text-[#a61e3c]" />{letterOnly ? '生成律师事务所函' : documentsOnly ? '生成委托手续' : filingAvailable ? '立案向导' : '建案与委托手续'}</h3>{(created || !localOnly) && <p className="mt-0.5 text-[11px] text-slate-500">{created ? created.profile.caseName : filingAvailable ? '建立案件 → 委托手续 → 金助理立案' : '建立案件 → 委托手续'}</p>}</div>
-          <button type="button" aria-label="关闭立案向导" onClick={onClose} className="cursor-pointer p-1 text-slate-400 hover:text-slate-700"><X className="h-4 w-4" /></button>
+          <button type="button" aria-label="关闭立案向导" onClick={() => void requestClose()} className="cursor-pointer p-1 text-slate-400 hover:text-slate-700"><X className="h-4 w-4" /></button>
         </div>
         {!localOnly && <div className="flex shrink-0 gap-2 border-b border-slate-100 bg-slate-50/60 px-4 py-2">
           {STEPS.slice(0, filingAvailable ? 3 : 2).map((label, index) => <span key={label} className={`rounded-full px-2.5 py-1 text-[11px] ${step === index + 1 ? 'bg-[#a61e3c] text-white' : 'bg-slate-100 text-slate-500'}`}>{step > index + 1 ? '✓ ' : ''}{label}</span>)}
@@ -1301,7 +1380,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
             {progress?.status === 'revision_available' && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-800">当前流程已{receiptStatusLabel(progress.workflowStatus || '')}，旧 run={progress.runId} 已保留。可修改费用或事实后点击“保存当前完整准备单”新建关联修订；新准备单必须重新批准，不能复用旧审批。</div>}
           </>}
         </div>
-        <div className="flex shrink-0 items-center justify-between border-t border-slate-100 px-4 py-3 text-[11px] text-slate-500"><span>{localOnly || !filingAvailable ? '生成后可下载 Word 或在案内预览。' : '关闭后从案件资料继续办理；线上结果不明时先回查，不重复提交。'}</span><div className="space-x-2">{!localOnly && step > 1 && <button type="button" onClick={() => setStep(step - 1)} className={buttonCls}>上一步</button>}<button type="button" onClick={onClose} className={buttonCls}>关闭</button></div></div>
+        <div className="flex shrink-0 items-center justify-between border-t border-slate-100 px-4 py-3 text-[11px] text-slate-500"><span>{localOnly || !filingAvailable ? '生成后可下载 Word 或在案内预览。' : '关闭后从案件资料继续办理；线上结果不明时先回查，不重复提交。'}</span><div className="space-x-2">{!localOnly && step > 1 && <button type="button" onClick={() => setStep(step - 1)} className={buttonCls}>上一步</button>}<button type="button" onClick={() => void requestClose()} className={buttonCls}>关闭</button></div></div>
       </div>
       {draftPartyRemovalPrompt && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/45 p-4">

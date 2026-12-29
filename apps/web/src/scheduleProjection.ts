@@ -2,7 +2,7 @@
  * 日程统一投影：首页月历、首页摘要、团队排期的周/月/人员视图共用同一套映射，
  * 以「来源 + 稳定事项 ID」为唯一标识，不按标题去重，不按姓名包含关系匹配成员。
  */
-import type { DeadlineRecord, TeamPerson, TeamTodoItem } from '@litigation/shared';
+import type { DeadlineRecord, StandaloneTodoRecord, TeamPerson, TeamTodoItem } from '@litigation/shared';
 import {
   isConfirmedHearingScheduleItem,
   isHearingScheduleItem,
@@ -13,9 +13,9 @@ import { isTeamTodoCurrent } from './teamTodo';
 /** 工作台业务时区：带时区的时刻按此归日（纯日期不受影响）。 */
 export const WORKBENCH_BUSINESS_TIME_ZONE = 'Asia/Shanghai';
 
-export type ScheduleSource = 'deadline' | 'team';
+export type ScheduleSource = 'deadline' | 'team' | 'standalone';
 
-export type ScheduleKind = 'hearing' | 'preservation' | 'deadline' | 'team_todo';
+export type ScheduleKind = 'hearing' | 'preservation' | 'deadline' | 'team_todo' | 'standalone_todo';
 
 export type ScheduleOwnerState = 'matched' | 'unassigned' | 'ambiguous' | 'unmatched';
 
@@ -43,6 +43,7 @@ export interface ScheduleEntry {
   /** 原始记录，仅用于打开原事项或执行操作。 */
   deadline?: DeadlineRecord;
   todo?: TeamTodoItem;
+  standalone?: StandaloneTodoRecord;
 }
 
 export interface ScheduleSourceStatus {
@@ -59,7 +60,7 @@ export interface ScheduleProjection {
   undated: ScheduleEntry[];
   today: string;
   /** 来源缺口：某来源失败时说明缺哪一类与最后更新时间。 */
-  sources: { deadlines: ScheduleSourceStatus; team: ScheduleSourceStatus };
+  sources: { deadlines: ScheduleSourceStatus; team: ScheduleSourceStatus; standalone: ScheduleSourceStatus };
   hasGap: boolean;
   gapNotices: string[];
 }
@@ -67,12 +68,14 @@ export interface ScheduleProjection {
 export interface ScheduleProjectionInput {
   deadlines: DeadlineRecord[];
   teamTodos: TeamTodoItem[];
+  standaloneTodos?: StandaloneTodoRecord[];
   members: TeamPerson[];
   caseMap: Map<string, string>;
   today: string;
   timeZone?: string;
   deadlineStatus?: ScheduleSourceStatus;
   teamStatus?: ScheduleSourceStatus;
+  standaloneStatus?: ScheduleSourceStatus;
   /** 同一天同一时刻已有时刻的事项用于提示（不推断缺少结束时间的冲突）。 */
 }
 
@@ -80,14 +83,16 @@ const KIND_LABEL: Record<ScheduleKind, string> = {
   hearing: '开庭',
   preservation: '保全到期',
   deadline: '待办',
-  team_todo: '团队任务'
+  team_todo: '团队任务',
+  standalone_todo: '未立项'
 };
 
 const KIND_RANK: Record<ScheduleKind, number> = {
   hearing: 0,
   preservation: 1,
   deadline: 2,
-  team_todo: 3
+  team_todo: 3,
+  standalone_todo: 4
 };
 
 function normalizeText(value: string): string {
@@ -108,7 +113,10 @@ function parseBusinessInstant(raw: string, timeZone: string): number {
 export function businessDateOf(value: string | undefined, timeZone = WORKBENCH_BUSINESS_TIME_ZONE): string | null {
   const raw = (value || '').trim();
   if (!raw) return null;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    const date = new Date(`${raw}T00:00:00Z`);
+    return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === raw ? raw : null;
+  }
   const epoch = parseBusinessInstant(raw, timeZone);
   if (!Number.isFinite(epoch)) return null;
   try {
@@ -307,6 +315,18 @@ export function projectSchedule(input: ScheduleProjectionInput): ScheduleProject
     });
   }
 
+  for (const item of input.standaloneTodos || []) {
+    if (item.status !== 'pending') continue;
+    const date = businessDateOf(item.eventDate, timeZone);
+    entries.push({
+      id: `standalone:${item.id}`,
+      source: 'standalone', rawId: item.id, kind: 'standalone_todo', kindLabel: KIND_LABEL.standalone_todo,
+      title: item.title, date, time: validClock(item.eventTime) || businessTimeOf(item.eventDate, timeZone),
+      caseName: '未立项', owner: '待分配', ownerKey: 'unassigned', ownerState: 'unassigned',
+      needsReview: !date, overdue: Boolean(date && input.today && date < input.today), standalone: item
+    });
+  }
+
   entries.sort(compareEntries);
   const byDate = new Map<string, ScheduleEntry[]>();
   const undated: ScheduleEntry[] = [];
@@ -322,6 +342,7 @@ export function projectSchedule(input: ScheduleProjectionInput): ScheduleProject
 
   const deadlinesStatus = input.deadlineStatus || { ok: true };
   const teamStatus = input.teamStatus || { ok: true };
+  const standaloneStatus = input.standaloneStatus || { ok: true };
   const gapNotices: string[] = [];
   if (!deadlinesStatus.ok) {
     gapNotices.push(
@@ -333,13 +354,14 @@ export function projectSchedule(input: ScheduleProjectionInput): ScheduleProject
       `缺少「团队任务」来源${teamStatus.error ? `（${teamStatus.error}）` : ''}${teamStatus.updatedAt ? `，最后更新 ${teamStatus.updatedAt}` : '，暂无可用缓存'}`
     );
   }
+  if (!standaloneStatus.ok) gapNotices.push(`缺少「未立项」来源${standaloneStatus.error ? `（${standaloneStatus.error}）` : ''}`);
 
   return {
     entries,
     byDate,
     undated,
     today: input.today,
-    sources: { deadlines: deadlinesStatus, team: teamStatus },
+    sources: { deadlines: deadlinesStatus, team: teamStatus, standalone: standaloneStatus },
     hasGap: gapNotices.length > 0,
     gapNotices
   };

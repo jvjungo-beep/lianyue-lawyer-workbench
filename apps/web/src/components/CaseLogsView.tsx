@@ -7,9 +7,14 @@ import { renderMarkdownWithCitationsHtml } from '../chatMarkdown';
 import { resetChatStreaming } from '../chatStreamLifecycle';
 import { requestChatCancellation } from '../chatCancellation';
 import { useWorkAuthor } from '../workAuthor';
+import { chooseInitialThread, readLastThread, rememberLastThread } from '../lastThread';
+import { commandDraftOwnerKey } from '../commandDraft';
+import { useProtectedDraft } from '../useProtectedDraft';
+import { draftSubjectKey } from '../privateDrafts';
 import { AiThinkingIndicator } from './AiThinkingIndicator';
 import { CaseLogPanel } from './CaseLogPanel';
 import { ChatThreadBar } from './ChatThreadBar';
+import { ApprovalTargetReview } from './ApprovalTargetReview';
 
 const QUICK_LOG_PROMPTS = [
   { id: 'polish-logs', label: '润色工作日志', prompt: '检查本案已有工作日志，在不改变事实和日期的前提下优化表述，使其更适合客户版工作日志交付。' },
@@ -21,6 +26,7 @@ interface CaseLogsViewProps {
   caseId: string;
   visible: boolean;
   refreshKey?: number;
+  focusTaskId?: string;
   onDocumentsChanged: () => Promise<void>;
   onPreviewDocument: (docId: string) => void;
   onDataChanged: () => void;
@@ -34,6 +40,7 @@ export const CaseLogsView: React.FC<CaseLogsViewProps> = ({
   caseId,
   visible,
   refreshKey = 0,
+  focusTaskId,
   onDocumentsChanged,
   onPreviewDocument,
   onDataChanged,
@@ -63,6 +70,14 @@ export const CaseLogsView: React.FC<CaseLogsViewProps> = ({
   const [streamingError, setStreamingError] = useState<string | null>(null);
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
   const [approvalStates, setApprovalStates] = useState<Record<string, 'approving' | 'approved' | 'rejecting' | 'rejected'>>({});
+  const editorIdRef = useRef(`logs-${crypto.randomUUID()}`);
+  const aiDraft = useProtectedDraft({
+    kind: 'logs-ai', subjectKey: draftSubjectKey({ caseId, channel: 'todos_logs', threadId: activeThreadId, originTab: 'logs' }),
+    editorId: editorIdRef.current, initialPayload: { text: '' }
+  });
+  useEffect(() => {
+    if (aiDraft.state.localRevision === 0 && typeof aiDraft.payload.text === 'string') setInput(aiDraft.payload.text);
+  }, [aiDraft.payload]);
 
   const activeCaseRef = useRef(caseId);
   const seqRef = useRef(0);
@@ -81,11 +96,26 @@ export const CaseLogsView: React.FC<CaseLogsViewProps> = ({
       const { threads: list } = await api.listChatThreads(caseId, 'todos_logs');
       if (activeCaseRef.current !== caseId || readToken !== threadReadSeqRef.current) return;
       setThreads(list);
-      const targetId = preferredThreadId || (list[0]?.id ?? 'default');
+      const remembered = readLastThread({ ownerKey: commandDraftOwnerKey(), caseId, channel: 'todos_logs' });
+      const targetId = chooseInitialThread({
+        explicitThreadId: preferredThreadId,
+        rememberedThreadId: remembered?.threadId,
+        availableThreadIds: list.map((thread) => thread.id)
+      });
       const { messages: msgs } = await api.listMessages(caseId, 'todos_logs', targetId);
       if (activeCaseRef.current !== caseId || readToken !== threadReadSeqRef.current) return;
       setActiveThread(targetId);
+      rememberLastThread({ ownerKey: commandDraftOwnerKey(), caseId, channel: 'todos_logs', threadId: targetId });
       setMessages(msgs.filter((m) => m.caseId === caseId));
+      void api.listTasks(caseId).then(({ tasks }) => {
+        if (activeCaseRef.current !== caseId || readToken !== threadReadSeqRef.current) return;
+        const running = tasks.find((task) => task.channel === 'todos_logs' && (task.threadId || 'default') === targetId && ['running', 'queued'].includes(task.status));
+        if (!running) return;
+        setActiveTaskId(running.id);
+        setStreamingStartedAt(Date.parse(running.createdAt) || Date.now());
+        setStreamingStatus(running.phase || '正在恢复日志任务');
+        setIsStreaming(true);
+      }).catch(() => undefined);
     } catch (error) {
       if (activeCaseRef.current === caseId && readToken === threadReadSeqRef.current) {
         setLoadError(error instanceof Error ? error.message : String(error));
@@ -116,11 +146,25 @@ export const CaseLogsView: React.FC<CaseLogsViewProps> = ({
     setInput('');
     setStreamingError(null);
     setApprovalStates({});
-  }, [caseId, visible]);
+  }, [caseId]);
 
   useEffect(() => {
     if (visible) void loadThreadsAndMessages();
   }, [caseId, visible, loadThreadsAndMessages]);
+
+  useEffect(() => {
+    if (!visible || !focusTaskId) return;
+    void api.getTaskProgress(focusTaskId).then(async (progress) => {
+      if (activeCaseRef.current !== caseId || progress.task.caseId !== caseId || progress.task.channel !== 'todos_logs') return;
+      const threadId = progress.task.threadId || 'default';
+      await loadThreadsAndMessages(threadId);
+      setActiveTaskId(focusTaskId);
+      setStreamingStartedAt(Date.parse(progress.startedAt) || Date.now());
+      setStreamingStatus(progress.phase);
+      setStreamingText(progress.partialText || '');
+      setIsStreaming(['running', 'queued'].includes(progress.task.status));
+    }).catch((error) => onNotify(`原会话已删除或不可用：${error instanceof Error ? error.message : String(error)}`));
+  }, [caseId, focusTaskId, visible, loadThreadsAndMessages]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -136,6 +180,7 @@ export const CaseLogsView: React.FC<CaseLogsViewProps> = ({
         const { messages: msgs } = await api.listMessages(caseId, 'todos_logs', threadId);
         if (activeCaseRef.current === caseId && selection === threadSelectionRef.current && readToken === threadReadSeqRef.current) {
           setActiveThread(threadId);
+          rememberLastThread({ ownerKey: commandDraftOwnerKey(), caseId, channel: 'todos_logs', threadId });
           setMessages(msgs.filter((m) => m.caseId === caseId));
         }
       } catch (error) {
@@ -162,6 +207,7 @@ export const CaseLogsView: React.FC<CaseLogsViewProps> = ({
       if (activeCaseRef.current !== caseId || selection !== threadSelectionRef.current) return;
       setThreads((prev) => [thread, ...prev]);
       setActiveThread(thread.id);
+      rememberLastThread({ ownerKey: commandDraftOwnerKey(), caseId, channel: 'todos_logs', threadId: thread.id });
       setMessages([]);
       onNotify('已开启新的日志助手对话，旧对话已保留在历史中');
     } finally {
@@ -219,6 +265,7 @@ export const CaseLogsView: React.FC<CaseLogsViewProps> = ({
     const seq = ++seqRef.current;
     const targetCaseId = caseId;
     const targetThreadId = activeThreadRef.current;
+    const operationId = `logs:${crypto.randomUUID()}`;
     const controller = new AbortController();
     abortRef.current = controller;
     const isCurrent = () => seqRef.current === seq && activeCaseRef.current === targetCaseId;
@@ -240,7 +287,7 @@ export const CaseLogsView: React.FC<CaseLogsViewProps> = ({
     try {
       await api.streamChat(
         targetCaseId,
-        { message: text, channel: 'todos_logs', threadId: targetThreadId, defaultAuthorId: author?.id ?? null },
+        { message: text, channel: 'todos_logs', threadId: targetThreadId, defaultAuthorId: author?.id ?? null, operationId, originTab: 'logs' },
         {
           onStart: (taskId) => { if (isCurrent()) setActiveTaskId(taskId); },
           onStatus: (status) => { if (isCurrent()) setStreamingStatus(status); },
@@ -277,11 +324,9 @@ export const CaseLogsView: React.FC<CaseLogsViewProps> = ({
 
   const handleStop = async () => {
     if (!isStreaming || stopRequested) return;
-    const controller = abortRef.current;
     setStopRequested(true);
     try {
       await requestChatCancellation(activeTaskId, api.cancelTask);
-      controller?.abort();
     } catch (error) {
       setStopRequested(false);
       onNotify(`停止未被确认：${error instanceof Error ? error.message : String(error)}。可重试或到任务记录核对`);
@@ -353,6 +398,7 @@ export const CaseLogsView: React.FC<CaseLogsViewProps> = ({
           onDeleteThread={handleDeleteThread}
         />
 
+        {aiDraft.state.memoryOnly && <div role="alert" className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-800">只保留在当前窗口，离开可能丢失；草稿保存失败：{aiDraft.state.error}</div>}
         {loadError && (
           <div role="alert" className="flex items-center justify-between gap-3 border-b border-rose-200 bg-rose-50 px-4 py-2 text-xs text-rose-800">
             <span>对话读取失败：{loadError}</span>
@@ -392,7 +438,12 @@ export const CaseLogsView: React.FC<CaseLogsViewProps> = ({
                               : (
                                 <>
                                   <button type="button" onClick={() => void handleReject(approval.approvalId)} className="btn-secondary flex cursor-pointer items-center gap-1 px-2.5 py-1 text-[11px]"><X className="h-3 w-3" />取消</button>
-                                  <button type="button" onClick={() => void handleApprove(approval.approvalId)} className="flex cursor-pointer items-center gap-1 rounded bg-rose-700 px-2.5 py-1 text-[11px] font-medium text-white"><Check className="h-3 w-3" />{state === 'approving' ? '删除中…' : '确认删除'}</button>
+                                  <ApprovalTargetReview approvalId={approval.approvalId} decidedBy={author?.name || '律师'} onDecided={async () => {
+                                    setApprovalStates((prev) => ({ ...prev, [approval.approvalId]: 'approved' }));
+                                    setLocalRefresh((n) => n + 1);
+                                    onDataChanged();
+                                    onNotify('已确认删除并更新本案日志');
+                                  }} />
                                 </>
                               )}
                         </div>
@@ -439,7 +490,7 @@ export const CaseLogsView: React.FC<CaseLogsViewProps> = ({
             <textarea
               rows={2}
               value={input}
-              onChange={(e) => setInput(e.target.value)}
+              onChange={(e) => { setInput(e.target.value); aiDraft.update({ text: e.target.value }); }}
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void handleSend(); }

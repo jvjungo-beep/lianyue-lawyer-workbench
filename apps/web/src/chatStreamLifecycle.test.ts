@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resetChatStreaming } from './chatStreamLifecycle';
+import { detachChatStreamSubscription, resetChatStreaming } from './chatStreamLifecycle';
 
 function stateCapture() {
   const values: Record<string, unknown> = {};
@@ -8,33 +8,17 @@ function stateCapture() {
   return { values, setter };
 }
 
-test('切页签时完整 abort 并复位所有流式字段', () => {
+test('切页签仅解除该页订阅，保留后台任务与可重新订阅的状态', () => {
   const { values, setter } = stateCapture();
   const controller = new AbortController();
   const abortRef = { current: controller as AbortController | null };
-  const changed = resetChatStreaming({
-    abortRef,
-    setIsStreaming: setter('isStreaming'),
-    setStopRequested: setter('stopRequested'),
-    setStreamingStartedAt: setter('startedAt'),
-    setStreamingStatus: setter('status'),
-    setStreamingText: setter('text'),
-    setStreamingTools: setter('tools'),
-    setActiveTaskId: setter('taskId')
-  });
+  const changed = detachChatStreamSubscription({ abortRef });
 
   assert.equal(changed, true);
   assert.equal(controller.signal.aborted, true);
   assert.equal(abortRef.current, null);
-  assert.deepEqual(values, {
-    isStreaming: false,
-    stopRequested: false,
-    startedAt: null,
-    status: '',
-    text: '',
-    tools: [],
-    taskId: null
-  });
+  assert.deepEqual(values, {}, '离开视图不得清空任务号、进度或伪报停止');
+  assert.equal(typeof resetChatStreaming, 'function', '终态清理仍由显式 reset 负责');
 });
 
 test('旧 finally 不得清理新任务的 controller 或 streaming 状态', () => {

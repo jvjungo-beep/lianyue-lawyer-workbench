@@ -124,6 +124,7 @@ test('03-B 同日庭期、团队任务、无日期、无时刻与同名成员逐
 test('03-C 纯日期不移日，带时区时刻按业务时区归日；来源失败给出缺口提示', () => {
   // 跨午夜示例：UTC 2026-12-26T17:30:00Z = 北京时间 2026-12-27 01:30。
   assert.equal(businessDateOf('2026-12-26'), '2026-12-26');
+  assert.equal(businessDateOf('2026-02-30'), null);
   assert.equal(businessDateOf('2026-12-26T17:30:00Z'), '2026-12-27');
   assert.equal(businessTimeOf('2026-12-26T17:30:00Z'), '01:30');
   assert.equal(businessTimeOf('2026-12-26'), null);
@@ -204,4 +205,23 @@ test('P1-06 无时区 ISO 时间按业务时区（Asia/Shanghai）解析，不�
   assert.equal(businessTimeOf('2026-12-26T23:30:00'), '23:30');
   assert.equal(businessDateOf('2026-12-26T23:30:00+08:00'), '2026-12-26');
   assert.equal(businessTimeOf('2026-12-26T15:30:00Z'), '23:30');
+});
+
+test('06 未立项进入统一日历，跨源同日同刻分别计数且完成项消失', () => {
+  const projection = projectSchedule({
+    deadlines: [deadline({ id: 'local-9', eventDate: '2026-12-29', eventTime: '09:00' })],
+    teamTodos: [todo({ todoId: 'team-cross', dueAt: '2026-12-28T16:30:00Z' })],
+    standaloneTodos: [
+      { id: 'standalone-9', title: '未立项 09:00', eventDate: '2026-12-29', eventTime: '09:00', status: 'pending', source: 'manual', createdAt: 't', updatedAt: 'v1' },
+      { id: 'standalone-date', title: '未立项仅日期', eventDate: '2026-12-29', status: 'pending', source: 'manual', createdAt: 't', updatedAt: 'v1' },
+      { id: 'standalone-done', title: '已办不显示', eventDate: '2026-12-29', status: 'done', source: 'manual', createdAt: 't', updatedAt: 'v1' }
+    ],
+    members: [], caseMap: new Map(), today: '2026-12-29'
+  });
+  assert.deepEqual((projection.byDate.get('2026-12-29') || []).map((entry) => entry.id), [
+    'team:team-cross', 'deadline:local-9', 'standalone:standalone-9', 'standalone:standalone-date'
+  ]);
+  assert.equal(projection.entries.find((entry) => entry.id === 'standalone:standalone-9')?.kind, 'standalone_todo');
+  assert.equal(getSameDayGroups(projection).length, 1);
+  assert.equal(getTimeOverlapGroups(projection).length, 1);
 });

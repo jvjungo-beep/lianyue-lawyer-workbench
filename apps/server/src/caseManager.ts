@@ -311,7 +311,10 @@ export function createNewCase(input: {
   return { rootPath, profile };
 }
 
-export function updateCaseProfile(caseId: string, patch: Partial<CaseProfile>): CaseProfile | null {
+export function updateCaseProfile(caseId: string, patch: Partial<CaseProfile>, conditions: {
+  expectedUpdatedAt?: string;
+  expectedValues?: Partial<CaseProfile>;
+} = {}): CaseProfile | null {
   const existing = getCaseRow(caseId);
   if (!existing) return null;
   const disk = readPortableCaseMetadata(existing.rootPath);
@@ -319,6 +322,21 @@ export function updateCaseProfile(caseId: string, patch: Partial<CaseProfile>): 
   // Read-merge-write: keep fields written by the other machine instead of
   // replacing the whole file with this machine's older SQLite snapshot.
   const merged = mergePortableProfile(existing.profile, disk?.profile);
+  if (conditions.expectedUpdatedAt || conditions.expectedValues) {
+    const conflictFields = new Set<string>();
+    if (conditions.expectedUpdatedAt && merged.updatedAt !== conditions.expectedUpdatedAt) {
+      for (const field of Object.keys(patch)) conflictFields.add(field);
+    }
+    for (const [field, expected] of Object.entries(conditions.expectedValues || {})) {
+      if (JSON.stringify((merged as unknown as Record<string, unknown>)[field]) !== JSON.stringify(expected)) conflictFields.add(field);
+    }
+    if (conflictFields.size) {
+      throw Object.assign(new Error('案件资料已被其他窗口修改，请对比后再保存'), {
+        statusCode: 409, code: 'PROFILE_CONFLICT', currentVersion: merged.updatedAt,
+        conflictFields: Array.from(conflictFields)
+      });
+    }
+  }
   const updated: CaseProfile = {
     ...merged,
     ...patch,

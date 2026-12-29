@@ -6,10 +6,13 @@ import { renderMarkdownWithCitationsHtml } from '../chatMarkdown';
 import { resetChatStreaming } from '../chatStreamLifecycle';
 import { requestChatCancellation } from '../chatCancellation';
 import { useWorkAuthor } from '../workAuthor';
+import { useProtectedDraft } from '../useProtectedDraft';
+import { draftSubjectKey } from '../privateDrafts';
 import { AiThinkingIndicator } from './AiThinkingIndicator';
 import { DeadlinesPanel } from './DeadlinesPanel';
 import { ToLogConfirmDialog } from './ToLogConfirmDialog';
 import { FolderCollabPanel } from './FolderCollabPanel';
+import { ApprovalTargetReview } from './ApprovalTargetReview';
 
 const QUICK_TODO_PROMPTS = [
   { id: 'audit-case-todos', label: '核对材料补全待办', prompt: '核对本案已有案卷材料与当前待办列表，列出漏记的重要时间节点或需要补充的待办事项；如日期明确可直接批量补充。' },
@@ -22,6 +25,7 @@ interface CaseTodosViewProps {
   caseName: string;
   visible: boolean;
   focusDeadlineId?: string;
+  focusTaskId?: string;
   refreshKey?: number;
   deadlineCommandRequest?: { text: string; nonce: number; result?: DeadlineParseResult };
   onOpenSource: (docId: string, pageNumber: number) => void;
@@ -34,6 +38,7 @@ export const CaseTodosView: React.FC<CaseTodosViewProps> = ({
   caseName,
   visible,
   focusDeadlineId,
+  focusTaskId,
   refreshKey = 0,
   deadlineCommandRequest,
   onOpenSource,
@@ -59,6 +64,14 @@ export const CaseTodosView: React.FC<CaseTodosViewProps> = ({
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
   const [approvalStates, setApprovalStates] = useState<Record<string, 'approving' | 'approved' | 'rejecting' | 'rejected'>>({});
   const [collabOpen, setCollabOpen] = useState(false);
+  const editorIdRef = useRef(`todos-${crypto.randomUUID()}`);
+  const aiDraft = useProtectedDraft({
+    kind: 'todos-ai', subjectKey: draftSubjectKey({ caseId, channel: 'todos_logs', threadId: 'default', originTab: 'todos' }),
+    editorId: editorIdRef.current, initialPayload: { text: '' }
+  });
+  useEffect(() => {
+    if (aiDraft.state.localRevision === 0 && typeof aiDraft.payload.text === 'string') setInput(aiDraft.payload.text);
+  }, [aiDraft.payload]);
 
   const activeCaseRef = useRef(caseId);
   const requestSeqRef = useRef(0);
@@ -81,6 +94,16 @@ export const CaseTodosView: React.FC<CaseTodosViewProps> = ({
       setConvertedIds(set);
       setCaseLogs(logsRes.logs);
       setMessages(msgRes.messages.filter((m) => m.caseId === caseId));
+      void api.listTasks(caseId).then(({ tasks }) => {
+        if (activeCaseRef.current !== caseId || readToken !== metaReadSeqRef.current) return;
+        const running = tasks.find((task) => task.channel === 'todos_logs' && (task.threadId || 'default') === 'default' && ['running', 'queued'].includes(task.status));
+        if (!running) return;
+        setActiveTaskId(running.id);
+        setStreamingStartedAt(Date.parse(running.createdAt) || Date.now());
+        setStreamingStatus(running.phase || '正在恢复待办任务');
+        setIsStreaming(true);
+        setDrawerOpen(true);
+      }).catch(() => undefined);
     } catch (error) {
       if (activeCaseRef.current === caseId && readToken === metaReadSeqRef.current) {
         setMetaError(error instanceof Error ? error.message : String(error));
@@ -108,12 +131,25 @@ export const CaseTodosView: React.FC<CaseTodosViewProps> = ({
     setInput('');
     setStreamingError(null);
     setApprovalStates({});
-  }, [caseId, visible]);
+  }, [caseId]);
 
   useEffect(() => {
     if (!visible) setCollabOpen(false);
     if (visible) void loadMeta();
   }, [caseId, visible, refreshKey, localRefresh, loadMeta]);
+
+  useEffect(() => {
+    if (!visible || !focusTaskId) return;
+    void api.getTaskProgress(focusTaskId).then((progress) => {
+      if (activeCaseRef.current !== caseId || progress.task.caseId !== caseId || progress.task.channel !== 'todos_logs') return;
+      setActiveTaskId(focusTaskId);
+      setStreamingStartedAt(Date.parse(progress.startedAt) || Date.now());
+      setStreamingStatus(progress.phase);
+      setStreamingText(progress.partialText || '');
+      setIsStreaming(['running', 'queued'].includes(progress.task.status));
+      setDrawerOpen(true);
+    }).catch((error) => onNotify(`原会话已删除或不可用：${error instanceof Error ? error.message : String(error)}`));
+  }, [caseId, focusTaskId, visible]);
 
   // 首次点击只打开确认：明确日期、内容、署名、来源与是否同时办结。
   const handleConvert = useCallback((deadline: DeadlineRecord) => {
@@ -125,6 +161,7 @@ export const CaseTodosView: React.FC<CaseTodosViewProps> = ({
     if (!text || isStreaming) return;
     const seq = ++requestSeqRef.current;
     const targetCaseId = caseId;
+    const operationId = `todos:${crypto.randomUUID()}`;
     const controller = new AbortController();
     abortRef.current = controller;
     const isCurrent = () => requestSeqRef.current === seq && activeCaseRef.current === targetCaseId;
@@ -148,7 +185,7 @@ export const CaseTodosView: React.FC<CaseTodosViewProps> = ({
     try {
       await api.streamChat(
         targetCaseId,
-        { message: text, channel: 'todos_logs', threadId: 'default', defaultAuthorId: author?.id ?? null },
+        { message: text, channel: 'todos_logs', threadId: 'default', defaultAuthorId: author?.id ?? null, operationId, originTab: 'todos' },
         {
           onStart: (taskId) => { if (isCurrent()) setActiveTaskId(taskId); },
           onStatus: (status) => { if (isCurrent()) setStreamingStatus(status); },
@@ -185,11 +222,9 @@ export const CaseTodosView: React.FC<CaseTodosViewProps> = ({
 
   const handleStop = async () => {
     if (!isStreaming || stopRequested) return;
-    const controller = abortRef.current;
     setStopRequested(true);
     try {
       await requestChatCancellation(activeTaskId, api.cancelTask);
-      controller?.abort();
     } catch (error) {
       setStopRequested(false);
       onNotify(`停止未被确认：${error instanceof Error ? error.message : String(error)}。可重试或到任务记录核对`);
@@ -231,6 +266,7 @@ export const CaseTodosView: React.FC<CaseTodosViewProps> = ({
           data-testid="todos-logs-ai-commander"
           className="relative rounded-xl border border-[#d5dce6] bg-white shadow-[0_2px_6px_rgba(23,36,58,0.04)]"
         >
+          {aiDraft.state.memoryOnly && <div role="alert" className="border-b border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">只保留在当前窗口，离开可能丢失；草稿保存失败：{aiDraft.state.error}</div>}
           {metaError && (
             <div role="alert" className="flex items-center justify-between gap-3 border-b border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
               <span>消息与日志读取失败：{metaError}</span>
@@ -245,7 +281,7 @@ export const CaseTodosView: React.FC<CaseTodosViewProps> = ({
               ref={inputRef}
               value={input}
               disabled={isStreaming}
-              onChange={(e) => setInput(e.target.value)}
+              onChange={(e) => { setInput(e.target.value); aiDraft.update({ text: e.target.value }); }}
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === 'Enter') { e.preventDefault(); void handleSend(); }
@@ -328,7 +364,12 @@ export const CaseTodosView: React.FC<CaseTodosViewProps> = ({
                                 : (
                                   <>
                                     <button type="button" onClick={() => void handleReject(approval.approvalId)} className="btn-secondary flex cursor-pointer items-center gap-1 px-2.5 py-1 text-[11px]"><X className="h-3 w-3" />取消</button>
-                                    <button type="button" onClick={() => void handleApprove(approval.approvalId)} className="flex cursor-pointer items-center gap-1 rounded bg-rose-700 px-2.5 py-1 text-[11px] font-medium text-white"><Check className="h-3 w-3" />{state === 'approving' ? '删除中…' : '确认删除'}</button>
+                                    <ApprovalTargetReview approvalId={approval.approvalId} decidedBy={author?.name || '律师'} onDecided={async () => {
+                                      setApprovalStates((prev) => ({ ...prev, [approval.approvalId]: 'approved' }));
+                                      setLocalRefresh((n) => n + 1);
+                                      onDataChanged();
+                                      onNotify('已确认删除并刷新待办事项');
+                                    }} />
                                   </>
                                 )}
                           </div>

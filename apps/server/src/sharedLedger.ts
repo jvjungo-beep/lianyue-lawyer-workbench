@@ -69,7 +69,7 @@ function mapNode(b: Binding, n: ExternalNode): DeadlineRecord {
 
 type Override = { deadline_id: string; case_id: string; patch_json: string; deleted_at: string | null; updated_at: string };
 type NodePatch = Omit<DeadlineEditInput, 'expectedUpdatedAt'>;
-const editableFields = ['title', 'eventType', 'eventDate', 'eventTime', 'place', 'owner', 'notes', 'remindBeforeDays', 'propertySummary', 'preservationCourt'] as const;
+const editableFields = ['title', 'eventType', 'place', 'owner', 'notes', 'remindBeforeDays', 'propertySummary', 'preservationCourt'] as const;
 
 function readPatch(override?: Override): NodePatch {
   if (!override) return {};
@@ -84,11 +84,14 @@ function applyOverride(node: DeadlineRecord, override?: Override): DeadlineRecor
   for (const key of editableFields) {
     if (patch[key] !== undefined) Object.assign(edited, { [key]: patch[key] ?? undefined });
   }
+  const legacyDate = patch.eventDate !== undefined && patch.eventDate !== node.eventDate ? patch.eventDate : undefined;
+  const legacyTime = patch.eventTime !== undefined && patch.eventTime !== node.eventTime ? patch.eventTime || undefined : undefined;
+  if (legacyDate || legacyTime) edited.legacyScheduleOverride = { ...(legacyDate ? { eventDate: legacyDate } : {}), ...(legacyTime ? { eventTime: legacyTime } : {}) };
   return edited;
 }
 
-function sharedFailure(message: string, statusCode = 400): never {
-  throw Object.assign(new Error(message), { statusCode });
+function sharedFailure(message: string, statusCode = 400, code?: string): never {
+  throw Object.assign(new Error(message), { statusCode, ...(code ? { code } : {}) });
 }
 
 async function readBoundNodes(req: FastifyRequest, selected: Binding[]): Promise<DeadlineRecord[]> {
@@ -120,20 +123,32 @@ function currentOverride(node: DeadlineRecord, expectedUpdatedAt: string): Overr
 export async function editSharedDeadline(req: FastifyRequest, id: string, patch: DeadlineEditInput): Promise<DeadlineRecord> {
   const { expectedUpdatedAt, ...next } = patch ?? {};
   if (typeof expectedUpdatedAt !== 'string') sharedFailure('缺少待办版本，请刷新后重试');
+  // 请求体白名单允许旧客户端携带日期/时间进入后续与总控权威值比较；真正落库的覆盖字段仍受 editableFields 限制。
+  const requestAllowed = new Set<string>([...editableFields, 'eventDate', 'eventTime']);
   for (const key of Object.keys(next)) {
-    if (!editableFields.some(field => field === key)) sharedFailure(`不允许修改字段：${key}`);
+    if (!requestAllowed.has(key)) sharedFailure(`不允许修改字段：${key}`);
   }
   if (next.title !== undefined && (typeof next.title !== 'string' || !next.title.trim())) sharedFailure('待办名称不能为空');
   if (next.eventType !== undefined && (typeof next.eventType !== 'string' || !next.eventType.trim())) sharedFailure('待办类型不能为空');
-  if (next.eventDate !== undefined) {
+  if (next.eventDate !== undefined && next.eventDate !== null) {
     const parsed = new Date(`${next.eventDate}T00:00:00Z`);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(next.eventDate) || Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== next.eventDate) {
       sharedFailure('日期必须为有效的 YYYY-MM-DD');
     }
   }
-  if (next.eventTime && !/^([01]\d|2[0-3]):[0-5]\d$/.test(next.eventTime)) sharedFailure('时间必须为 HH:MM');
+  if (next.eventTime !== undefined && next.eventTime !== null && next.eventTime !== '' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(next.eventTime))) sharedFailure('时间必须为 HH:MM');
   const node = (await readBoundNodes(req, bindings())).find(item => item.id === id);
   if (!node) sharedFailure('该共享待办不存在或已隐藏，请刷新后重试', 404);
+  // 与总控权威值一致（含旧客户端回传同值）则剔除后正常处理；任何实际改动或清空仍整单 409。
+  if (next.eventDate !== undefined && next.eventDate !== node.eventDate) {
+    sharedFailure('共享节点日期以案件总控为准，请在总控改期', 409, 'SHARED_SCHEDULE_READ_ONLY');
+  }
+  const requestedTime = next.eventTime === null || next.eventTime === '' ? undefined : next.eventTime;
+  if (next.eventTime !== undefined && (requestedTime || undefined) !== (node.eventTime || undefined)) {
+    sharedFailure('共享节点时间以案件总控为准，请在总控改期', 409, 'SHARED_SCHEDULE_READ_ONLY');
+  }
+  delete next.eventDate;
+  delete next.eventTime;
   const override = currentOverride(node, expectedUpdatedAt);
   const now = nextDeadlineVersion(override?.updated_at || node.updatedAt);
   const patchJson = JSON.stringify({ ...readPatch(override), ...next });

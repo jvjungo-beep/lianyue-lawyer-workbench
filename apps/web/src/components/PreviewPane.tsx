@@ -18,6 +18,9 @@ import type { CaseDocument, DocumentPage } from '@litigation/shared';
 import { api } from '../api';
 import { isInvalidDocxBlobError, normalizeDocxNestedPageBreakRuns, readBlobPrefix, bytesToHex, validateDocxPreviewBlob } from '../docxPreview';
 import { PdfContinuousViewer } from './PdfContinuousViewer';
+import { useProtectedDraft } from '../useProtectedDraft';
+import { draftSubjectKey } from '../privateDrafts';
+import { leaveGuard } from '../leaveGuard';
 
 const SuperDocEditor = React.lazy(() => import('./SuperDocEditor'));
 
@@ -57,6 +60,8 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   const [viewMode, setViewMode] = useState<'native' | 'word' | 'office'>('native');
   const [openAction, setOpenAction] = useState<'preview' | 'editor' | 'office' | 'local' | 'folder'>('preview');
   const [wordDraft, setWordDraft] = useState('');
+  const wordDraftRef = useRef(wordDraft);
+  wordDraftRef.current = wordDraft;
   const [loadedWordDraft, setLoadedWordDraft] = useState('');
   const [officeDirty, setOfficeDirty] = useState(false);
   const [sourceSha, setSourceSha] = useState('');
@@ -81,6 +86,17 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   const pdfDocRef = useRef<pdfjsLib.PDFDocumentProxy | null>(null);
   const activeDocIdRef = useRef<string | null>(doc?.id ?? null);
   activeDocIdRef.current = doc?.id ?? null;
+  const editRevisionRef = useRef(0);
+  const textDraft = useProtectedDraft({
+    kind: 'document-text', subjectKey: draftSubjectKey({ caseId: doc?.caseId, docId: doc?.id, mode: 'text', sourceSha }),
+    editorId: 'preview-pane-text', initialPayload: { text: '' }
+  });
+  useEffect(() => {
+    if (textDraft.state.localRevision === 0 && typeof textDraft.payload.text === 'string' && textDraft.payload.text && viewMode === 'word') {
+      setWordDraft(textDraft.payload.text);
+      setLoadedWordDraft(textDraft.payload.text);
+    }
+  }, [textDraft.payload, viewMode]);
 
   const isEditorDirty = (viewMode === 'word' && wordDraft !== loadedWordDraft) || (viewMode === 'office' && officeDirty);
 
@@ -295,9 +311,35 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     }
   };
 
-  const handleViewModeChange = (mode: 'native' | 'word' | 'office') => {
+  const guardEditorLeave = async (): Promise<boolean> => {
+    if (!isEditorDirty) return true;
+    const docName = doc?.fileName || '当前文档';
+    if (window.confirm(`《${docName}》有未保存修改。确定＝保存并继续；取消＝选择保留草稿、放弃或留在本文档。`)) {
+      if (viewMode === 'office') { onNotify('请先在轻量 Word 编辑器内保存，当前实例不能直接卸载'); return false; }
+      if (!sourceSha) { onNotify('文档版本尚未读取完成，暂不能保存，请稍后重试'); return false; }
+      try { await handleSaveWord(true); } catch { return false; }
+      return true;
+    }
+    if (window.confirm('确定＝保留草稿后离开；取消＝选择放弃修改或留在本文档。')) {
+      if (viewMode === 'word') {
+        const saved = await textDraft.flush();
+        if (saved.dirty) { onNotify('草稿未能保存在本机，已留在当前编辑器'); return false; }
+        return true;
+      }
+      onNotify('当前编辑器仅内存保留，无法保留草稿；请先保存或放弃修改');
+      return false;
+    }
+    if (!window.confirm('确定＝放弃修改；取消＝留在本文档。')) return false;
+    if (!window.confirm(`再次确认放弃《${docName}》的未保存修改？原件不变，这些修改将无法恢复。`)) return false;
+    try { await textDraft.discard(); } catch { /* 无服务端草稿时忽略 */ }
+    if (viewMode === 'office') setOfficeDirty(false);
+    else { setWordDraft(loadedWordDraft); setSourceSha(sourceSha); }
+    return true;
+  };
+
+  const handleViewModeChange = async (mode: 'native' | 'word' | 'office') => {
     if (mode === viewMode) return;
-    if (isEditorDirty && !window.confirm('当前文档还有未保存的编辑内容，确定切换视图吗？')) return;
+    if (!(await guardEditorLeave())) return;
     if (viewMode === 'office') setOfficeDirty(false);
     setViewMode(mode);
     setOpenAction(mode === 'office' ? 'office' : mode === 'word' ? 'editor' : 'preview');
@@ -306,11 +348,11 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   const handleOpenAction = async (action: 'preview' | 'editor' | 'office' | 'local' | 'folder') => {
     setOpenAction(action);
     if (action === 'office') {
-      handleViewModeChange('office');
+      await handleViewModeChange('office');
     } else if (action === 'editor') {
-      handleViewModeChange('word');
+      await handleViewModeChange('word');
     } else if (action === 'preview') {
-      handleViewModeChange('native');
+      await handleViewModeChange('native');
     } else if (action === 'local') {
       await handleOpenLocalWord();
     } else if (action === 'folder' && doc) {
@@ -323,10 +365,10 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     }
   };
 
-  const handleSaveWord = async () => {
+  const handleSaveWord = async (rethrow = false) => {
     if (!doc || !sourceSha) return;
     const targetDocId = doc.id;
-    const savedDraft = wordDraft;
+    const savedDraft = wordDraftRef.current;
     setSavingWord(true);
     try {
       const result = isText
@@ -344,12 +386,45 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       const message = err instanceof Error ? err.message : String(err);
       setWordNotice(`保存未写入：${message}。当前草稿仍保留，请重新读取后再决定是否保存。`);
       onNotify(`${isText ? '文本' : 'Word'}保存失败：${message}`);
+      if (rethrow) throw err;
     } finally {
       if (activeDocIdRef.current === targetDocId) {
         setSavingWord(false);
       }
     }
   };
+
+  const registerCurrentEditor = (forceDirty?: boolean) => {
+    if (!doc) return;
+    const editorId = `preview-${doc.id}`;
+    leaveGuard.register({
+      editorId, caseId: doc.caseId, docId: doc.id, mode: viewMode,
+      dirty: forceDirty ?? isEditorDirty, revision: editRevisionRef.current,
+      save: async () => {
+        if (viewMode === 'office') throw new Error('请先在 SuperDoc 编辑器内保存，当前实例不能安全卸载');
+        await handleSaveWord(true);
+      },
+      flushDraft: viewMode === 'word' ? async () => !(await textDraft.flush()).dirty : undefined,
+      discard: async () => {
+        if (viewMode === 'word') {
+          try { await textDraft.discard(); } catch { /* ignore */ }
+        }
+      }
+    });
+    return editorId;
+  };
+
+  useEffect(() => {
+    const editorId = registerCurrentEditor();
+    return () => { if (editorId) leaveGuard.unregister(editorId); };
+  }, [doc?.id, isEditorDirty, wordDraft, officeDirty, sourceSha, viewMode]);
+
+  useEffect(() => {
+    if (!isEditorDirty) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ''; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [isEditorDirty]);
 
   const handleForceReparse = async (forceMineru: boolean) => {
     if (!doc) return;
@@ -449,7 +524,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           {(isText || isDocx) && (
             <div className="flex items-center gap-1 shrink-0">
               <button
-                onClick={() => handleViewModeChange('native')}
+                onClick={() => void handleViewModeChange('native')}
                 className={`shrink-0 whitespace-nowrap rounded border px-2 py-0.5 cursor-pointer ${
                   viewMode === 'native'
                     ? 'border-[#e2bdc8] bg-[#f9edf0] font-medium text-[#9f1e3a]'
@@ -460,7 +535,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
               </button>
               {isText && (
                 <button
-                  onClick={() => handleViewModeChange('word')}
+                  onClick={() => void handleViewModeChange('word')}
                   className={`shrink-0 whitespace-nowrap rounded border px-2 py-0.5 cursor-pointer ${
                     viewMode === 'word'
                       ? 'border-[#e2bdc8] bg-[#f9edf0] font-medium text-[#9f1e3a]'
@@ -472,7 +547,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
               )}
               {isDocx && (
                 <button
-                  onClick={() => handleViewModeChange('office')}
+                  onClick={() => void handleViewModeChange('office')}
                   className={`shrink-0 whitespace-nowrap rounded border px-2 py-0.5 cursor-pointer ${
                     viewMode === 'office'
                       ? 'border-[#e2bdc8] bg-[#f9edf0] font-medium text-[#9f1e3a]'
@@ -504,7 +579,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       <div ref={previewBodyRef} className={`flex-1 min-h-0 ${viewMode === 'office' ? 'overflow-hidden bg-white' : 'overflow-auto thin-scroll bg-[#edf0f4] p-4'} ${isDocx && viewMode === 'native' ? 'word-preview-body' : ''}`}>
         {viewMode === 'office' ? (
           <React.Suspense fallback={<div className="flex h-full items-center justify-center gap-2 text-xs text-slate-500"><Loader2 className="h-4 w-4 animate-spin" />正在加载轻量编辑器…</div>}>
-            <SuperDocEditor key={doc.id} doc={doc} onSaved={onReparseDone} onNotify={onNotify} onDirtyChange={setOfficeDirty} />
+            <SuperDocEditor key={doc.id} doc={doc} onSaved={onReparseDone} onNotify={onNotify} onDirtyChange={(dirty) => { editRevisionRef.current += 1; setOfficeDirty(dirty); }} />
           </React.Suspense>
         ) : viewMode === 'word' ? (
           <div className="max-w-3xl mx-auto rounded-lg bg-white border border-slate-200 p-4 space-y-3 shadow-xs">
@@ -519,8 +594,15 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
               <textarea
                 rows={22}
                 value={wordDraft}
-                onChange={(event) => setWordDraft(event.target.value)}
+                onChange={(event) => {
+                  editRevisionRef.current += 1;
+                  setWordDraft(event.target.value);
+                  onDirtyChange?.(true);
+                  registerCurrentEditor(true);
+                  textDraft.update({ text: event.target.value });
+                }}
                 aria-label={isText ? '纯文本编辑' : 'Word 正文编辑'}
+                data-editor-dirty={isEditorDirty ? 'true' : 'false'}
                 className="w-full rounded-md bg-stone-50 border border-slate-200 p-3 font-sans text-sm leading-6 text-slate-800 focus:border-[#b42343] focus:outline-none"
               />
             )}
@@ -528,7 +610,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
             <div className="flex justify-end">
               <button
                 disabled={savingWord || loadingWord || !sourceSha}
-                onClick={handleSaveWord}
+                onClick={() => void handleSaveWord()}
                 aria-label={isText ? '保存纯文本' : '保存 Word 正文'}
                 className="brand-primary flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50 cursor-pointer"
               >

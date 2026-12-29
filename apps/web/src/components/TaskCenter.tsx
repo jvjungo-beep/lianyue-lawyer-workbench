@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { RefreshCw } from 'lucide-react';
 import type { CaseSummary, TaskRunRecord } from '@litigation/shared';
 import { api } from '../api';
+import type { WorkbenchTaskStore } from '../taskStore';
 
 const STATUS_LABELS: Record<TaskRunRecord['status'], string> = {
   queued: '排队中', running: '运行中', waiting_approval: '待确认', done: '已完成', failed: '失败', cancelled: '已取消'
@@ -21,7 +22,8 @@ export const TaskCenter: React.FC<{
   caseId?: string;
   onEnterCase: (id: string) => void;
   onOpenTask?: (task: TaskRunRecord) => void | Promise<void>;
-}> = ({ cases, caseId, onEnterCase, onOpenTask }) => {
+  store?: WorkbenchTaskStore;
+}> = ({ cases, caseId, onEnterCase, onOpenTask, store }) => {
   const [tasks, setTasks] = useState<TaskRunRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -31,6 +33,10 @@ export const TaskCenter: React.FC<{
   const lastSeqRef = useRef(0);
   const mountedRef = useRef(true);
   const loadingRef = useRef(false);
+  const [, setStoreRevision] = useState(0);
+  useEffect(() => store?.subscribe(() => setStoreRevision((value) => value + 1)), [store]);
+  const storeState = store?.getState();
+  const visibleTasks = store ? store.getBucketItems('all') : tasks;
 
   const mergeTasks = useCallback((incoming: TaskRunRecord[]) => {
     setTasks((previous) => {
@@ -66,6 +72,14 @@ export const TaskCenter: React.FC<{
   useEffect(() => {
     mountedRef.current = true;
     lastSeqRef.current = 0;
+    if (store) {
+      store.setBucket('all');
+      void store.refresh('all');
+      return () => {
+        mountedRef.current = false;
+        store.setBucket('active');
+      };
+    }
     void load(false);
     // R20：前台只在本视图内按最多每 5 秒补查一次；离开立即停止，返回页面按最后事件序号补查。
     const timer = window.setInterval(() => {
@@ -80,7 +94,7 @@ export const TaskCenter: React.FC<{
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [caseId, load]);
+  }, [caseId, load, store]);
 
   const openTask = async (task: TaskRunRecord) => {
     setNotice('');
@@ -104,7 +118,8 @@ export const TaskCenter: React.FC<{
     try {
       const result = await api.cancelTask(task.id);
       setNotice(`任务取消：${result.status || '已受理'}${result.message ? ` · ${result.message}` : ''}；已保持原检查点，未自动删除成果。`);
-      await load(false);
+      if (store) await store.refresh('all');
+      else await load(false);
     } catch (err) {
       setError(`取消任务失败：${err instanceof Error ? err.message : String(err)}；原状态保持不变，请刷新核对。`);
     }
@@ -115,12 +130,13 @@ export const TaskCenter: React.FC<{
       <div className="max-w-5xl mx-auto rounded-xl bg-white border border-slate-200 overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
           <div><h2 className="text-sm font-semibold text-slate-900">任务记录</h2><p className="text-[11px] text-slate-500 mt-0.5">每次运行保留原线程、审批、成果定位与事件序号；返回按序号补查，不跳相邻会话。</p></div>
-          <button type="button" aria-label="刷新任务记录" onClick={() => void load(false)} disabled={loading} className="p-2 rounded border border-slate-200 cursor-pointer disabled:opacity-50"><RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /></button>
+          <button type="button" aria-label="刷新任务记录" onClick={() => void (store ? store.refresh('all') : load(false))} disabled={loading} className="p-2 rounded border border-slate-200 cursor-pointer disabled:opacity-50"><RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /></button>
         </div>
-        {error && <p role="alert" className="bg-rose-50 px-4 py-3 text-xs text-rose-800">{error}</p>}
+        {(error || storeState?.readState.error) && <p role="alert" className="bg-rose-50 px-4 py-3 text-xs text-rose-800">{error || storeState?.readState.error}；任务状态未更新{storeState?.readState.lastSuccessAt ? `，上次成功 ${storeState.readState.lastSuccessAt}` : ''}</p>}
+        {storeState?.slow && <p role="status" className="bg-amber-50 px-4 py-3 text-xs text-amber-800">任务状态更新较慢，仍保留上次成功结果；可点右上角手动刷新。</p>}
         {notice && <p role="status" className="bg-emerald-50 px-4 py-3 text-xs text-emerald-800">{notice}</p>}
         <div className="divide-y divide-slate-100">
-          {tasks.map((task) => {
+          {visibleTasks.map((task) => {
             const legacy = task.locationState === 'legacy_readonly';
             const caseVisible = caseIds.has(task.caseId);
             const threadId = task.threadId || 'default';
@@ -154,7 +170,7 @@ export const TaskCenter: React.FC<{
               </div>
             );
           })}
-          {!loading && !error && tasks.length === 0 && <div className="p-12 text-center text-xs text-slate-400">暂无任务记录</div>}
+          {!loading && !error && !storeState?.readState.error && visibleTasks.length === 0 && <div className="p-12 text-center text-xs text-slate-400">暂无任务记录</div>}
         </div>
       </div>
     </div>
