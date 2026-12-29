@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { consumeDeadlineDeleteConfirmation } from './modules/caseManagement/deadlineDeletePreview.js';
 import type {
@@ -348,16 +349,7 @@ export function applyCaseTodosLogsBatch(
   };
 }
 
-export function validateAndBuildDeleteSummary(
-  caseId: string,
-  input: CaseTodosLogsDeleteInput
-): {
-  caseId: string;
-  deadlineIds: string[];
-  logIds: string[];
-  items: DeleteTargetSummaryItem[];
-  deadlineTargets: Array<{ deadlineId: string; expectedUpdatedAt: string }>;
-} {
+export function normalizedDeleteRequest(caseId: string, input: CaseTodosLogsDeleteInput) {
   assertRegisteredCase(caseId);
   for (const ids of [input.deadlineIds, input.logIds]) {
     if (ids !== undefined && (!Array.isArray(ids) || ids.some(id => typeof id !== 'string' || !id.trim()))) {
@@ -384,6 +376,25 @@ export function validateAndBuildDeleteSummary(
     throw new CaseLogError(`单次最多删除 ${MAX_BATCH_OPS} 条记录`, 400);
   }
 
+  if (deadlineIds.some(id => typeof id !== 'string' || !id.trim()) || logIds.some(id => typeof id !== 'string' || !id.trim())
+    || (input.reason !== undefined && typeof input.reason !== 'string')) {
+    throw new CaseLogError('删除对象或原因格式错误', 400);
+  }
+  return { deadlineIds, logIds };
+}
+
+export function validateAndBuildDeleteSummary(
+  caseId: string,
+  input: CaseTodosLogsDeleteInput
+): {
+  caseId: string;
+  deadlineIds: string[];
+  logIds: string[];
+  items: DeleteTargetSummaryItem[];
+  deadlineTargets: Array<{ deadlineId: string; expectedUpdatedAt: string }>;
+} {
+  const { deadlineIds, logIds } = normalizedDeleteRequest(caseId, input);
+  const supplied = input.deadlineTargets ?? [];
   const items: DeleteTargetSummaryItem[] = [];
   const deadlineTargets: Array<{ deadlineId: string; expectedUpdatedAt: string }> = [];
   const expandedIds = new Set<string>();
@@ -434,7 +445,22 @@ export function executeDeleteCaseTodosLogs(args: {
   db.exec('BEGIN IMMEDIATE');
   try {
     assertRegisteredCase(args.caseId);
-    if (targetMap.size !== (args.deadlineTargets?.length ?? 0) || !Array.isArray(args.deadlineIds) || !Array.isArray(args.logIds)
+    if (!Array.isArray(args.deadlineIds) || !Array.isArray(args.logIds) || (!args.deadlineIds.length && !args.logIds.length)
+      || (!!args.directConfirmation === !!args.agentApprovalId)) {
+      throw new CaseLogError('删除须经审批或本人确认', 409, 'CONFIRMATION_REQUIRED');
+    }
+    if (args.agentApprovalId) {
+      const claimed = db.prepare(`SELECT a.args_json FROM agent_approvals a
+        JOIN ux_approval_targets t ON t.approval_id=a.id WHERE a.id=? AND a.tool='delete_case_todos_logs'
+          AND a.session_key=? AND a.status='approved' AND a.result_json IS NULL
+          AND t.execution_state='executing' AND t.claim_id IS NOT NULL`).get(args.agentApprovalId, args.caseId);
+      const original = claimed && JSON.parse(String(claimed.args_json));
+      if (!original || !(['caseId','deadlineIds','deadlineTargets','logIds','logTargets'] as const)
+        .every(key => isDeepStrictEqual(original[key], args[key]))) {
+        throw new CaseLogError('未取得该批次对象的执行权，请核对审批单', 409, 'CONFIRMATION_REQUIRED');
+      }
+    }
+    if (targetMap.size !== (args.deadlineTargets?.length ?? 0) || new Set(args.deadlineIds).size !== args.deadlineIds.length
       || new Set(args.logIds).size !== args.logIds.length || args.logIds.length !== (args.logTargets?.length ?? 0)) {
       throw new CaseLogError('目标清单缺失或重复', 409, 'TARGET_CHANGED');
     }

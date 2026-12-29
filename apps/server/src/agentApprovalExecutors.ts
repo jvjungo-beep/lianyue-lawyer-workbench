@@ -1,11 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { ApprovalTarget } from './modules/system/approvalTargets.js';
+import { approvalFileIdentity, type ApprovalTarget } from './modules/system/approvalTargets.js';
 import { registerAgentExecutor } from './agentApprovals.js';
 import { bulkDismissCases, dismissCase, previewCaseDismissalImpact, removeDismissal, restoreDismissal } from './caseDismissalService.js';
 import { cancelDailyCaseLogItem, deleteCaseLog } from './caseLogService.js';
 import { executeDeleteCaseTodosLogs } from './caseTodosLogsBatchService.js';
-import { closeCaseWatcher, computeSha256, deleteDocument, relocateCaseFolder, resolveSafeCasePath } from './caseManager.js';
+import { readSafeCaseFile } from './caseFiles.js';
+import { closeCaseWatcher, deleteDocument, relocateCaseFolder } from './caseManager.js';
 import { setCaseExcluded } from './caseExclusion.js';
 import { cleanupStandaloneContractReviewCases } from './contractReviewCleanup.js';
 import { getPortableId } from './caseIdentity.js';
@@ -168,21 +169,18 @@ export function registerAllAgentExecutors(): void {
     }
     const caseRow = getCaseRowForExecutor(document.caseId);
     if (!caseRow) throw Object.assign(new Error('待删除文件所属案件不存在'), { statusCode: 404, code: 'CASE_NOT_FOUND' });
-    let absPath = '';
+    let actual: ReturnType<typeof readSafeCaseFile>;
     try {
-      absPath = resolveSafeCasePath(caseRow.rootPath, document.relPath);
+      actual = readSafeCaseFile(caseRow.rootPath, document.relPath);
     } catch {
-      throw Object.assign(new Error('待删除文件路径超出案件目录，拒绝执行'), { statusCode: 400, code: 'DOCUMENT_PATH_INVALID' });
+      throw Object.assign(new Error('待删除文件不可用或路径已改变'), { statusCode: 409, code: 'TARGET_CHANGED' });
     }
-    if (!fs.existsSync(absPath)) throw Object.assign(new Error('待删除文件在磁盘上已失踪，请刷新核对原位置'), { statusCode: 404, code: 'DOCUMENT_FILE_MISSING' });
-    let stat: fs.Stats;
-    try { stat = fs.statSync(absPath); } catch { throw Object.assign(new Error('待删除文件无法读取'), { statusCode: 409, code: 'DOCUMENT_FILE_MISSING' }); }
-    if (!stat.isFile()) throw Object.assign(new Error('待删除对象不是普通文件'), { statusCode: 409, code: 'DOCUMENT_FILE_INVALID' });
-    if (document.sha256) {
-      const actualSha = computeSha256(fs.readFileSync(absPath));
-      if (actualSha !== document.sha256 || stat.size !== document.sizeBytes) {
-        throw Object.assign(new Error('待删除文件磁盘内容与登记版本不一致，请重新核对'), { statusCode: 409, code: 'DOCUMENT_CONTENT_CHANGED' });
-      }
+    const { absPath, stat, sourceSha } = actual;
+    if (frozen && frozen.fileIdentity !== approvalFileIdentity(actual)) {
+      throw Object.assign(new Error('待删除文件实际位置或文件身份已变化'), { statusCode: 409, code: 'TARGET_CHANGED' });
+    }
+    if (sourceSha !== document.sha256 || stat.size !== document.sizeBytes) {
+      throw Object.assign(new Error('待删除文件磁盘内容与登记版本不一致，请重新核对'), { statusCode: 409, code: 'DOCUMENT_CONTENT_CHANGED' });
     }
     deleteDocument(document.id, { requireExisting: true });
     if (getDocument(document.id) || fs.existsSync(absPath)) throw Object.assign(new Error('文件移除结果待核实'), { statusCode: 409, code: 'APPROVAL_RESULT_UNKNOWN' });

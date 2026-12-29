@@ -527,3 +527,249 @@ test('M6-50 混合条目的省略页数取本案当前登记，手工覆盖限�
   assert.notEqual(changed.json().currentRegistration.version, version);
   await check(await send({}), 4);
 });
+
+const { bootstrapTestWorkbenchSession } = await import('./helpers/approvalSession.js');
+const { caseEvents } = await import('../caseManager.js');
+const { getDb, getDocument } = await import('../db.js');
+const { Packer } = await import('docx');
+
+async function operationFixture(name: string) {
+  const seed = seedCaseWithDocuments(name, [{ folderPath: OUR_EVIDENCE_FOLDER, fileName: '借款合同.pdf' }]);
+  const source = getDocument(seed.ids[0])!;
+  const headers = { ...await bootstrapTestWorkbenchSession(app), 'x-litigation-work-author': 'author-a', 'x-litigation-direct-user': '1' };
+  const other = { ...headers, 'x-litigation-work-author': 'author-b' };
+  const operationId = 'test-' + crypto.randomUUID();
+  const url = '/api/cases/' + seed.caseId + '/export/evidence-list';
+  const post = (fields: object = {}, auth: Record<string,string> = headers) =>
+    app.inject({ method: 'POST', url, headers: auth, payload: { operationId, ...fields } });
+  const query = (auth: Record<string,string> = headers) => app.inject({ url: url + '/operations/' + operationId, headers: auth });
+  const row = () => getDb().prepare('SELECT * FROM ux_evidence_operations WHERE operation_id=?').get(operationId)!;
+  const folder = path.join(seed.rootPath, '05_办案工作底稿/01_证据目录与清单');
+  const files = () => fs.existsSync(folder) ? fs.readdirSync(folder).filter(f => /\.docx$|\.tmp$/.test(f)) : [];
+  const records = () => listDocuments(seed.caseId).filter(d => d.docType === '证据清单');
+  return { ...seed, source, other, operationId, post, query, row, folder, files, records };
+}
+
+test('证据操作先查原号再选材，通知抛错不翻转提交，跨署名读写隔离，文件缺失保留历史回执', async () => {
+  const f = await operationFixture('原号重放');
+  let notifications = 0;
+  const listener = (event: { caseId: string; type: string }) => {
+    if (event.caseId === f.caseId && event.type === 'doc_created') { notifications++; throw new Error('通知中断'); }
+  };
+  caseEvents.on('case_update', listener);
+  try {
+    const first = await f.post();
+    assert.equal(first.statusCode, 200, first.body);
+    const { receipt, entries } = first.json();
+    const output = path.join(f.rootPath, receipt.relPath);
+    const bytes = fs.readFileSync(output);
+    assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'), receipt.sha256);
+    assert.equal(bytes.length, receipt.sizeBytes);
+    assert.ok((await readDocxText(output)).includes(entries[0].name));
+    assert.ok(getDocumentPages(receipt.documentId)[0].text.includes(entries[0].name));
+    upsertDocument({ ...f.source, id: 'other-doc-' + f.caseId, fileName: '新增.pdf', relPath: OUR_EVIDENCE_FOLDER + '/新增.pdf' });
+    const replay = await f.post();
+    assert.equal(replay.statusCode, 200, replay.body);
+    assert.equal(replay.json().replayed, true);
+    assert.deepEqual(replay.json().receipt, receipt);
+    assert.deepEqual(replay.json().entries, entries);
+    assert.equal(notifications, 1);
+    assert.equal((await f.post({ title: '改名' })).json().code, 'OPERATION_CONFLICT');
+    assert.equal((await f.query(HEADERS)).statusCode, 403);
+    assert.equal((await f.query(f.other)).statusCode, 404);
+    assert.equal((await f.post({}, f.other)).statusCode, 404);
+    assert.equal((await f.post({}, HEADERS)).statusCode, 404);
+    assert.equal((await f.query()).json().artifactState, 'available');
+    assert.equal(f.files().length, 1);
+    assert.equal(f.records().length, 1);
+    fs.writeFileSync(output, Buffer.alloc(receipt.sizeBytes, 1));
+    assert.equal((await f.query()).json().artifactState, 'changed');
+    fs.unlinkSync(output);
+    const missing = (await f.query()).json();
+    assert.equal(missing.artifactState, 'missing');
+    assert.equal(missing.state, 'committed');
+    assert.deepEqual(missing.receipt, receipt);
+    assert.equal((await f.post()).json().replayed, true);
+    assert.equal(f.files().length, 0);
+  } finally { caseEvents.off('case_update', listener); }
+});
+
+test('证据操作校验所见登记、磁盘和实际所属案，过时或异案版本整单未发布', async () => {
+  for (const mismatch of ['db','disk','foreign']) {
+    const f = await operationFixture('证据不符' + mismatch);
+    const source = mismatch === 'foreign'
+      ? seedCaseWithDocuments('异案证据', [{ folderPath: OUR_EVIDENCE_FOLDER, fileName: '异案.pdf' }]).ids[0]
+      : f.source.id;
+    const sha256 = mismatch === 'db' ? '0'.repeat(64) : getDocument(source)!.sha256;
+    if (mismatch === 'disk') fs.writeFileSync(path.join(f.rootPath, f.source.relPath), Buffer.alloc(f.source.sizeBytes));
+    const input = { sourceVersions: [{ docId: source, sha256 }] };
+    const refused = await f.post(input);
+    assert.equal(refused.statusCode, 409, refused.body);
+    assert.equal(refused.json().code, 'SOURCE_VERSION_MISMATCH');
+    assert.equal(f.row().state, 'not_applied');
+    const check = (await f.query()).json();
+    assert.equal(check.errorCode, 'SOURCE_VERSION_MISMATCH');
+    assert.equal(check.canRetry, false);
+    assert.equal((await f.post({ ...input, retryConfirmed: true })).statusCode, 409);
+    assert.equal(f.row().attempt, 1);
+    assert.equal(f.files().length + f.records().length, 0);
+  }
+});
+
+test('渲染失败只允许显式同号重试，新增案卷不能改变冻结选材', async t => {
+  const f = await operationFixture('显式重试');
+  const mock = t.mock.method(Packer, 'toBuffer', async () => { throw new Error('模拟打包失败 ' + f.rootPath); });
+  const first = await f.post();
+  mock.mock.restore();
+  assert.ok(first.statusCode >= 500);
+  assert.ok(!first.body.includes(f.rootPath));
+  assert.equal(f.row().state, 'not_applied');
+  assert.equal((await f.query()).json().canRetry, true);
+  assert.equal(f.files().length, 0);
+  assert.equal((await f.post()).json().code, 'RETRY_REQUIRES_CONFIRMATION');
+  assert.equal(f.row().attempt, 1);
+  upsertDocument({ ...f.source, id: 'retry-new', fileName: '新增.pdf', relPath: OUR_EVIDENCE_FOLDER + '/新增.pdf' });
+  const retry = await f.post({ retryConfirmed: true });
+  assert.equal(retry.statusCode, 200, retry.body);
+  assert.equal(retry.json().entries.length, 1);
+  assert.equal(f.row().attempt, 2);
+  assert.equal(f.files().length, 1);
+  assert.equal(f.records().length, 1);
+});
+
+test('证据并发请求只渲染一次，发布前已记录路径、登记号与摘要，发布后登记失败须核对', async t => {
+  const f = await operationFixture('登记中断');
+  const real = fs.linkSync;
+  let links = 0;
+  let planned: ReturnType<typeof f.row> | undefined;
+  t.mock.method(fs, 'linkSync', (from: string, to: string) => {
+    if (to.startsWith(f.folder)) { links++; planned = f.row(); }
+    real(from, to);
+  });
+  const db = getDb();
+  db.exec(`CREATE TEMP TRIGGER fail_receipt BEFORE UPDATE OF state ON ux_evidence_operations
+    WHEN NEW.state='committed' BEGIN SELECT RAISE(ABORT,'模拟登记失败'); END`);
+  try {
+    const results = await Promise.all([f.post(), f.post()]);
+    assert.ok(results.some(r => r.statusCode === 409 && r.json().code === 'OPERATION_IN_PROGRESS'));
+    assert.ok(results.some(r => r.json().code === 'OPERATION_RESULT_UNKNOWN'));
+  } finally { db.exec('DROP TRIGGER fail_receipt'); }
+  assert.equal(links, 1);
+  assert.ok(planned?.document_id);
+  assert.equal(planned.state, 'publishing');
+  assert.equal(planned.receipt_json, null);
+  const content = fs.readFileSync(path.join(f.rootPath, String(planned.rel_path)));
+  assert.equal(content.length, planned.size_bytes);
+  assert.equal(crypto.createHash('sha256').update(content).digest('hex'), planned.sha256);
+  assert.equal(f.records().length, 0);
+  assert.equal(getDocumentPages(String(planned.document_id)).length, 0);
+  for (const state of ['unknown','publishing']) {
+    db.prepare('UPDATE ux_evidence_operations SET state=? WHERE operation_id=?').run(state, f.operationId);
+    const check = (await f.query()).json();
+    assert.equal(check.state, 'unknown');
+    assert.equal(check.canRetry, false);
+    assert.equal(check.artifactState, 'unknown');
+    assert.ok(check.message);
+    assert.equal((await f.post({ retryConfirmed: true })).statusCode, 409);
+    assert.equal(f.files().length, 1);
+  }
+});
+
+test('中断查询只在登记、原号、页文本与文件校验全部相符时认定成功，查询不改库', async () => {
+  const f = await operationFixture('只读核查');
+  const first = await f.post();
+  const { receipt } = first.json();
+  const db = getDb();
+  db.prepare("UPDATE ux_evidence_operations SET state='publishing',receipt_json=NULL WHERE operation_id=?").run(f.operationId);
+  const verified = (await f.query()).json();
+  assert.equal(verified.state, 'committed');
+  assert.deepEqual(verified.receipt, receipt);
+  assert.equal(f.row().state, 'publishing');
+  db.prepare("UPDATE document_pages SET text='错误页' WHERE doc_id=?").run(receipt.documentId);
+  const bad = (await f.query()).json();
+  assert.equal(bad.state, 'unknown');
+  assert.equal(bad.canRetry, false);
+  assert.equal((await f.post({ retryConfirmed: true })).statusCode, 409);
+  assert.equal(f.files().length, 1);
+});
+
+test('不支持排他发布与目标抢占均不覆盖既有文件，不遗留临时文件', async t => {
+  const f = await operationFixture('排他发布');
+  const mock = t.mock.method(fs, 'linkSync', (_from: string, to: string) => {
+    fs.writeFileSync(to, '他人文件', { flag: 'wx' });
+    throw Object.assign(new Error('文件冲突'), { code: 'EEXIST' });
+  });
+  const failed = await f.post();
+  assert.equal(failed.statusCode, 409, failed.body);
+  assert.equal(f.files().length, 1);
+  assert.equal(fs.readFileSync(path.join(f.folder, f.files()[0]), 'utf8'), '他人文件');
+  assert.equal(f.records().length, 0);
+  mock.mock.restore();
+  const other = await operationFixture('无排他支持');
+  t.mock.method(fs, 'linkSync', () => { throw Object.assign(new Error('不支持'), { code: 'ENOTSUP' }); });
+  const unavailable = await other.post();
+  assert.equal(unavailable.statusCode, 503);
+  assert.equal(unavailable.json().code, 'EXCLUSIVE_PUBLISH_UNSUPPORTED');
+  assert.equal(other.files().length, 0);
+  assert.equal(other.records().length, 0);
+  assert.equal(other.row().state, 'not_applied');
+});
+
+test('核实未见旧操作时禁止带重试标记首发，渲染中原件变化也不得写盘', async t => {
+  const f = await operationFixture('原件再次变更');
+  const unseen = await f.post({ retryConfirmed: true });
+  assert.equal(unseen.statusCode, 404);
+  assert.equal(unseen.json().code, 'OPERATION_NOT_FOUND');
+  assert.equal(f.row(), undefined);
+  const render = Packer.toBuffer.bind(Packer);
+  t.mock.method(Packer, 'toBuffer', async (...args: Parameters<typeof render>) => {
+    const bytes = await render(...args);
+    fs.writeFileSync(path.join(f.rootPath, f.source.relPath), Buffer.alloc(f.source.sizeBytes, 1));
+    return bytes;
+  });
+  const response = await f.post({ sourceVersions: [{ docId: f.source.id, sha256: f.source.sha256 }] });
+  assert.equal(response.statusCode, 409);
+  assert.equal(response.json().code, 'SOURCE_VERSION_MISMATCH');
+  assert.equal(f.row().state, 'not_applied');
+  assert.equal(f.files().length + f.records().length, 0);
+});
+
+test('旧版已提交的原始摘要仍可回放，同号异案和改参数都拒绝', async () => {
+  const f = await operationFixture('历史生成回执');
+  const initial = await f.post();
+  assert.equal(initial.statusCode, 200);
+  const { document, entries, receipt } = initial.json();
+  const oldHash = crypto.createHash('sha256').update(JSON.stringify({
+    caseId: f.caseId, title: null, entries: null, documentIds: null, sourceVersions: null
+  })).digest('hex');
+  getDb().prepare('UPDATE ux_evidence_operations SET request_hash=?,receipt_json=?,source_snapshot_json=? WHERE operation_id=?')
+    .run(oldHash, JSON.stringify({ result: { document, entries }, receipt }), '{}', f.operationId);
+  const replay = await f.post();
+  assert.equal(replay.statusCode, 200, replay.body);
+  assert.equal(replay.json().replayed, true);
+  assert.deepEqual(replay.json().receipt, receipt);
+  assert.equal((await f.post({ title: '另一份' })).statusCode, 409);
+  const { preflightEvidenceOperation } = await import('../modules/caseAnalysis/evidenceOperations.js');
+  assert.throws(() => preflightEvidenceOperation('different', { operationId: f.operationId }, String(f.row().scope_id)),
+    { statusCode: 409, code: 'OPERATION_CONFLICT' });
+  assert.equal(f.files().length, 1);
+});
+
+test('登记语句静默跳过页内容时也不能发放成功回执，文件须待核实', async () => {
+  const f = await operationFixture('页文本缺失');
+  const db = getDb();
+  db.exec('CREATE TEMP TRIGGER skip_page BEFORE INSERT ON document_pages BEGIN SELECT RAISE(IGNORE); END');
+  try {
+    const first = await f.post();
+    assert.equal(first.statusCode, 409);
+    assert.equal(first.json().code, 'OPERATION_RESULT_UNKNOWN');
+  } finally { db.exec('DROP TRIGGER skip_page'); }
+  assert.equal(f.files().length, 1);
+  assert.equal(f.records().length, 0);
+  assert.equal(f.row().receipt_json, null);
+  const check = (await f.query()).json();
+  assert.equal(check.state, 'unknown');
+  assert.equal(check.canRetry, false);
+  assert.equal((await f.post({ retryConfirmed: true })).statusCode, 409);
+  assert.equal(f.files().length, 1);
+});

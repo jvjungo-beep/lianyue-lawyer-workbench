@@ -1556,6 +1556,8 @@ export function closeDb(): void {
   dbInstance = null;
 }
 
+import { takeMigrationPreparation } from './dbMigrations.js';
+
 export function ensureWorkbenchUxSchema(): void {
   const db = getDb();
   const required = [
@@ -1565,24 +1567,16 @@ export function ensureWorkbenchUxSchema(): void {
   ];
   const existing = new Set(db.prepare(`SELECT name FROM sqlite_master
     WHERE (type='table' AND name GLOB 'ux_*') OR (type='index' AND name GLOB 'idx_ux_*')`).all().map(row => row.name));
-  if (required.every(name => existing.has(name))) return;
-  // getDb 的旧版结构预检已经备份时只复用一次。部分升级的库即使没有案件也须保护。
-  const hasPriorBackup = workbenchUxBackupCreatedForCurrentDb;
+  const prepared = takeMigrationPreparation(db) || workbenchUxBackupCreatedForCurrentDb;
   workbenchUxBackupCreatedForCurrentDb = false;
-  if (!hasPriorBackup) {
-    const businessTables = ['cases','documents','case_logs','deadlines','standalone_todos','chat_messages',
-      'task_runs','agent_approvals','intake_commit_operations','daily_case_log_batches','case_dismissals'];
-    const hasData = existing.size > 0 || businessTables.some(table =>
-      db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)
-      && db.prepare(`SELECT 1 FROM "${table}" LIMIT 1`).get());
-    if (hasData) {
-      try {
-        createConsistentSqliteBackup(db, path.join(runtimeConfig.caseStorageRoot, '.litigation-harness.db'));
-      } catch (error) {
-        // 启动失败不可继续复用 getDb 的半初始化连接。
-        closeDb();
-        throw new Error('UX 侧表升级前备份失败，已中止启动', { cause: error });
-      }
+  if (required.every(name => existing.has(name))) return;
+  // 保护所有已存在的库，包括没有案件、仅有律师等其他数据或仅缺一个索引的情形。
+  if (!prepared) {
+    try {
+      createConsistentSqliteBackup(db, path.join(runtimeConfig.caseStorageRoot, '.litigation-harness.db'));
+    } catch (error) {
+      closeDb();
+      throw new Error('UX 侧表升级前备份失败，已中止启动', { cause: error });
     }
   }
   db.exec('BEGIN IMMEDIATE');
@@ -1632,7 +1626,8 @@ export function ensureWorkbenchUxSchema(): void {
     `);
     db.exec('COMMIT');
   } catch (error) {
-    db.exec('ROLLBACK');
+    if (db.isTransaction) db.exec('ROLLBACK');
+    closeDb();
     throw error;
   }
 }

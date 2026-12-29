@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { AgentApprovalItem, DeadlineRecord } from '@litigation/shared';
 import type { AgentApprovalRow } from '../../agentApprovals.js';
 import { getCaseRow, getDb, getDocument, listCaseDismissals } from '../../db.js';
-import { computeSha256, resolveSafeCasePath } from '../../caseManager.js';
+import { readSafeCaseFile } from '../../caseFiles.js';
 import { previewCaseDismissalImpact } from '../../caseDismissalService.js';
 import { listStandaloneContractReviewCases } from '../../contractReviewCleanup.js';
 import { readCaseIdentityMarker } from '../../caseIdentityMarker.js';
@@ -24,6 +24,7 @@ export interface ApprovalTarget {
   title: string;
   date?: string;
   relPath?: string;
+  fileIdentity?: string;
   version: string;
   impact: string;
 }
@@ -46,9 +47,16 @@ function digest(row: AgentApprovalRow, scope: string | null, targets: ApprovalTa
   return hash([row.id, row.tool, row.session_kind, row.session_key, row.risk, row.fingerprint, row.args_json, scope, targets]);
 }
 
-function safe(value: string, max = 120) {
-  if (localPath.test(value) || /(?:bearer\s|(?:token|secret|cookie|password|api[_-]?key)\s*[:=]|sk-[\w-]{8})/i.test(value)) return '（敏感信息已隐藏）';
+export function safeApprovalText(value: string, max = 120) {
+  if (path.isAbsolute(value) || localPath.test(value) || /(?:bearer\s|(?:token|secret|cookie|password|api[_-]?key)\s*[:=]|sk-[\w-]{8})/i.test(value)) return '（敏感信息已隐藏）';
   return value.length <= max ? value : value.slice(0, max) + '…';
+}
+
+const safe = safeApprovalText;
+
+// 不向审批页暴露绝对路径。即便内容相同，更换实际文件或根目录也须重新核对。
+export function approvalFileIdentity(file: ReturnType<typeof readSafeCaseFile>): string {
+  return hash([file.absPath.normalize('NFC'), file.stat.dev, file.stat.ino, file.stat.birthtimeMs]);
 }
 
 function caseFields(caseId: string) {
@@ -92,12 +100,12 @@ function resolve(tool: string, key: string, input: Args): ApprovalTarget[] {
     if (!doc || !doc.sha256 || (key && doc.caseId !== key) || (caseId && doc.caseId !== caseId)
       || path.isAbsolute(doc.relPath) || doc.relPath.split(/[\\/]/).includes('..')) return [];
     const owner = getCaseRow(doc.caseId);
-    if (!owner) return [];
-    const file = resolveSafeCasePath(owner.rootPath, doc.relPath);
-    const stat = fs.lstatSync(file);
-    if (!stat.isFile() || stat.size !== doc.sizeBytes || computeSha256(fs.readFileSync(file)) !== doc.sha256) return [];
+    if (!owner || owner.profile.excluded || safe(doc.relPath, 512) !== doc.relPath || path.basename(doc.relPath) !== doc.fileName) return [];
+    const file = readSafeCaseFile(owner.rootPath, doc.relPath);
+    const { stat, sourceSha } = file;
+    if (stat.size !== doc.sizeBytes || sourceSha !== doc.sha256) return [];
     return [{ kind: 'document', id: doc.id, ...caseFields(doc.caseId), title: safe(doc.fileName), relPath: safe(doc.relPath, 512),
-      version: doc.sha256, impact: `移至本案回收站（${doc.sizeBytes} 字节）` }];
+      fileIdentity: approvalFileIdentity(file), version: doc.sha256, impact: `移至本案回收站（${doc.sizeBytes} 字节）` }];
   }
   if (tool === 'delete_deadline' && typeof input.deadlineId === 'string' && !input.deadlineId.startsWith('shared-')) {
     const d = getDeadline(input.deadlineId);
@@ -182,7 +190,14 @@ function resolve(tool: string, key: string, input: Args): ApprovalTarget[] {
 }
 
 function resolveTargets(tool: string, key: string, args: unknown): ApprovalTarget[] {
-  try { return resolve(tool, key, args as Args); } catch { return []; }
+  try {
+    const targets = resolve(tool, key, args as Args);
+    // 隐藏后无法辨认的对象一律不得签发凭证，批量也不展示可执行的部分清单。
+    if (targets.some(t => !t.title.trim() || !t.version || (t.caseId && !t.caseName)
+      || Object.values(t).some(value => typeof value === 'string'
+        && (value.includes('敏感信息已隐藏') || safe(value, value.length) !== value)))) return [];
+    return targets;
+  } catch { return []; }
 }
 
 export function freezeApprovalTargets(approvalId: string, tool: string, sessionKey: string, args: unknown): void {
@@ -217,7 +232,8 @@ function snapshot(row: AgentApprovalRow) {
 
 export function publicApproval(row: AgentApprovalRow): AgentApprovalItem {
   const { saved, targets } = snapshot(row);
-  const executionState = saved?.execution_state ?? (row.status === 'approved' ? (row.result_json ? 'committed' : 'unknown') : 'unclaimed');
+  const executionState = row.status === 'approved' && !row.result_json && saved?.execution_state !== 'executing'
+    ? 'unknown' : saved?.execution_state ?? (row.status === 'approved' ? 'committed' : 'unclaimed');
   const first = targets[0];
   const summary = first ? [first.caseName, first.title, '共 ' + targets.length + ' 项'].filter(Boolean).join(' · ') : '无法核实对象，只能拒绝或人工核查';
   return { id: row.id, tool: row.tool, status: row.status, risk: row.risk, session_kind: row.session_kind,
@@ -241,7 +257,8 @@ function currentReview(approvalId: string, scopeId: string) {
 }
 
 export function getApprovalTargetReview(approvalId: string, scopeId: string) {
-  const review = currentReview(approvalId, scopeId);
+  const resolved = currentReview(approvalId, scopeId);
+  const review = { ...resolved, targets: resolved.targets.map(({ fileIdentity, ...visible }) => visible) };
   if (!review.canApprove) return { ...review, confirmationToken: undefined, expiresAt: undefined };
   for (const [key, token] of confirmationTokens) if (token.expiresAt <= Date.now()) confirmationTokens.delete(key);
   const confirmationToken = crypto.randomBytes(32).toString('base64url');

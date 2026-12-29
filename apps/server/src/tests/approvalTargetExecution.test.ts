@@ -171,6 +171,27 @@ test('同名异案文件按案与磁盘 SHA 区分，替换、失踪均零删除
     assert.equal((await card.view()).canApprove, false);
   }
   assert.equal(fs.readFileSync(a.file, 'utf8'), '新稿');
+
+  const moved = make('原件被同内容副本替换');
+  const proposed = await app.inject({ method: 'DELETE', url: '/api/documents/' + moved.id, headers: agent });
+  const original = await openReview(proposed.json().approvalId);
+  fs.renameSync(moved.file, moved.file + '.old');
+  fs.copyFileSync(moved.file + '.old', moved.file);
+  assert.equal((await original.approve()).statusCode, 409);
+  assert.ok(getDocument(moved.id));
+  assert.equal(fs.readFileSync(moved.file, 'utf8'), '原稿');
+
+  const kept = make('文件移至本案回收站');
+  const request = await app.inject({ method: 'DELETE', url: '/api/documents/' + kept.id, headers: agent });
+  const card = await openReview(request.json().approvalId);
+  assert.equal((await card.approve()).statusCode, 200);
+  assert.equal(getDocument(kept.id), null);
+  assert.equal(fs.existsSync(kept.file), false);
+  const trash = path.join(kept.rootPath, '.litigation_index/trash');
+  assert.deepEqual(fs.readdirSync(trash), [kept.id + '_送达回证.txt']);
+  assert.equal(fs.readFileSync(path.join(trash, kept.id + '_送达回证.txt'), 'utf8'), '原稿');
+  assert.equal((await card.approve()).statusCode, 409);
+  assert.equal(fs.readdirSync(trash).length, 1);
 });
 
 test('并发同指纹只建一单，无法解析的工具不签发凭证，详情和列表不泄露会话与原参数', async () => {
@@ -189,4 +210,75 @@ test('并发同指纹只建一单，无法解析的工具不签发凭证，详�
     assert.ok(!listed.body.includes(secret));
     assert.ok(!JSON.stringify(review).includes(secret));
   }
+});
+
+test('待归口日志显示作者与日期，旧批次内容变化或已归口均不能执行', async () => {
+  const db = getDb();
+  const secret = '甲'.repeat(200);
+  db.prepare(`INSERT INTO daily_case_log_batches (id,operation_id,log_date,original_text,mode,author_name,created_at)
+    VALUES ('daily-review','op-daily','2026-12-29',?,'manual','合成作者','today')`).run(secret);
+  const add = db.prepare(`INSERT INTO daily_case_log_items (id,batch_id,position,content,candidates_json)
+    VALUES (?,'daily-review',?,?,'[]')`);
+  for (const [index, id] of ['daily-a','daily-b','daily-c'].entries()) {
+    add.run(id, index, '核实记录' + secret);
+    const url = '/api/case-logs/daily/daily-review/items/' + id;
+    const staticOnly = await app.inject({ method: 'DELETE', url, headers: { ...agent, 'x-litigation-direct-user': '1' } });
+    assert.equal(staticOnly.statusCode, 403);
+    const request = await app.inject({ method: 'DELETE', url, headers: agent });
+    assert.equal(request.json().code, 'APPROVAL_REQUIRED');
+    const card = await openReview(request.json().approvalId);
+    assert.equal(card.review.canApprove, true);
+    assert.equal(card.review.targets[0].date, '2026-12-29');
+    assert.match(card.review.targets[0].impact, /合成作者/);
+    assert.ok(!JSON.stringify(card.review).includes(secret));
+    if (index === 0) db.prepare("UPDATE daily_case_log_items SET content='已改稿' WHERE id=?").run(id);
+    if (index === 1) db.prepare(`INSERT INTO case_logs(id,case_name,log_date,content,source,daily_item_id,created_at)
+      VALUES ('assigned','已归口案','2026-12-29','已分配','daily',?,'today')`).run(id);
+    const result = await card.approve();
+    assert.equal(result.statusCode, index === 2 ? 200 : 409, result.body);
+    assert.equal(!!db.prepare('SELECT id FROM daily_case_log_items WHERE id=?').get(id), index !== 2);
+  }
+});
+
+test('受限审批在列表、详情、决定和任务概览按同一分区隔离', async () => {
+  const { id, d } = await proposeDeadline();
+  const { headers, review, approve } = await openReview(id);
+  const { privateScopeForRequest } = await import('../modules/system/privateScope.js');
+  const scope = privateScopeForRequest({ headers })!;
+  const db = getDb();
+  db.prepare(`INSERT INTO ux_task_context(task_id,scope_id,case_id,channel,request_hash,phase)
+    VALUES ('restricted',?,?,'assistant','hash','done')`).run(scope.scopeId, d.caseId);
+  db.prepare("INSERT INTO ux_task_approvals VALUES('restricted',?)").run(id);
+  const other = { ...headers, 'x-litigation-work-author': 'other' };
+  for (const auth of [headers, other]) {
+    const allowed = auth === headers;
+    const list = await app.inject({ url: '/api/agent-approvals?status=pending', headers: auth });
+    const overview = await app.inject({ url: '/api/tasks/overview?bucket=pendingApprovals', headers: auth });
+    assert.equal(overview.statusCode, 200, overview.body);
+    assert.equal(overview.json().counts.pendingApprovals, list.json().pendingCount);
+    assert.equal(list.json().approvals.some((item: any) => item.id === id), allowed);
+    assert.equal(overview.json().approvals.some((item: any) => item.approvalId === id), allowed);
+  }
+  const url = '/api/agent-approvals/' + id;
+  assert.equal((await app.inject({ url, headers: other })).statusCode, 404);
+  for (const action of ['approve', 'reject']) {
+    const denied = await app.inject({ method: 'POST', url: url + '/' + action, headers: other,
+      payload: { confirmed: true, targetDigest: review.targetDigest, confirmationToken: review.confirmationToken } });
+    assert.equal(denied.statusCode, 404);
+  }
+  assert.ok(getDeadline(d.id));
+  assert.equal((await approve()).statusCode, 200);
+});
+
+test('过期核对凭证零副作用，重新核对后方可执行', async t => {
+  const { id, d } = await proposeDeadline();
+  const card = await openReview(id);
+  const now = Date.now();
+  const clock = t.mock.method(Date, 'now', () => now + 121_000);
+  const expired = await card.approve();
+  assert.equal(expired.statusCode, 409);
+  assert.equal(expired.json().code, 'APPROVAL_EXPIRED');
+  assert.ok(getDeadline(d.id));
+  clock.mock.restore();
+  assert.equal((await card.approve(await card.view())).statusCode, 200);
 });

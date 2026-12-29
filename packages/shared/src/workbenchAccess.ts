@@ -8,8 +8,14 @@ export function requiresWorkbenchSession(method: string, url: string, direct: bo
     || /^\/api\/cases\/[^/]+\/export\/evidence-list\/operations\/[^/]+$/.test(path)
     || /^\/api\/cases\/create-operations\/[^/]+$/.test(path)
     || /^\/api\/cases\/[^/]+\/logs\/export-v2(?:\/timeline)?$/.test(path)) return true;
-  return direct && (
-    (method === 'DELETE' && /^\/api\/(?:deadlines|documents|standalone-todos)\/[^/]+$/.test(path))
-    || (method === 'POST' && /^\/api\/cases\/[^/]+\/todos-logs\/delete$/.test(path))
+  if (!direct) return false;
+  // 与 withAgentApproval 的所有人工分支对应，包括旧版日志、移出和身份变更入口。
+  if (method === 'DELETE') return /^\/api\/(?:deadlines|documents|standalone-todos|cases)\/[^/]+$/.test(path)
+    || /^\/api\/cases\/[^/]+\/logs\/[^/]+$/.test(path)
+    || /^\/api\/case-logs\/daily\/[^/]+\/items\/[^/]+$/.test(path);
+  return method === 'POST' && (
+    /^\/api\/cases\/[^/]+\/(?:todos-logs\/delete|dismiss|exclude|export\/evidence-list)$/.test(path)
+    || /^\/api\/case-dismissals\/(?:restore|remove)$/.test(path)
+    || ['/api/cases/contract-review/cleanup', '/api/case-audit/bulk-dismiss', '/api/cases/identity/resolve-duplicate'].includes(path)
   );
 }

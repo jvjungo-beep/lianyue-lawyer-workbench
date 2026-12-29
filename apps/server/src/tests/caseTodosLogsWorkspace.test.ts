@@ -502,3 +502,58 @@ test('人工逐项确认，同一庭期两行重叠目标只删一次，缺少�
   assert.deepEqual(ok.json().deletedDeadlineIds.sort(), ids.map(t => t.id).sort());
   assert.equal(listDeadlines(caseAId).length, 0);
 });
+
+test('代理批量删除同号异参拒绝，获准后同号及原载荷只回放已核实的 ID', async () => {
+  const first = createDeadline({ caseId: caseAId, eventType: '其他', title: '第一项', eventDate: '2026-12-28' });
+  const other = createDeadline({ caseId: caseAId, eventType: '其他', title: '保留', eventDate: '2026-12-29' });
+  const post = (target = first) => app.inject({ method: 'POST', url: `/api/cases/${caseAId}/todos-logs/delete`, headers: AGENT_HEADERS,
+    payload: { operationId: 'stable-batch', deadlineTargets: [{ deadlineId: target.id, expectedUpdatedAt: target.updatedAt }] } });
+  const pending = await post();
+  assert.equal(pending.json().code, 'APPROVAL_REQUIRED');
+  assert.equal((await post(other)).json().code, 'OPERATION_CONFLICT');
+  const approved = await approveWithReview(app, pending.json().approvalId);
+  assert.equal(approved.statusCode, 200, approved.body);
+  const replay = await post();
+  assert.equal(replay.statusCode, 200, replay.body);
+  assert.deepEqual(replay.json(), approved.json().result);
+  assert.deepEqual(replay.json().deletedDeadlineIds, [first.id]);
+  assert.deepEqual(listDeadlines(caseAId).map(d => d.id), [other.id]);
+  assert.equal(listAgentApprovals().length, 1);
+});
+
+test('代理批量审批冻结后新增同庭期、缺失、跨案的目标均整批阻止', async () => {
+  const db = getDb();
+  for (const [i, change] of ['new','missing','moved'].entries()) {
+    const create = (title: string) => createDeadline({ caseId: caseAId, eventType: '其他', title, eventDate: '2026-12-2' + i, eventTime: '10:00' });
+    const a = create('受保护项'), b = create('另一项');
+    db.prepare("UPDATE deadlines SET event_type='开 庭' WHERE id=?").run(b.id);
+    const proposal = await app.inject({ method: 'POST', url: `/api/cases/${caseAId}/todos-logs/delete`, headers: AGENT_HEADERS,
+      payload: { deadlineIds: [a.id, b.id] } });
+    const headers = await bootstrapTestWorkbenchSession(app);
+    const url = '/api/agent-approvals/' + proposal.json().approvalId;
+    const card = (await app.inject({ url, headers })).json();
+    assert.equal(card.canApprove, true);
+    if (change === 'new') db.prepare("UPDATE deadlines SET event_type='开庭' WHERE id=?").run(create('新增同庭期').id);
+    if (change === 'missing') db.prepare("UPDATE deadlines SET deleted_at='gone' WHERE id=?").run(b.id);
+    if (change === 'moved') db.prepare('UPDATE deadlines SET case_id=? WHERE id=?').run(caseBId,b.id);
+    const approve = await app.inject({ method: 'POST', url: url + '/approve', headers,
+      payload: { confirmed: true, targetDigest: card.targetDigest, confirmationToken: card.confirmationToken } });
+    assert.equal(approve.statusCode, 409);
+    assert.equal(approve.json().code, 'TARGET_CHANGED');
+    assert.equal(db.prepare('SELECT deleted_at FROM deadlines WHERE id=?').get(a.id)?.deleted_at, null);
+  }
+});
+
+test('删除服务拒绝伪造或仅待审批的审批号，即使提供完整所见版本也不得删除', async () => {
+  const { executeDeleteCaseTodosLogs } = await import('../caseTodosLogsBatchService.js');
+  const d = createDeadline({ caseId: caseAId, eventType: '举证', title: '核对版本', eventDate: '2026-12-25' });
+  const pending = await app.inject({
+    method: 'POST', url: '/api/cases/' + caseAId + '/todos-logs/delete', headers: AGENT_HEADERS, payload: { deadlineIds: [d.id] }
+  });
+  assert.equal(pending.statusCode, 409);
+  const args = JSON.parse(listAgentApprovals('pending')[0].args_json);
+  for (const agentApprovalId of ['fake-approval', pending.json().approvalId]) {
+    assert.throws(() => executeDeleteCaseTodosLogs({ ...args, agentApprovalId }), { code: 'CONFIRMATION_REQUIRED' });
+    assert.equal(listDeadlines(caseAId).filter(item => item.id === d.id).length, 1);
+  }
+});

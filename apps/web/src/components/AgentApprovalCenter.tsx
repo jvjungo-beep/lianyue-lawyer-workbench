@@ -12,9 +12,9 @@ function timeLabel(iso: string): string {
   return Number.isNaN(date.getTime()) ? iso : date.toLocaleString('zh-CN', { hour12: false });
 }
 
-export function AgentApprovalCenter() {
+export function AgentApprovalCenter({ activeCaseId }: { activeCaseId?: string }) {
   const author = useWorkAuthor();
-  return <Center key={author?.id || 'unattributed'} />;
+  return <Center key={JSON.stringify([author?.id || 'unattributed', activeCaseId])} />;
 }
 
 function Center() {

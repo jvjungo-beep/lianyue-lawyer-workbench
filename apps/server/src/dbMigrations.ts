@@ -160,6 +160,13 @@ export function createConsistentSqliteBackup(db: DatabaseSync, dbPath: string, c
   return backup;
 }
 
+// getDb 只在空库或本轮已有前置备份时传入 backupBeforeMigrate=false。
+// 连接级标记只供紧随其后的 UX 初始化消费一次，不能跳过后续单独缺表或缺索引升级。
+const preparedConnections = new WeakSet<DatabaseSync>();
+export function takeMigrationPreparation(db: DatabaseSync): boolean {
+  return preparedConnections.delete(db);
+}
+
 /**
  * 执行编号 SQL 增量迁移。
  *
@@ -193,6 +200,7 @@ export function runDbMigrations(db: DatabaseSync, options: RunDbMigrationsOption
   }
 
   const pending = pendingFiles.map((item) => item.version);
+  if (!dryRun && options.dbPath && options.backupBeforeMigrate === false) preparedConnections.add(db);
   if (dryRun || pendingFiles.length === 0) {
     return {
       dryRun,
@@ -208,7 +216,8 @@ export function runDbMigrations(db: DatabaseSync, options: RunDbMigrationsOption
   if (shouldBackup && options.dbPath && options.dbPath !== ':memory:') {
     const resolvedDbPath = path.resolve(options.dbPath);
     if (fs.existsSync(resolvedDbPath) && fs.statSync(resolvedDbPath).size > 0) {
-      backupPath = createPreMigrationBackup(db, resolvedDbPath, options.backupDir);
+      backupPath = createConsistentSqliteBackup(db, resolvedDbPath, options.backupDir);
+      preparedConnections.add(db);
     }
   }
 

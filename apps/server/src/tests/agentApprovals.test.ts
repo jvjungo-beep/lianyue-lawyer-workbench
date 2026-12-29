@@ -156,16 +156,22 @@ test('路由集成：agent 通道删除案件需审批，批准后删除；人�
   // 人工直连：同样必须带确认 + 影响清单摘要
   const second = createNewCase({ caseName: '人工直连删除案' });
   const secondImpact = await app.inject({ method: 'GET', url: `/api/cases/${second.profile.caseId}/dismiss-impact`, headers: workbenchHeaders });
+  const staticOnly = await app.inject({ method: 'DELETE', url: `/api/cases/${second.profile.caseId}`,
+    headers: { ...workbenchHeaders, 'x-litigation-direct-user': '1' },
+    payload: { confirmed: true, impactDigest: secondImpact.json().digest } });
+  assert.equal(staticOnly.statusCode, 403);
+  assert.equal(staticOnly.json().code, 'WORKBENCH_SESSION_REQUIRED');
+  const directHeaders = { ...await bootstrapTestWorkbenchSession(app), 'x-litigation-direct-user': '1' };
   const directUnconfirmed = await app.inject({
     method: 'DELETE',
     url: `/api/cases/${second.profile.caseId}`,
-    headers: { ...workbenchHeaders, 'x-litigation-direct-user': '1' }
+    headers: directHeaders
   });
   assert.equal(directUnconfirmed.statusCode, 409);
   const direct = await app.inject({
     method: 'DELETE',
     url: `/api/cases/${second.profile.caseId}`,
-    headers: { ...workbenchHeaders, 'x-litigation-direct-user': '1' },
+    headers: directHeaders,
     payload: { confirmed: true, impactDigest: secondImpact.json().digest }
   });
   assert.equal(direct.statusCode, 200);

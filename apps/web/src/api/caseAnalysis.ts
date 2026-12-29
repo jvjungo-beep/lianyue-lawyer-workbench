@@ -149,14 +149,15 @@ export const caseAnalysisApi = {
       { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) }
     ),
 
-  generateEvidenceList: (caseId: string, documentIds?: string[], operationId?: string, sourceVersions?: Array<{ docId: string; sha256: string }>) => req<{
+  generateEvidenceList: (caseId: string, documentIds?: string[], operationId?: string, sourceVersions?: Array<{ docId: string; sha256: string }>, retryConfirmed?: boolean) => req<{
     document: CaseDocument; entries: unknown[]; operationId?: string; state: 'committed'; replayed?: boolean;
     receipt: { caseId: string; documentId: string; relPath: string; sha256: string; sizeBytes: number; entryCount: number };
   }>(`/api/cases/${encodeURIComponent(caseId)}/export/evidence-list`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ documentIds, operationId, sourceVersions })
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ documentIds, operationId, sourceVersions, ...(retryConfirmed === true ? { retryConfirmed } : {}) })
   }),
   getEvidenceListOperation: (caseId: string, operationId: string) => req<{
-    operationId: string; caseId: string; state: string; canRetry: boolean; artifactState?: string; errorCode?: string;
+    operationId: string; caseId: string; state: string; canRetry: boolean; artifactState?: 'available' | 'changed' | 'missing' | 'unknown';
+    attempt?: number; errorCode?: string; message?: string; relPath?: string;
     receipt?: { caseId: string; documentId: string; relPath: string; sha256: string; sizeBytes: number; entryCount: number };
   }>(`/api/cases/${encodeURIComponent(caseId)}/export/evidence-list/operations/${encodeURIComponent(operationId)}`),
 

@@ -49,7 +49,7 @@ function Review({ approvalId, caseId, decidedBy, owner, onDecided }: Props & { o
       if (action === 'review') {
         const fresh = await api.getAgentApproval(approvalId);
         if (!active.current || owner !== commandDraftOwnerKey()) return;
-        if (fresh.approval.id !== approvalId || (caseId && fresh.targets.some(t => t.caseId && t.caseId !== caseId))) {
+        if (fresh.approval.id !== approvalId || (caseId && fresh.targets.some(t => t.caseId !== caseId))) {
           throw new Error('审批对象与当前案件不一致，请回审批中心核查');
         }
         setReview(fresh);

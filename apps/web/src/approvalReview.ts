@@ -11,7 +11,7 @@ const actions: Record<string, string> = {
   resolve_duplicate_case_identity: '处理重复案件标识'
 };
 export function approvalAction(tool: string) {
-  return actions[tool] || '待人工核查的操作';
+  return Object.hasOwn(actions, tool) ? actions[tool] : '待人工核查的操作';
 }
 
 export function confirmationLabel({ approval, targets }: ApprovalReview) {
@@ -26,10 +26,34 @@ export function confirmationLabel({ approval, targets }: ApprovalReview) {
   return `确认${approvalAction(approval.tool)}（${targets.length} 项）`;
 }
 
+const allowedKinds: Record<string, string[]> = {
+  delete_document: ['document'], delete_deadline: ['deadline'], delete_case_log: ['case_log'],
+  delete_daily_case_log_item: ['daily_log_item'], delete_standalone_todo: ['standalone_todo'],
+  delete_case_todos_logs: ['deadline', 'case_log'], delete_case: ['case'], dismiss_case: ['case'],
+  bulk_dismiss_cases: ['case'], cleanup_contract_review_cases: ['case'], set_case_excluded: ['case'],
+  restore_case_dismissal: ['dismissal'], remove_case_dismissal: ['dismissal'], resolve_duplicate_case_identity: ['identity']
+};
+
+function visible(value: unknown): value is string {
+  return typeof value === 'string' && !!value.trim() && !value.includes('敏感信息已隐藏');
+}
+
 export function canConfirmApproval(review: ApprovalReview, id: string, now: number) {
-  return review.approval.id === id && review.approval.status === 'pending'
-    && !!actions[review.approval.tool] && !!review.canApprove && !!review.confirmationToken && !!review.targetDigest
-    && Date.parse(review.expiresAt || '') > now && review.targets.length > 0
-    && review.targets.every(t => !!(t.id && t.version && t.title && t.impact && t.kind)
-      && (!t.caseId || !!t.caseName) && (t.kind !== 'document' || !!t.relPath));
+  const { approval, targets } = review;
+  if (approval.id !== id || approval.status !== 'pending' || !Object.hasOwn(allowedKinds, approval.tool)
+    || review.canApprove !== true || !visible(review.confirmationToken) || !visible(review.targetDigest)
+    || !(Date.parse(review.expiresAt || '') > now) || !targets?.length) return false;
+  const seen = new Set<string>();
+  return targets.every(t => {
+    if (!t || !allowedKinds[approval.tool].includes(t.kind) || ![t.id, t.version, t.title, t.impact].every(visible)) return false;
+    const key = t.kind + ':' + t.id;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    if (['case', 'deadline', 'case_log', 'document'].includes(t.kind) && !visible(t.caseId)) return false;
+    if (t.caseId && !visible(t.caseName)) return false;
+    if (['deadline', 'case_log'].includes(t.kind) && t.caseId !== targets[0].caseId) return false;
+    if (t.kind === 'document' && (!visible(t.relPath) || /^(?:[\\/]|[A-Za-z]:)/.test(t.relPath)
+      || t.relPath.split(/[\\/]/).includes('..'))) return false;
+    return true;
+  });
 }

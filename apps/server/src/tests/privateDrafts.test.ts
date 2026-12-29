@@ -82,3 +82,86 @@ test('HTTP 草稿列表仅含本分区的活动摘要，多向导并存，同版
     assert.equal((await app.inject({ url, headers: { ...headers, 'x-litigation-work-author': 'beta' } })).json().items.length, 0);
   } finally { await app.close(); }
 });
+
+test('同业务键保留唯一主稿，显式另存的冲突副本有独立标识和来源版本', () => {
+  const main = { ...base, draftId: 'main', subjectKey: JSON.stringify([['caseId','A']]), expectedVersion: 0 };
+  putPrivateDraft(main);
+  putPrivateDraft({ ...main, expectedVersion: 1, payload: { text: '主窗' } });
+  const other = { ...main, draftId: 'other', editorId: 'win2', payload: { text: '另窗' } };
+  assert.throws(() => putPrivateDraft(other), { code: 'DRAFT_CONFLICT' });
+  const saveCopy = () => putPrivateDraft({ ...other, conflictOf: { draftId: 'main', version: 1 } });
+  const copy = saveCopy();
+  assert.equal(copy.draftId, saveCopy().draftId);
+  assert.notEqual(copy.draftId, main.draftId);
+  assert.notEqual(copy.draftId, other.draftId);
+  assert.equal(JSON.parse(copy.subjectKey).sourceVersion, 1);
+  assert.equal(getPrivateDraft(main.scopeId, main.draftId)?.payload.text, '主窗');
+  assert.equal(getPrivateDraft(main.scopeId, copy.draftId)?.payload.text, '另窗');
+  assert.equal(getPrivateDraft('scope-else', copy.draftId), null);
+});
+
+test('同案异署名或线程的任务不能结清 AI 草稿，回查正确版本后才能结清', async () => {
+  const db = getDb();
+  const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
+  const caseId = createNewCase({ caseName: '独立分区' }).profile.caseId;
+  await closeAllCaseWatchers();
+  db.prepare("INSERT INTO task_runs(id,case_id,title,status,operation_id,created_at,updated_at) VALUES ('scoped-task',?,'测试','done','scoped-op','a','b')").run(caseId);
+  db.prepare(`INSERT INTO ux_task_context(task_id,scope_id,case_id,channel,thread_id,origin_tab,request_hash,phase)
+    VALUES ('scoped-task','other',?,'todos_logs','default','logs','hash','done')`).run(caseId);
+  const draft = { ...base, kind: 'logs-ai', subjectKey: JSON.stringify({ caseId, channel: 'todos_logs', threadId: 'original', originTab: 'logs' }),
+    operationId: 'scoped-op', draftId: 'private-card', expectedVersion: 0 };
+  putPrivateDraft(draft);
+  const settle = (expectedVersion: number) => settlePrivateDraft({ ...draft, action: 'submitted', expectedVersion });
+  assert.equal(settle(1).state, 'pending_verification');
+  db.prepare("UPDATE ux_task_context SET scope_id=? WHERE task_id='scoped-task'").run(base.scopeId);
+  assert.equal(settle(2).state, 'pending_verification');
+  db.exec("UPDATE ux_task_context SET thread_id='original' WHERE task_id='scoped-task'");
+  assert.equal(settle(3).state, 'submitted');
+});
+
+test('证据和办结回执必须有可核验的对象，空回执和异案正文不能结清', () => {
+  for (const kind of ['evidence-list', 'deadline-complete']) {
+    const op = 'invalid-receipt-' + kind;
+    const draft = { ...base, kind, operationId: op, draftId: op, expectedVersion: 0,
+      subjectKey: JSON.stringify({ caseId: 'case-a', deadlineId: 'deadline-a' }) };
+    putPrivateDraft(draft);
+    if (kind === 'evidence-list') {
+      getDb().prepare(`INSERT INTO ux_evidence_operations
+        (operation_id,scope_id,case_id,request_hash,source_snapshot_json,state,receipt_json,updated_at)
+        VALUES(?,?,'case-a','h','{}','committed','{}','now')`).run(op, draft.scopeId);
+    } else {
+      getDb().prepare(`INSERT INTO ux_deadline_completions
+        (operation_id,scope_id,case_id,deadline_id,expected_version,request_hash,state,receipt_json,updated_at)
+        VALUES(?,?,'case-a','deadline-a','1','h','committed',?,'now')`)
+        .run(op, draft.scopeId, JSON.stringify({ operationId: op, state: 'committed', completed: { id: 'deadline-a', caseId: 'case-b' } }));
+    }
+    assert.equal(settlePrivateDraft({ ...draft, action: 'submitted', expectedVersion: 1 }).state, 'pending_verification');
+    assert.deepEqual(getPrivateDraft(draft.scopeId, op)?.payload, base.payload);
+  }
+});
+
+test('真实办结和证据回执均可结清对应分区的原稿', async () => {
+  const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
+  const { createDeadline, flushLedgerRefresh } = await import('../workflowService.js');
+  const { completeDeadlineWithReceipt } = await import('../modules/caseManagement/deadlineCompletion.js');
+  const { executeEvidenceOperation } = await import('../modules/caseAnalysis/evidenceOperations.js');
+  const { exportEvidenceList } = await import('../docxExporter.js');
+  const owner = createNewCase({ caseName: '双回执案' });
+  const caseId = owner.profile.caseId;
+  const item = createDeadline({ caseId, title: '提交', eventDate: '2027-01-10', eventType: '其他' });
+  try {
+    for (const kind of ['deadline-complete','evidence-list']) {
+      const operationId = 'op-success-' + kind;
+      const draft = { ...base, kind, expectedVersion: 0, operationId, draftId: operationId,
+        subjectKey: JSON.stringify({ caseId, deadlineId: item.id }), state: 'pending_verification' as const };
+      putPrivateDraft(draft);
+      if (kind === 'deadline-complete') {
+        completeDeadlineWithReceipt(item.id, { operationId, expectedUpdatedAt: item.updatedAt });
+      } else {
+        await executeEvidenceOperation({ caseRow: owner, scopeId: draft.scopeId, input: { operationId, entries: [{ name: '回单' }] } },
+          (entries, id, verifySources) => exportEvidenceList({ ...owner, caseId, operationId: id, entries, verifySources }));
+      }
+      assert.equal(settlePrivateDraft({ ...draft, action: 'submitted', expectedVersion: 1 }).state, 'submitted');
+    }
+  } finally { await flushLedgerRefresh(); await closeAllCaseWatchers(); }
+});

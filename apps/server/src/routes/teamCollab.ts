@@ -31,9 +31,10 @@ import {
   recordDailyCaseLog,
   updateCaseLog
 } from '../caseLogService.js';
-import { applyCaseTodosLogsBatch, getCaseTodosAndLogsSnapshot, validateAndBuildDeleteSummary } from '../caseTodosLogsBatchService.js';
+import { applyCaseTodosLogsBatch, getCaseTodosAndLogsSnapshot, normalizedDeleteRequest, validateAndBuildDeleteSummary } from '../caseTodosLogsBatchService.js';
 import { exportCaseWorkLogs } from '../caseLogExporter.js';
 import { AgentApprovalError, withAgentApproval } from '../agentApprovals.js';
+import { safeApprovalText } from '../modules/system/approvalTargets.js';
 import { privateScopeForRequest } from '../modules/system/privateScope.js';
 import { stableOperationUuid } from '../modules/teamCollab/operationIds.js';
 import {
@@ -447,12 +448,37 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
       const caseId = req.params.caseId;
       const db = getDb();
       assertLocalCaseLogWritableV2(db, caseId);
-      const summary = validateAndBuildDeleteSummary(caseId, body);
-      const { deadlineIds, logIds, deadlineTargets, items } = summary;
+      const { deadlineIds, logIds } = normalizedDeleteRequest(caseId, body);
       const supplied = body.deadlineTargets || [];
       let logTargets = body.logTargets || [];
       let operationId = body.operationId?.trim();
       for (const id of logIds) assertLocalLogNotTakenOverV2(db, id);
+      // 先绑定原请求，不能因待办已经删除而丢失回执，或以同一批次号另建审批。
+      const intent = createHash('sha256').update(JSON.stringify({
+        caseId, deadlineIds, logIds, reason: body.reason,
+        deadlines: supplied.map(t => [t.deadlineId, t.expectedUpdatedAt]).sort(),
+        logs: logTargets.map(t => [t.logId, t.expectedRevision]).sort()
+      })).digest('hex');
+      if (!userDirect) {
+        const prior = db.prepare(`SELECT args_json FROM agent_approvals WHERE tool='delete_case_todos_logs'
+          AND session_key=? AND session_kind='mcp' AND json_valid(args_json)
+          AND ((? IS NOT NULL AND json_extract(args_json,'$.operationId')=?)
+            OR (? IS NULL AND json_extract(args_json,'$.derived')=1 AND json_extract(args_json,'$.intent')=? AND status='approved'))
+          ORDER BY created_at DESC LIMIT 1`).get(caseId, operationId ?? null, operationId ?? null, operationId ?? null, intent);
+        if (prior) {
+          const args = JSON.parse(String(prior.args_json));
+          if (args.intent !== intent) return reply.code(409).send({ code: 'OPERATION_CONFLICT', error: '批次操作号已绑定其他目标或版本' });
+          try {
+            return await withAgentApproval({ tool: 'delete_case_todos_logs', sessionKind: 'mcp', sessionKey: caseId, args });
+          } catch (error) {
+            if (!(error instanceof AgentApprovalError) || error.code !== 'APPROVAL_REQUIRED') throw error;
+            return reply.code(409).send({ code: error.code, approvalId: error.approvalId, risk: error.risk, error: error.message, items: args.items });
+          }
+        }
+      }
+      const summary = validateAndBuildDeleteSummary(caseId, body);
+      const deadlineTargets = summary.deadlineTargets;
+      const items = summary.items.map(item => ({ ...item, title: safeApprovalText(item.title, 48) }));
       if (userDirect) {
         if (supplied.length !== deadlineIds.length || (deadlineIds.length && body.confirmed !== true)
           || supplied.some(t => !t.targetDigest || !t.confirmationToken || !t.expectedUpdatedAt)) {
@@ -477,7 +503,7 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
           tool: 'delete_case_todos_logs',
           sessionKind: 'mcp',
           sessionKey: req.params.caseId,
-          args: { caseId, deadlineIds, deadlineTargets, logIds, logTargets, items, operationId,
+          args: { caseId, deadlineIds, deadlineTargets, logIds, logTargets, items, operationId, intent, derived: !body.operationId,
             ...(scope ? { directConfirmation: { scopeId: scope.scopeId, confirmed: body.confirmed === true, targets: supplied } } : {}),
             reason: body.reason
           },
@@ -494,7 +520,7 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
             approvalId: error.approvalId,
             risk: error.risk,
             error: error.message,
-            items: summary.items
+            items
           });
         }
         throw error;

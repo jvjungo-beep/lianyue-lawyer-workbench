@@ -273,7 +273,7 @@ export const casesAndDashboardApi = {
       body: JSON.stringify(payload)
     }),
   previewDeadlineDelete: (deadlineId: string, expectedUpdatedAt: string) =>
-    req<{ targets: Array<DeadlineRecord & { impact: string }>; targetDigest: string; confirmationToken: string; expiresAt: string }>(`/api/deadlines/${encodeURIComponent(deadlineId)}/delete-preview`, {
+    req<{ targets: Array<Pick<DeadlineRecord, 'id' | 'caseId' | 'title' | 'eventType' | 'eventDate' | 'eventTime' | 'status' | 'updatedAt' | 'sourceKind'> & { impact: string }>; targetDigest: string; confirmationToken: string; expiresAt: string }>(`/api/deadlines/${encodeURIComponent(deadlineId)}/delete-preview`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expectedUpdatedAt })
     }),
   deleteDeadline: (deadlineId: string, payload: { expectedUpdatedAt: string; confirmed?: boolean; targetDigest?: string; confirmationToken?: string }) =>

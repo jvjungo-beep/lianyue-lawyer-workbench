@@ -80,3 +80,53 @@ test('模拟坚果云目录通过守卫在建库前阻断', async () => {
   assert.throws(() => assertSafeLocalSqliteRoot(target, { roots: [path.dirname(target)] }), /坚果云/);
   assert.equal(fs.existsSync(target), false);
 });
+
+test('仅缺侧表索引时，备份失败也不能补索引或改写旧状态', () => {
+  closeDb();
+  runtimeConfig.caseStorageRoot = path.join(root, 'index-only');
+  fs.mkdirSync(runtimeConfig.caseStorageRoot);
+  const db = getDb();
+  db.exec("INSERT INTO ux_task_reads VALUES ('scope','original',9,'day'); DROP INDEX idx_ux_private_drafts_subject");
+  const oldVersion = db.prepare('PRAGMA schema_version').get()?.schema_version;
+  const backupDir = path.join(runtimeConfig.caseStorageRoot, '_同步记录', 'db-backups');
+  fs.mkdirSync(path.dirname(backupDir), { recursive: true });
+  fs.writeFileSync(backupDir, '占用备份目录');
+  assert.throws(ensureWorkbenchUxSchema, /备份/);
+  const old = new DatabaseSync(path.join(runtimeConfig.caseStorageRoot, '.litigation-harness.db'), { readOnly: true });
+  try {
+    assert.equal(old.prepare('PRAGMA schema_version').get()?.schema_version, oldVersion);
+    assert.equal(old.prepare('SELECT seen_revision FROM ux_task_reads').get()?.seen_revision, 9);
+    assert.equal(old.prepare("SELECT 1 FROM sqlite_master WHERE name='idx_ux_private_drafts_subject'").get(), undefined);
+  } finally { old.close(); }
+});
+
+test('已存在但没有业务行的旧库仍须备份，空白首建不重复生成备份', () => {
+  closeDb();
+  const dir = path.join(root, 'empty-legacy');
+  runtimeConfig.caseStorageRoot = dir;
+  fs.mkdirSync(dir);
+  const db = getDb();
+  const backups = path.join(dir, '_同步记录', 'db-backups');
+  assert.equal(fs.existsSync(backups), false);
+  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'ux_*'").all();
+  for (const table of tables) db.exec('DROP TABLE "' + table.name + '"');
+  closeDb();
+  assert.equal(getDb().prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name GLOB 'ux_*'").get()?.n, 7);
+  assert.equal(fs.readdirSync(backups).filter(f => f.endsWith('.db')).length, 1);
+});
+
+test('备份完整性检查失败时保留旧结构，拒绝继续启动', t => {
+  const { file } = legacyDb('unreadable-backup');
+  const prepare = DatabaseSync.prototype.prepare;
+  const stub = t.mock.method(DatabaseSync.prototype, 'prepare', function (this: InstanceType<typeof DatabaseSync>, sql: string) {
+    if (sql === 'PRAGMA quick_check') return { all: () => [{ quick_check: '损坏' }] };
+    return prepare.call(this, sql);
+  });
+  assert.throws(() => getDb(), /备份/);
+  stub.mock.restore();
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    assert.deepEqual(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r => r.name), ['cases']);
+    assert.equal(db.prepare('SELECT name FROM cases').get()?.name, '存量案');
+  } finally { db.close(); }
+});

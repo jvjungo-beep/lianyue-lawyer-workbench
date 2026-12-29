@@ -68,7 +68,8 @@ export function registerLocalApiGuard(app: FastifyInstance): void {
     return { csrfToken };
   });
   app.addHook('onRequest', async (req, reply) => {
-    const requestPath = req.routeOptions.url ?? req.url.split('?')[0];
+    const route = req.routeOptions.url;
+    const requestPath = route?.startsWith('/api/') ? route : req.url.split('?')[0];
     if (!(requestPath === '/api' || requestPath.startsWith('/api/'))) return;
     if (isCrossSiteRequest(req)) {
       return reply.code(403).send({ error: '仅允许本机工作台同源访问接口' });

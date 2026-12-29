@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { PrivateDraftRecord, PrivateDraftSummary } from '@litigation/shared';
 import { getDb } from '../../db.js';
+import { hasCommittedEvidenceReceipt } from '../caseAnalysis/evidenceOperations.js';
 
 interface DraftRow {
   scope_id: string;
@@ -28,6 +29,7 @@ export interface PutPrivateDraftInput {
   payload: Record<string, unknown>;
   state: 'editing' | 'pending_verification';
   operationId?: string;
+  conflictOf?: { draftId: string; version: number };
 }
 
 function fail(message: string, statusCode: number, code: string): never {
@@ -38,7 +40,7 @@ function normalize(input: PutPrivateDraftInput): { payloadJson: string; requestH
   if (![input.scopeId, input.draftId, input.kind, input.subjectKey, input.editorId].every(v => typeof v === 'string' && v.trim())
     || input.kind === 'case-create-operation' || input.draftId.startsWith('create-op:')
     || !['editing', 'pending_verification'].includes(input.state) || !input.payload || typeof input.payload !== 'object'
-    || Array.isArray(input.payload) || (input.operationId != null && typeof input.operationId !== 'string')
+    || Array.isArray(input.payload) || (input.operationId != null && (typeof input.operationId !== 'string' || !input.operationId.trim()))
     || (input.baseVersion != null && typeof input.baseVersion !== 'string')) fail('草稿身份不完整', 400, 'INVALID_DRAFT');
   if (!Number.isInteger(input.expectedVersion) || input.expectedVersion < 0) fail('草稿版本不合法', 400, 'INVALID_DRAFT_VERSION');
   let payloadJson = '';
@@ -66,10 +68,25 @@ function rowFor(scopeId: string, draftId: string): DraftRow | undefined {
 }
 
 export function putPrivateDraft(input: PutPrivateDraftInput): PrivateDraftRecord {
-  const { payloadJson, requestHash } = normalize(input);
+  let { payloadJson, requestHash } = normalize(input);
   const db = getDb();
   db.exec('BEGIN IMMEDIATE');
   try {
+    // 仅显式另存才生成独立业务键。冲突稿保留来源版本，同一请求重放不再生成副本。
+    if (input.conflictOf !== undefined) {
+      const from = input.conflictOf;
+      if (!from || typeof from.draftId !== 'string' || !Number.isInteger(from.version) || from.version < 0
+        || input.expectedVersion !== 0 || input.state !== 'editing' || input.operationId) {
+        fail('冲突副本须注明原稿与所见版本', 400, 'INVALID_DRAFT');
+      }
+      const source = rowFor(input.scopeId, from.draftId);
+      if (!source || source.kind !== input.kind || source.subject_key !== input.subjectKey
+        || source.state !== 'editing' || from.version >= source.version) fail('原稿或版本无法核实', 409, 'DRAFT_CONFLICT');
+      const id = 'copy-' + crypto.createHash('sha256').update(JSON.stringify([from.draftId, from.version, requestHash])).digest('hex');
+      const subjectKey = JSON.stringify({ ...draftSubject(input.subjectKey), conflictOf: source.draft_id, sourceVersion: from.version, copyId: id });
+      input = { ...input, draftId: id, subjectKey };
+      ({ payloadJson, requestHash } = normalize(input));
+    }
     const current = rowFor(input.scopeId, input.draftId);
     if (current) {
       if (current.request_hash === requestHash) {
@@ -151,20 +168,27 @@ function verifyBusinessReceipt(draft: DraftRow, operationId: string): boolean {
       return !!assigned && !!db.prepare(`SELECT 1 FROM case_create_operations o JOIN cases c ON c.id=o.case_id
         WHERE o.operation_id=? AND o.case_id=?`).get(operationId, assigned.caseId);
     }
-    const { caseId, deadlineId } = draftSubject(draft.subject_key);
+    const { caseId, deadlineId, channel, threadId, originTab } = draftSubject(draft.subject_key);
     if (typeof caseId !== 'string' || !caseId) return false;
     if (kind === 'evidence-list' || kind === 'evidence') {
-      return !!db.prepare(`SELECT 1 FROM ux_evidence_operations WHERE operation_id=? AND case_id=? AND state='committed'
-        AND receipt_json IS NOT NULL AND (scope_id IS NULL OR scope_id=?)`).get(operationId, caseId, scope);
+      return hasCommittedEvidenceReceipt(caseId, operationId, scope);
     }
     if (kind === 'deadline-complete' || kind === 'deadline') {
-      return typeof deadlineId === 'string' && !!db.prepare(`SELECT 1 FROM ux_deadline_completions
+      if (typeof deadlineId !== 'string' || !deadlineId) return false;
+      const row = db.prepare(`SELECT receipt_json FROM ux_deadline_completions
         WHERE operation_id=? AND case_id=? AND deadline_id=? AND state='committed' AND receipt_json IS NOT NULL
         AND (scope_id IS NULL OR scope_id=?)`).get(operationId, caseId, deadlineId, scope);
+      const receipt = row && JSON.parse(String(row.receipt_json));
+      return !!receipt && receipt.state === 'committed' && receipt.operationId === operationId
+        && receipt.completed?.id === deadlineId && receipt.completed?.caseId === caseId;
     }
     if (!['command','todos-ai','logs-ai'].includes(kind)) return false;
-    return !!db.prepare(`SELECT 1 FROM task_runs r LEFT JOIN ux_task_context c ON c.task_id=r.id
-      WHERE r.operation_id=? AND r.case_id=? AND (c.scope_id IS NULL OR c.scope_id=?)`).get(operationId, caseId, scope);
+    const task = db.prepare(`SELECT c.scope_id,c.case_id,c.channel,c.thread_id,c.origin_tab
+      FROM task_runs r LEFT JOIN ux_task_context c ON c.task_id=r.id WHERE r.operation_id=? AND r.case_id=?`)
+      .get(operationId, caseId);
+    return !!task && (!task.scope_id || task.scope_id === scope) && (!task.case_id || task.case_id === caseId)
+      && (channel == null || task.channel === channel) && (threadId == null || task.thread_id === threadId)
+      && (originTab == null || task.origin_tab === originTab);
   } catch { return false; }
 }
 

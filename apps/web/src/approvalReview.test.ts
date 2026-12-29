@@ -25,3 +25,20 @@ test('不同审批、缺项、缺凭证、不可见或过期时整单禁止批�
   r.targets[1].caseName = '';
   assert.equal(canConfirmApproval(r, 'a', 1000), false);
 });
+
+test('动作种类与对象、所属案必须一致，不允许重复、隐藏或越界的对象混入整单', () => {
+  for (const bad of [
+    { id: '0' }, { id: '' }, { caseId: '别案' }, { caseId: undefined }, { kind: 'document' },
+    { title: '  ' }, { title: '（敏感信息已隐藏）' }, { impact: '' }
+  ]) {
+    const r = review('delete_case_todos_logs', ['deadline','deadline']);
+    Object.assign(r.targets[1], bad);
+    assert.equal(canConfirmApproval(r, 'a', 1000), false);
+  }
+  for (const relPath of ['../secret', '/private/secret', 'C:\\secret']) {
+    const r = review('delete_document', ['document']);
+    r.targets[0].relPath = relPath;
+    assert.equal(canConfirmApproval(r, 'a', 1000), false);
+  }
+  assert.equal(canConfirmApproval(review('toString', ['case']), 'a', 1000), false);
+});

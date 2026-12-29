@@ -12,7 +12,11 @@ const privateRoutes = [
   ['GET', '/cases/create-operations/op'], ['POST', '/team-collab/v2/drafts'], ['POST', '/cases/c/logs/export-v2'], ['GET', '/cases/c/logs/export-v2/timeline']
 ] as const;
 const mixedRoutes = [
-  ['DELETE', '/deadlines/d'], ['DELETE', '/documents/d'], ['DELETE', '/standalone-todos/d'], ['POST', '/cases/c/todos-logs/delete']
+  ['DELETE', '/deadlines/d'], ['DELETE', '/documents/d'], ['DELETE', '/standalone-todos/d'], ['POST', '/cases/c/todos-logs/delete'],
+  ['DELETE', '/cases/c'], ['DELETE', '/cases/c/logs/l'], ['DELETE', '/case-logs/daily/b/items/i'],
+  ['POST', '/cases/c/exclude'], ['POST', '/cases/c/dismiss'], ['POST', '/case-dismissals/restore'], ['POST', '/case-dismissals/remove'],
+  ['POST', '/cases/contract-review/cleanup'], ['POST', '/case-audit/bulk-dismiss'], ['POST', '/cases/identity/resolve-duplicate'],
+  ['POST', '/cases/c/export/evidence-list']
 ] as const;
 
 test('工作台私有路径逐一校验 Cookie 和 CSRF，混合路径仅允许代理申请通过守卫', async () => {

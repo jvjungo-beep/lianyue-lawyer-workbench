@@ -163,23 +163,27 @@ export async function ensureWorkbenchCsrfToken(): Promise<string> {
   return workbenchBootstrapPromise;
 }
 
-const workbenchHeaders = (init?: RequestInit, csrfToken?: string) => ({
-  'X-Litigation-Workbench': '1',
-  'X-Litigation-Direct-User': '1',
-  'X-Litigation-Work-Author': commandDraftOwnerKey(),
-  ...(csrfToken ? { 'X-Litigation-CSRF-Token': csrfToken } : {}),
-  ...(init?.headers || {}),
-});
-
 export async function request(url: string, init?: RequestInit): Promise<Response> {
   try {
     const method = init?.method?.toUpperCase() || 'GET';
     // 常规桌面请求同样携带会话，确保任务、建案和证据写入与后续回查同属一个分区。
-    const direct = new Headers(init?.headers).get('x-litigation-direct-user') !== '0';
+    const headers = new Headers(init?.headers);
+    const direct = headers.get('x-litigation-direct-user') !== '0';
+    const author = commandDraftOwnerKey();
     const authenticated = direct || requiresWorkbenchSession(method, url, direct);
     const csrfToken = authenticated ? await ensureWorkbenchCsrfToken() : undefined;
+    if (author !== commandDraftOwnerKey()) throw new DOMException('署名已切换', 'AbortError');
+    const extra: Record<string, string> = {};
+    headers.forEach((value, name) => {
+      if (!['x-litigation-workbench', 'x-litigation-direct-user', 'x-litigation-work-author', 'x-litigation-csrf-token'].includes(name)) {
+        extra[name] = value;
+      }
+    });
     return await fetch(`${BASE}${url}`, {
-      ...init, credentials: authenticated ? 'include' : 'same-origin', headers: workbenchHeaders(init, csrfToken)
+      ...init, credentials: authenticated ? 'include' : 'same-origin', headers: {
+        ...extra, 'X-Litigation-Workbench': '1', 'X-Litigation-Direct-User': direct ? '1' : '0',
+        'X-Litigation-Work-Author': author, ...(csrfToken ? { 'X-Litigation-CSRF-Token': csrfToken } : {})
+      }
     });
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') throw error;

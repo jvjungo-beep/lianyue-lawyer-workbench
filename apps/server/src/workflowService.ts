@@ -36,7 +36,12 @@ export function triggerLedgerRefresh(): void {
 }
 
 export async function flushLedgerRefresh(): Promise<void> {
-  await pendingLedgerRefresh;
+  // 等待过程中可能又有一笔刷新排在旧任务后。启动迁移必须等队列真正排空。
+  let tail: Promise<void>;
+  do {
+    tail = pendingLedgerRefresh;
+    await tail;
+  } while (tail !== pendingLedgerRefresh);
 }
 
 function localDateString(date = new Date()): string {
