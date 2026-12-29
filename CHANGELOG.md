@@ -6,6 +6,10 @@
 
 ---
 
+## v0.194（2026-12-29）— 工作台体验与可靠性整体整改（27 项审查 → 四路并行 → Antigravity 复审 → ZCode DeepSeek 修订）
+
+按用户指定流程完成 Codex 27 项眼查 → Codex Spec v1.0（`docs/WORKBENCH_UX_REMEDIATION_SPEC_v1.md`）→ Kimi 3.1 Pro 首轮 01–22 + 27a 实施 → Antigravity 独立复审 REJECT（后端对抗 19/20、Chrome 8/12 失败）并产出 Spec v2 → Codex/Kimi 四路并行整改（Lane 1 安全/审批/删除确认/证据回执/私有草稿/DB 底座，含 7 张 `ux_*` 本地表与旧库备份迁移、会话+CSRF+审批一次性核销；Lane 2 后台任务/会话/排期数据/建案/资料条件写/待补办回执；Lane 3 App 核心连续性/离开守卫/编辑器/任务状态/草稿层与审批证据组件；Lane 4 排期日历/未立项/待办生命周期/共享只读/收件箱/提醒文案 UI）→ 统一整合（证据回执接线、当前案件审批、第二轮 Kimi 审计 9 P1/5 P2 修复、浅色主题 4 组深色按钮改浅）→ 提交 `4950890` 后再交 Antigravity 独立复审（发现 R3-01～R3-06 六个阻断项）→ ZCode（DeepSeek）修复 R3-01～R3-08（证据请求同构、断回包回执恢复、持久化关闭、内联审批跨案阻断、首页 503 旧行保留、文件夹协作私有草稿迁移、三处待办/转日志表单草稿、真实行为测试扩充）提交 `1eb0cac`。验证：`pnpm build` exit 0；`pnpm test:all` 服务端 1133/1133、前端 540/540、协作 69/69、MCP 6/6、vendor 143/143、执行计算 1/1、module7 PASS；隔离 Chrome 脚本 20 项通过（A1 600s 未测，R3-01..07 均通过）。按 Spec 23–26、27b 仅设计未实施；Codex 复审因额度耗尽未完成，已由 Antigravity 独立复审+ZCode DeepSeek 修订闭环替代。见[交接](docs/handover/HANDOVER_v0.194.md)。
+
 ## v0.193（2026-12-29）— 首页与案件待办统一图标操作并外露删除入口（二次确认）
 
 针对用户反馈「删除待办必须先进编辑弹窗再点左下角删除」以及「首页待办与点进去的待办操作逻辑不一致」：新增 `apps/web/src/components/DeadlineItemActions.tsx`（共享 `useDeadlineItemActions` Hook）与 `apps/web/src/deadlineActions.ts`，首页 `TodayDashboard` 的 `DashboardDeadlineRow` 与案件 `DeadlinesPanel` 的 `DeadlineCard` 共用同一组图标按钮——`记为日志`（ArrowRight）、`办结`（Check，主色实心）、`改期`（CalendarClock，内联日期/时间表单）、`更多`（ChevronDown：办理备注/派生下一节点/取消节点/保存并办结）、`编辑`（Pencil）、`删除`（Trash2，直接外露，不再藏在编辑弹窗）。删除首次点击仅展开确认条（普通待办说明案卷文件不会被删除，共享待办说明仅在工作台隐藏且源文件不修改），必须再点「确认删除」才发送 `DELETE`，`DeadlineEditorModal` 同步移除删除按钮与 `onDeleted`；共享台账改期图标禁用；首页「记为日志」实时读取案件日志判断已转状态后打开统一 `ToLogConfirmDialog`；409/404 冲突提示与刷新策略统一。旧首页文字按钮「完成/延期/删除案件待办」与旧“延期打开编辑弹窗”逻辑移除；同步更新 `toLogFlow.test.ts`、新增 `deadlineActions.test.ts` 及隔离脚本按钮标签。验证：`pnpm build` 通过（最终首页 `assets/index-CwP95WrV.js`）；`pnpm test:all` 服务端 1068/1068、前端 475/475、协作 69/69、MCP 5/5、vendor 143/143、执行计算 1/1、module7 PASS；隔离 Chrome 实测首页/案件卡片 6 图标、编辑弹窗无删除、改期、删除二次确认（首次不发 DELETE、确认后仅 1 次）与记为日志弹窗均通过，截图目检布局正常；重启 3090 并核对 health（`Qwen4-35B-A3B-uncensored-NVFP4`）与首页资源。见[交接](docs/handover/HANDOVER_v0.193.md)。
