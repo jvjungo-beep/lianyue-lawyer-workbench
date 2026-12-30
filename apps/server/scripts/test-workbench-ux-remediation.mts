@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium, type BrowserContext, type Page } from '../node_modules/playwright-core/index.mjs';
+import { chromium, type BrowserContext, type Page, type Route } from '../node_modules/playwright-core/index.mjs';
 
 const EXPECTED_CASE_ROOT = process.env.EXPECTED_CASE_ROOT?.trim() || '';
 if (!EXPECTED_CASE_ROOT || !path.isAbsolute(EXPECTED_CASE_ROOT)) throw new Error('必须显式提供绝对路径 EXPECTED_CASE_ROOT');
@@ -99,6 +99,63 @@ async function createCase(page: Page, caseName: string, operationId: string): Pr
   const response = await page.request.post(`${baseUrl}/api/cases`, { headers: apiHeaders, data: { caseName, operationId } });
   assert.equal(response.status(), 200);
   return (await response.json()).profile.caseId;
+}
+
+/** 将浏览器计算样式色值（oklch/rgb/hex）在 Node 侧统一归一为 8-bit sRGB，避免 Tailwind v4 oklch 序列化差异。 */
+function cssColorToRgb(input: string): [number, number, number] {
+  const c = input.trim();
+  if (c.startsWith('#')) {
+    const n = parseInt(c.slice(1), 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+  const m = c.match(/^(oklab|oklch|rgb|rgba)\(([^)]+)\)$/i);
+  if (!m) throw new Error(`未支持的 CSS 颜色格式：${input}`);
+  const parts = m[2].split(/[\s,/]+/).filter(Boolean);
+  if (m[1].toLowerCase() !== 'oklch' && m[1].toLowerCase() !== 'oklab') {
+    return parts.slice(0, 3).map(part => Math.round(part.endsWith('%') ? parseFloat(part) * 2.55 : Number(part)));
+  }
+  const num = (token: string, pctScale = 1) => token.endsWith('%') ? parseFloat(token) / 100 * pctScale : Number(token);
+  const L = num(parts[0]);
+  let a = 0;
+  let b = 0;
+  if (m[1].toLowerCase() === 'oklch') {
+    const C = num(parts[1]);
+    const hr = (Number(parts[2]) || 0) * Math.PI / 180;
+    a = C * Math.cos(hr);
+    b = C * Math.sin(hr);
+  } else {
+    a = num(parts[1], 0.4);
+    b = num(parts[2], 0.4);
+  }
+  const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
+  const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
+  const s_ = L - 0.0894841775 * a - 1.2914855480 * b;
+  const l = l_ ** 3;
+  const mm = m_ ** 3;
+  const s = s_ ** 3;
+  const lin = [
+    4.0767416621 * l - 3.3077115913 * mm + 0.2309699292 * s,
+    -1.2684380046 * l + 2.6097574011 * mm - 0.3413193965 * s,
+    -0.0041960863 * l - 0.7034186147 * mm + 1.7076147010 * s
+  ];
+  return lin.map(v => {
+    const x = Math.min(1, Math.max(0, v));
+    return Math.round(255 * (x <= 0.0031308 ? 12.92 * x : 1.055 * Math.pow(x, 1 / 2.4) - 0.055));
+  });
+}
+
+function rgbToHex([r, g, b]: [number, number, number]): string {
+  return '#' + [r, g, b].map(n => n.toString(16).padStart(2, '0')).join('');
+}
+
+function wcagContrast(a: [number, number, number], b: [number, number, number]): number {
+  const lum = ([r, g, bl]: number[]) => {
+    const lin = [r, g, bl].map(v => { const s = v / 255; return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4); });
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+  };
+  const la = lum(a);
+  const lb = lum(b);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
 }
 
 async function run(): Promise<void> {
@@ -583,14 +640,15 @@ async function run(): Promise<void> {
     });
     await page.getByRole('button', { name: '更多工具', exact: true }).click();
     await page.getByRole('button', { name: '刷新工作台数据', exact: true }).click();
-    await page.locator('#schedule-overview').getByText('读取失败，请在「更多工具」中刷新重试', { exact: true }).waitFor();
+    await page.getByTestId('schedule-initial-error').waitFor();
     assert.equal(await page.locator('#schedule-overview [data-dashboard-deadline-id]').count(), 0);
     assert.equal(await page.getByTestId('schedule-stale-banner').count(), 0);
     await page.unroute('**/api/dashboard');
-    await page.getByRole('button', { name: '更多工具', exact: true }).click();
-    await page.getByRole('button', { name: '刷新工作台数据', exact: true }).click();
+    // P1-2：初始失败卡在卡片内就地「重新读取」即可恢复，无需绕路「更多工具」。
+    await page.getByTestId('schedule-initial-error').getByRole('button', { name: '重新读取', exact: true }).click();
+    await page.getByTestId('schedule-initial-error').waitFor({ state: 'detached' });
     await page.locator('#schedule-overview').getByText('R3-05今日庭审合成事项', { exact: false }).waitFor();
-    record('R3-05', 'passed', '503 刷新保留旧成功行并显示陈旧告警，403 刷新清空旧行');
+    record('R3-05', 'passed', '503 刷新保留旧成功行并显示陈旧告警，403 刷新清空旧行并可在原卡片就地重读恢复');
 
     // R3-06：文件夹协作草稿改用私有草稿层，localStorage 不含草稿正文，刷新按署名恢复
     await page.evaluate(() => {
@@ -693,6 +751,617 @@ async function run(): Promise<void> {
     await toLogDialog.getByRole('button', { name: '关闭', exact: true }).click();
     record('R3-07', 'passed', '手工新增、办理备注与转日志确认草稿刷新/重开后恢复');
 
+    // ════════════════════════════════════════════════════════════════════════
+    // v0.196 UI 整改专项验收（同一隔离库 + 浏览器路由替身；不触真实 3090/模型/OCR/坚果云）
+    // ════════════════════════════════════════════════════════════════════════
+    const { createTaskRun, finishTaskRun } = await import('../src/workflowService.js');
+    const v196UnexpectedHttp: string[] = [];
+    const v196ExternalRequests: string[] = [];
+    const onV196Response = (response: { status: () => number; url: () => string }) => {
+      const url = response.url();
+      if (response.status() >= 400 && !url.includes('/api/tasks/overview') && !url.includes('/api/agent-approvals')) {
+        v196UnexpectedHttp.push(`${response.status()} ${url}`);
+      }
+    };
+    const onV196Request = (request: { url: () => string }) => {
+      const url = request.url();
+      if (/^https?:\/\//.test(url) && !url.startsWith(baseUrl)) v196ExternalRequests.push(url);
+    };
+    page.on('response', onV196Response);
+    page.on('request', onV196Request);
+
+    const readVisual = async (locator: ReturnType<Page['locator']>) => {
+      const raw = await locator.evaluate((el) => {
+        const cs = getComputedStyle(el);
+        const svg = el.querySelector('svg');
+        const rect = el.getBoundingClientRect();
+        return {
+          bgRaw: cs.backgroundColor, borderRaw: cs.borderColor, colorRaw: cs.color,
+          iconRaw: svg ? getComputedStyle(svg).color : cs.color,
+          width: Math.round(rect.width), height: Math.round(rect.height), radius: cs.borderTopLeftRadius
+        };
+      });
+      const bgRgb = cssColorToRgb(raw.bgRaw);
+      const iconRgb = cssColorToRgb(raw.iconRaw);
+      return {
+        ...raw,
+        bgHex: rgbToHex(bgRgb), borderHex: rgbToHex(cssColorToRgb(raw.borderRaw)),
+        colorHex: rgbToHex(cssColorToRgb(raw.colorRaw)), iconHex: rgbToHex(iconRgb),
+        contrast: wcagContrast(iconRgb, bgRgb)
+      };
+    };
+    let todayStr = '';
+    let tomorrowStr = '';
+    let caseUi = '';
+
+    try {
+      // ── V196-1：P0-1 柔和语义绿办结按钮、草稿态、尺寸统一与双二次确认；P1-2 日程行对齐与摘要/重读 ──
+      const dashInitial = await (await page.request.get(`${baseUrl}/api/dashboard`, { headers: apiHeaders })).json();
+      todayStr = String(dashInitial.today);
+      tomorrowStr = new Date(Date.parse(`${todayStr}T00:00:00.000Z`) + 86_400_000).toISOString().slice(0, 10);
+      caseUi = await createCase(page, '界面整改合成案', 'v196-ui-case');
+      for (let i = 1; i <= 6; i += 1) createDeadline({ caseId: caseUi, eventType: '其他', title: `V196近期事项${i}`, eventDate: todayStr });
+      for (let i = 1; i <= 2; i += 1) createDeadline({ caseId: caseUi, eventType: '其他', title: `V196未来事项${i}`, eventDate: tomorrowStr });
+      const stCreate = await page.request.post(`${baseUrl}/api/standalone-todos`, {
+        headers: apiHeaders, data: { title: 'V196未立项对齐事项', eventDate: todayStr, eventTime: '10:00' }
+      });
+      assert.equal(stCreate.status(), 200);
+      await page.getByRole('button', { name: '工作台', exact: true }).first().click();
+      await page.locator('#schedule-overview').getByText('V196近期事项1', { exact: true }).waitFor();
+
+      const row1 = page.locator('[data-dashboard-deadline-id]').filter({ hasText: 'V196近期事项1' }).first();
+      const complete1 = row1.locator('[data-deadline-action="complete"]');
+      const v1 = await readVisual(complete1);
+      // Tailwind v4 emerald-200/#a4f4cf、emerald-700/#007a55（Spec 括号内 #a7f3d0/#047857 为 v3 色值，统一保留指定 emerald 类名并与未立项 Tab 完全一致）。
+      assert.equal(v1.bgHex, '#ecfdf5', `常态浅绿底 #ecfdf5，实际 ${v1.bgHex} (${v1.bgRaw})`);
+      assert.equal(v1.borderHex, '#a4f4cf', `常态 Tailwind v4 emerald-200 边框，实际 ${v1.borderHex} (${v1.borderRaw})`);
+      assert.equal(v1.iconHex, '#007a55', `常态 Tailwind v4 emerald-700 勾色，实际 ${v1.iconHex} (${v1.iconRaw})`);
+      assert.ok(v1.contrast >= 4.5, `绿勾与浅绿底对比度需 ≥4.5:1，实测 ${v1.contrast.toFixed(2)}`);
+      assert.equal(v1.width, 28);
+      assert.equal(v1.height, 28);
+      assert.equal(v1.radius, '6px');
+      const row1Justify = await row1.locator('[data-deadline-actions]').evaluate(el => getComputedStyle(el).justifyContent);
+      assert.ok(['flex-start', 'flow-start', 'start'].includes(row1Justify), `首页工具栏左对齐 justify-content=${row1Justify}`);
+      const row1Align = await row1.evaluate(el => {
+        const bar = el.querySelector('[data-deadline-actions]')!.getBoundingClientRect();
+        const title = el.querySelector('button[aria-label^="打开案件待办"]')!.getBoundingClientRect();
+        return Math.abs(bar.left - title.left);
+      });
+      assert.ok(row1Align <= 1, `工具栏左缘应与标题左缘对齐，实测偏差 ${row1Align}px`);
+      await complete1.hover();
+      let hoverBg = '';
+      for (let i = 0; i < 30; i += 1) {
+        hoverBg = (await readVisual(complete1)).bgHex;
+        if (hoverBg === '#d0fae5') break;
+        await page.waitForTimeout(50);
+      }
+      assert.equal(hoverBg, '#d0fae5', '悬停过渡稳定后切到柔和深一档浅绿（v4 emerald-100）');
+      await page.mouse.move(5, 5);
+
+      // 有未提交备注草稿时转琥珀色，并保留“先核对保存并办结”契约。
+      await row1.locator('[data-deadline-action="more"]').click();
+      await row1.getByPlaceholder('办理备注（可选，不填也可直接点上方「办结」）').fill('V196已核对原件');
+      let draftBg = '';
+      for (let i = 0; i < 30; i += 1) {
+        draftBg = (await readVisual(complete1)).bgHex;
+        if (draftBg === '#fffbeb') break;
+        await page.waitForTimeout(50);
+      }
+      assert.equal(draftBg, '#fffbeb', '有草稿时办结按钮过渡稳定后为琥珀底提示核对（v4 amber-50）');
+      await complete1.click();
+      const saveAndComplete = row1.getByRole('button', { name: '保存并办结', exact: true });
+      await saveAndComplete.waitFor();
+      await saveAndComplete.click();
+      await complete1.waitFor({ state: 'detached' });
+
+      // 无草稿一键直接办结。
+      const row2 = page.locator('[data-dashboard-deadline-id]').filter({ hasText: 'V196近期事项2' }).first();
+      const complete2 = row2.locator('[data-deadline-action="complete"]');
+      await complete2.waitFor();
+      assert.equal((await readVisual(complete2)).bgHex, '#ecfdf5');
+      await complete2.click();
+      await complete2.waitFor({ state: 'detached' });
+
+      // future Tab 总数 <=5 时即便 recent >5 也不显示“另有 0 项”。
+      await page.locator('#schedule-overview').getByTestId('schedule-summary-note').waitFor();
+      assert.match(await page.locator('#schedule-overview').getByTestId('schedule-summary-note').innerText(), /另有 [1-9]\d* 项/);
+      await page.locator('#schedule-overview').getByRole('tab', { name: /未来事项/ }).click();
+      await page.locator('#schedule-overview').getByText('V196未来事项1', { exact: true }).first().waitFor();
+      assert.equal(await page.locator('#schedule-overview').getByTestId('schedule-summary-note').count(), 0, '未来事项不足 5 条时不显示多余摘要条');
+      assert.equal(await page.locator('#schedule-overview').getByText('另有 0 项', { exact: false }).count(), 0);
+
+      // 未立项 Tab：同 28x28 绿勾、中性删除常态；删除仍需二次确认（点一次不发 DELETE）。
+      await page.locator('#schedule-overview').getByRole('tab', { name: /^未立项/ }).click();
+      const expandStandalone = page.locator('#schedule-overview').getByRole('button', { name: /^查看全部 \d+ 条$/ });
+      if (await expandStandalone.count()) await expandStandalone.click();
+      const stComplete = page.locator('#schedule-overview').getByRole('button', { name: '办结未立项待办：V196未立项对齐事项', exact: true });
+      await stComplete.waitFor();
+      const stv = await readVisual(stComplete);
+      assert.equal(stv.width, 28);
+      assert.equal(stv.height, 28);
+      assert.equal(stv.bgHex, '#ecfdf5');
+      assert.equal(stv.iconHex, '#007a55');
+      const stDelete = page.locator('#schedule-overview').getByRole('button', { name: '删除未立项待办：V196未立项对齐事项', exact: true });
+      assert.equal((await readVisual(stDelete)).bgHex, '#ffffff');
+      const delBefore = standaloneDeleteRequests;
+      await stDelete.click();
+      await page.locator('#schedule-overview [role="alertdialog"]').waitFor();
+      assert.equal(standaloneDeleteRequests, delBefore, '首次点击仅打开确认条，绝不直接删除');
+      await page.locator('#schedule-overview [role="alertdialog"]').getByRole('button', { name: '保留', exact: true }).click();
+
+      // 品牌红底座与主 CTA 白字保护。
+      const intakeCta = page.locator('header.app-topbar').getByRole('button', { name: /收材料/, exact: true });
+      const ctaVisual = await readVisual(intakeCta);
+      assert.equal(ctaVisual.colorHex, '#ffffff');
+      assert.equal(ctaVisual.bgHex, '#b42343');
+      assert.equal(ctaVisual.height, 32);
+
+      // 案件内待办列表仍靠右对齐（toolbarAlign 默认 end），办结同为柔和绿。
+      await enterCase(page, '界面整改合成案');
+      await page.getByRole('tab', { name: /^待办事项/ }).click();
+      const caseRow = page.locator('section[data-deadline-id]').filter({ hasText: 'V196近期事项3' }).first();
+      await caseRow.locator('[data-deadline-action="complete"]').waitFor();
+      assert.equal((await readVisual(caseRow.locator('[data-deadline-action="complete"]'))).bgHex, '#ecfdf5');
+      const caseJustify = await caseRow.locator('[data-deadline-actions]').evaluate(el => getComputedStyle(el).justifyContent);
+      assert.ok(['flex-end', 'flow-end', 'end'].includes(caseJustify), `案件内待办工具栏仍靠右 justify-content=${caseJustify}`);
+      await page.getByRole('button', { name: '工作台', exact: true }).first().click();
+      await page.screenshot({ path: path.join(evidenceRoot, 'V196-1-schedule-green-complete.png'), fullPage: true });
+      record('V196-1', 'passed', '日程与待办/未立项/案件待办绿勾计算样式、草稿琥珀、28x28 规格、二次确认、future 摘要与 .brand-primary 白字全部实测通过');
+    } catch (error) {
+      record('V196-1', 'failed', error instanceof Error ? error.message : String(error));
+      throw error;
+    }
+
+    // ── V196-2：P1-1 顶栏 32px 与导航；P0-2 TaskStatusMenu 四态、弹层定位/关闭、403 停轮询、503 显式刷新 ──
+    type OverviewReply = { status: number; body: Record<string, unknown>; delayMs?: number };
+    let taskRespond: (bucket: string, cursor: string | null) => OverviewReply = () => ({
+      status: 200, body: { asOf: new Date().toISOString(), counts: { active: 0, pendingApprovals: 0, unseenDone: 0, failed: 0 }, items: [] }
+    });
+    let taskOverviewRequests = 0;
+    const okTaskOverview = (items: unknown[], counts?: Record<string, number | null>) => ({
+      status: 200,
+      body: { asOf: new Date().toISOString(), counts: counts || { active: 0, pendingApprovals: 0, unseenDone: 0, failed: 0 }, items }
+    });
+    const taskForbiddenReply = (): OverviewReply => ({
+      status: 403, body: { code: 'WORKBENCH_SESSION_REQUIRED', error: '模拟后端原文：缺工作台会话 Cookie 与 CSRF 令牌' }
+    });
+    const task503Reply = (): OverviewReply => ({
+      status: 503, body: { code: 'SIMULATED_TASKS_503', error: '模拟任务概览 503' }
+    });
+    const mockRunningTask = {
+      id: 'task-v196-running-mock', caseId: caseA, title: 'V196模拟运行任务', status: 'running',
+      createdAt: '2026-12-30T02:00:00.000Z', updatedAt: '2026-12-30T02:00:00.000Z',
+      locationState: 'legacy_readonly', allowedActions: ['view_only']
+    };
+
+    await page.route('**/api/tasks/overview*', async (route) => {
+      taskOverviewRequests += 1;
+      const url = new URL(route.request().url());
+      const result = taskRespond(url.searchParams.get('bucket') || 'active', url.searchParams.get('cursor'));
+      if (result.delayMs) await new Promise(resolve => setTimeout(resolve, result.delayMs));
+      await route.fulfill({ status: result.status, contentType: 'application/json', body: JSON.stringify(result.body) });
+    });
+
+    try {
+      const headerMetrics = () => page.evaluate(() => {
+        const header = document.querySelector('header.app-topbar') as HTMLElement;
+        const hRect = header.getBoundingClientRect();
+        const nav = document.querySelector('nav[aria-label="主导航"]') as HTMLElement;
+        const nodes = Array.from(header.querySelectorAll(
+          ':scope > div:first-child > button, :scope > div:first-child nav > button, :scope > div:first-child .case-switcher, :scope > div:last-child > button'
+        ));
+        return {
+          navVisible: getComputedStyle(nav).display !== 'none',
+          navText: nav.innerText,
+          scrollOk: header.scrollWidth <= header.clientWidth,
+          items: nodes.filter(el => (el as HTMLElement).offsetParent !== null).map(el => {
+            const r = el.getBoundingClientRect();
+            return { text: (el.textContent || '').trim(), h: Math.round(r.height), offset: Math.round((r.top + r.height / 2) - (hRect.top + hRect.height / 2)) };
+          })
+        };
+      });
+      const assertHeaderAligned = async (label: string) => {
+        const m = await headerMetrics();
+        assert.equal(m.navVisible, true, `${label} 主导航应始终可见`);
+        assert.match(m.navText, /工作台/);
+        assert.match(m.navText, /任务记录/);
+        assert.equal(m.scrollOk, true, `${label} 顶栏不得横向溢出`);
+        assert.ok(m.items.length >= 6, `${label} 顶栏可测按钮数量充足`);
+        for (const item of m.items) {
+          assert.equal(item.h, 32, `${label} 按钮「${item.text}」高度应为 32px，实际 ${item.h}`);
+          assert.ok(Math.abs(item.offset) <= 1, `${label} 按钮「${item.text}」应垂直居中`);
+        }
+      };
+
+      for (const width of [1280, 1366, 1440]) {
+        await page.setViewportSize({ width, height: 860 });
+        await page.getByRole('button', { name: '工作台', exact: true }).first().click();
+        taskRespond = () => okTaskOverview([]);
+        await page.evaluate(() => window.dispatchEvent(new Event('litigation:task-change')));
+        const idleCapsule = page.getByTestId('task-status-idle');
+        await idleCapsule.waitFor();
+        await assertHeaderAligned(`${width}px 首页`);
+
+        // AI 空闲胶囊点开 4 类计数与刷新，left-0 不越界，Escape / 外部点击关闭。
+        await idleCapsule.click();
+        const panel = page.getByRole('region', { name: 'AI 工作状态详情' });
+        await panel.waitFor();
+        const box = await panel.boundingBox();
+        assert.ok(box && box.x >= 0 && box.x + box.width <= width, `${width}px 状态弹层完整落在视口内：${JSON.stringify(box)}`);
+        assert.match(await panel.innerText(), /待确认/);
+        assert.ok(await panel.getByRole('button', { name: '刷新', exact: true }).count() >= 1);
+        await page.keyboard.press('Escape');
+        await panel.waitFor({ state: 'detached' });
+        await idleCapsule.click();
+        await panel.waitFor();
+        await page.locator('#schedule-overview h2').first().click();
+        await panel.waitFor({ state: 'detached' });
+      }
+
+      // 案件视图 1280px 同样高度一致不溢出。
+      await page.setViewportSize({ width: 1280, height: 860 });
+      await enterCase(page, '界面整改合成案');
+      await assertHeaderAligned('1280px 案件详情页');
+      await page.getByRole('button', { name: '工作台', exact: true }).first().click();
+
+      // 非 0 态仅高亮非 0 胶囊、顶栏不重复“待确认”，点击打开对应桶。
+      taskRespond = () => okTaskOverview([mockRunningTask], { active: 2, pendingApprovals: 1, unseenDone: 3, failed: 0 });
+      await page.evaluate(() => window.dispatchEvent(new Event('litigation:task-change')));
+      await page.locator('[aria-label="AI 工作状态"] button[aria-label="AI 工作中 2"]').waitFor();
+      assert.equal(await page.getByTestId('task-status-idle').count(), 0);
+      await page.locator('[aria-label="AI 工作状态"] button[aria-label="AI 工作中 2"]').click();
+      const activePanel = page.getByRole('region', { name: 'AI 工作状态详情' });
+      await activePanel.waitFor();
+      assert.equal(await page.getByRole('region', { name: 'AI 工作状态详情' }).locator('button', { hasText: '待确认' }).count(), 1, '待确认仅在下拉计数格内出现一次');
+      await page.keyboard.press('Escape');
+      await activePanel.waitFor({ state: 'detached' });
+
+      // 403 会话失效：顶栏琥珀胶囊 + 人话恢复浮层 + 停止后台轮询 + 手动重新检测恢复。
+      taskRespond = () => taskForbiddenReply();
+      await page.evaluate(() => window.dispatchEvent(new Event('litigation:task-change')));
+      const forbiddenTrigger = page.getByTestId('task-status-session-trigger');
+      await forbiddenTrigger.waitFor();
+      assert.equal(await page.locator('[aria-label="AI 工作状态"]').getByText('尚未读到任务').count(), 0);
+      assert.equal(await page.locator('[aria-label="AI 工作状态"]').getByText('状态未更新', { exact: true }).count(), 0);
+      await forbiddenTrigger.click();
+      const sessionRegion = page.getByRole('region', { name: '工作台会话恢复指引' });
+      await sessionRegion.waitFor();
+      assert.match(await sessionRegion.innerText(), /启动工作台\.command/);
+      assert.doesNotMatch(await sessionRegion.innerText(), /Cookie|CSRF/);
+      await page.keyboard.press('Escape');
+      await sessionRegion.waitFor({ state: 'detached' });
+      await page.waitForTimeout(500);
+      const reqBaseline403 = taskOverviewRequests;
+      await page.waitForTimeout(6200);
+      assert.equal(taskOverviewRequests, reqBaseline403, '403 后 6.2s 内（跨越 5s 首轮退避点）不得自动重发轮询请求');
+
+      // 弹层内手动「重新检测」只发单次探测。
+      await forbiddenTrigger.click();
+      await sessionRegion.waitFor();
+      const beforeDetect = taskOverviewRequests;
+      await sessionRegion.getByTestId('workbench-session-card').getByRole('button', { name: '重新检测', exact: true }).click();
+      await page.waitForTimeout(1200);
+      assert.equal(taskOverviewRequests, beforeDetect + 1, '会话未恢复时点重新检测仅发起 1 次请求');
+
+      // 恢复会话后点「重新检测」回到正常空闲态，弹层切回状态总览并关闭。
+      taskRespond = () => okTaskOverview([]);
+      await sessionRegion.getByTestId('workbench-session-card').getByRole('button', { name: '重新检测', exact: true }).click();
+      await page.getByTestId('task-status-idle').waitFor();
+      await page.keyboard.press('Escape');
+
+      // 可重试 503：区分“状态未更新”与右侧独立白底带图标「刷新」按钮，点击后真实旋转并发请求恢复。
+      let failNextOkRefresh = true;
+      taskRespond = () => okTaskOverview([]);
+      await page.evaluate(() => window.dispatchEvent(new Event('litigation:task-change')));
+      await page.getByTestId('task-status-idle').waitFor();
+      taskRespond = () => task503Reply();
+      await page.evaluate(() => window.dispatchEvent(new Event('litigation:task-change')));
+      await page.getByTestId('task-status-retryable').waitFor();
+      assert.equal(await page.locator('[aria-label="AI 工作状态"]').getByText('尚未读到任务').count(), 0);
+      const topRefreshBtn = page.getByTestId('task-status-refresh-button');
+      assert.equal((await readVisual(topRefreshBtn)).bgHex, '#ffffff', '独立刷新按钮为白底高辨识度按钮');
+
+      taskRespond = () => {
+        const base = okTaskOverview([]);
+        return failNextOkRefresh ? { ...base, delayMs: 500 } : base;
+      };
+      const beforeManualRefresh = taskOverviewRequests;
+      await topRefreshBtn.click();
+      await page.getByTestId('task-status-refresh-button').getByText('刷新中…', { exact: true }).waitFor();
+      assert.equal(await page.getByTestId('task-status-refresh-button').isDisabled(), true, '刷新进行中按钮禁用防连点');
+      failNextOkRefresh = false;
+      await page.getByTestId('task-status-idle').waitFor();
+      assert.ok(taskOverviewRequests >= beforeManualRefresh + 1, '点击显式刷新真实发出了新请求');
+      await page.screenshot({ path: path.join(evidenceRoot, 'V196-2-topbar-status.png') });
+      record('V196-2', 'passed', '1280/1366/1440 顶栏按钮 32px 对齐无溢出；AI 空闲/非0/403/503 四态清晰；403 停轮询实测 6.2s 零请求；503 显式刷新旋转恢复');
+    } catch (error) {
+      record('V196-2', 'failed', error instanceof Error ? error.message : String(error));
+      throw error;
+    }
+
+    // ── V196-3：P0-4 任务记录页全状态排版、筛选空态、旧任务只读徽标与 P1-3 真实接口旧任务可见 ──
+    try {
+      const legacyHistory = createTaskRun({ caseId: caseUi, title: 'V196真实库历史旧任务', operationId: 'v196-legacy-real' });
+      finishTaskRun(legacyHistory.id, 'done');
+      const legacyFailed = createTaskRun({ caseId: caseUi, title: 'V196真实库历史失败旧任务', operationId: 'v196-legacy-failed' });
+      finishTaskRun(legacyFailed.id, 'failed');
+
+      await page.setViewportSize({ width: 1366, height: 860 });
+      await page.getByRole('button', { name: '工作台', exact: true }).first().click();
+      taskRespond = () => okTaskOverview([]);
+      await page.getByRole('button', { name: '任务记录', exact: true }).click();
+      const taskEmpty = page.getByTestId('task-center-empty');
+      await taskEmpty.waitFor();
+      assert.match(await taskEmpty.innerText(), /暂无 AI 任务记录/);
+      assert.ok(await taskEmpty.getByRole('button', { name: '返回工作台', exact: true }).count() === 1);
+      const filterSelect = page.getByLabel('筛选任务', { exact: true });
+      assert.equal(Math.round((await filterSelect.boundingBox())!.height), 32);
+      const pageRefresh = page.getByRole('button', { name: '刷新任务记录', exact: true });
+      assert.equal(Math.round((await pageRefresh.boundingBox())!.height), 32);
+
+      // 筛选失败桶为 0 时的子筛选空态与一键“查看全部记录”。
+      await filterSelect.selectOption('failed');
+      await page.getByTestId('task-center-empty').getByText('当前筛选「失败」下暂无记录', { exact: true }).waitFor();
+      await page.getByTestId('task-center-empty').getByRole('button', { name: '查看全部记录', exact: true }).click();
+      await page.getByTestId('task-center-empty').getByText('暂无 AI 任务记录', { exact: true }).waitFor();
+      assert.equal(await filterSelect.inputValue(), 'all');
+
+      // partial 局部来源缺口规范提示条（中文化来源名）。
+      taskRespond = () => ({
+        status: 200,
+        body: {
+          asOf: new Date().toISOString(),
+          counts: { active: 0, pendingApprovals: null, unseenDone: 0, failed: 0 },
+          missingSources: ['pendingApprovals'], items: []
+        }
+      });
+      await page.getByRole('button', { name: '刷新任务记录', exact: true }).click();
+      await page.getByText(/部分来源暂不可用（待审批来源）/).waitFor();
+
+      // 有数据 + 分页加载更多 + 旧任务只读徽标 + 移除 ACTION_LABELS 静态伪按钮。
+      const exactMock = {
+        id: 'task-v196-exact-page', taskId: 'task-v196-exact-page', caseId: caseUi, title: 'V196精确分页任务', status: 'done',
+        createdAt: '2026-12-30T03:00:00.000Z', updatedAt: '2026-12-30T03:00:05.000Z',
+        locationState: 'exact', threadId: 'default', channel: 'assistant', originTab: 'assistant',
+        userMessageId: 'u-v196', assistantMessageId: 'a-v196', revision: 1, approvalId: 'ap-v196-x',
+        allowedActions: ['view_origin']
+      };
+      const legacyMock = {
+        id: 'task-v196-legacy-page', taskId: 'task-v196-legacy-page', caseId: caseUi, title: 'V196列表历史只读任务', status: 'failed',
+        createdAt: '2026-12-30T02:59:00.000Z', updatedAt: '2026-12-30T02:59:05.000Z',
+        locationState: 'legacy_readonly', allowedActions: ['view_only']
+      };
+      const page2Mock = { ...exactMock, id: 'task-v196-page2', taskId: 'task-v196-page2', title: 'V196第二页任务' };
+      taskRespond = (_bucket, cursor) => {
+        if (cursor === 'cursor-page-2') return okTaskOverview([page2Mock], { active: 0, pendingApprovals: 0, unseenDone: 0, failed: 1 });
+        const base = okTaskOverview([exactMock, legacyMock], { active: 0, pendingApprovals: 0, unseenDone: 0, failed: 1 });
+        return { ...base, body: { ...base.body, nextCursor: 'cursor-page-2' } };
+      };
+      await page.getByRole('button', { name: '刷新任务记录', exact: true }).click();
+      await page.getByText('V196列表历史只读任务', { exact: true }).waitFor();
+      assert.equal(await page.getByText('旧任务缺定位，仅只读', { exact: true }).count(), 1);
+      assert.equal(await page.getByRole('button', { name: /回到原任务/, exact: true }).count(), 1);
+      assert.equal(await page.getByText('基于原任务续办', { exact: true }).count(), 0);
+      const viewApprovalBtn = page.getByRole('button', { name: '查看审批', exact: true });
+      assert.match((await viewApprovalBtn.getAttribute('class')) || '', /btn-secondary/);
+      await page.getByRole('button', { name: '加载更多', exact: true }).click();
+      await page.getByText('V196第二页任务', { exact: true }).waitFor();
+
+      // stale 有旧缓存：顶部琥珀标旧条含时间与「立即刷新」，下方保留旧行。
+      taskRespond = () => task503Reply();
+      await page.getByRole('button', { name: '刷新任务记录', exact: true }).click();
+      const staleBanner = page.getByTestId('task-center-stale-banner');
+      await staleBanner.waitFor();
+      assert.match(await staleBanner.innerText(), /上次成功/);
+      assert.ok(await staleBanner.getByRole('button', { name: '立即刷新', exact: true }).count() === 1);
+      assert.ok(await page.getByText('V196列表历史只读任务', { exact: true }).count() >= 1);
+
+      // error 无旧缓存（切到本会话尚未成功读取过的 unseenDone 桶并返回 503）：完整错误卡 + 就地重读恢复。
+      taskRespond = (b) => b === 'unseenDone' ? task503Reply() : okTaskOverview([]);
+      await filterSelect.selectOption('unseenDone');
+      const centerErrorCard = page.getByTestId('task-center-error-card');
+      await centerErrorCard.waitFor();
+      assert.match(await centerErrorCard.innerText(), /读取任务记录失败/);
+      taskRespond = (b) => b === 'unseenDone' ? okTaskOverview([exactMock]) : okTaskOverview([]);
+      await centerErrorCard.getByRole('button', { name: '重新读取', exact: true }).click();
+      await centerErrorCard.waitFor({ state: 'detached' });
+      await page.getByText('V196精确分页任务', { exact: true }).waitFor();
+
+      // 403 会话失效：同款会话恢复指引卡，不外露 Cookie/CSRF，不叠技术红条，重新检测后恢复。
+      taskRespond = () => taskForbiddenReply();
+      await page.getByRole('button', { name: '刷新任务记录', exact: true }).click();
+      const centerSessionCard = page.getByTestId('workbench-session-card');
+      await centerSessionCard.waitFor();
+      assert.doesNotMatch(await centerSessionCard.innerText(), /Cookie|CSRF/);
+      assert.equal(await page.getByTestId('task-center-error-card').count(), 0);
+      assert.equal(await page.getByText('V196精确分页任务', { exact: true }).count(), 0, '403 不展示旧会话缓存行');
+      taskRespond = () => okTaskOverview([exactMock]);
+      await centerSessionCard.getByRole('button', { name: '重新检测', exact: true }).click();
+      await centerSessionCard.waitFor({ state: 'detached' });
+      await page.getByText('V196精确分页任务', { exact: true }).waitFor();
+
+      // 撤掉替身，切回“全部记录”桶并直接打真实服务端 /api/tasks/overview 验证 P1-3 历史任务可见与只读徽标。
+      await page.unroute('**/api/tasks/overview*');
+      await filterSelect.selectOption('all');
+      const legacyRealRow = page.getByText('V196真实库历史旧任务', { exact: true }).locator('xpath=ancestor::div[contains(@class,"py-3.5")][1]');
+      await page.getByText('V196真实库历史旧任务', { exact: true }).waitFor();
+      assert.match(await legacyRealRow.innerText(), /旧任务缺定位，仅只读/);
+      const realFailedOverview = await (await page.request.get(`${baseUrl}/api/tasks/overview?bucket=failed`, { headers: csrfHeaders })).json();
+      assert.equal(realFailedOverview.items.some((item: { id: string }) => item.id === legacyFailed.id), false, 'failed 专属桶仍不计入无 ux_task_context 旧任务');
+      const realAllOverview = await (await page.request.get(`${baseUrl}/api/tasks/overview?bucket=all&limit=100`, { headers: csrfHeaders })).json();
+      assert.equal(realAllOverview.items.some((item: { id: string }) => item.id === legacyHistory.id), true);
+      await page.screenshot({ path: path.join(evidenceRoot, 'V196-3-task-center-real-legacy.png'), fullPage: true });
+      record('V196-3', 'passed', '任务记录页 加载/403/5xx/标旧/局部缺口/全空/筛选空 7 态全覆盖；分页/只读徽标/审批小按钮规范；P1-3 真实接口历史任务可见');
+    } catch (error) {
+      record('V196-3', 'failed', error instanceof Error ? error.message : String(error));
+      throw error;
+    }
+
+    // 先确保任务概览路由撤掉，恢复真实后台任务刷新。
+    await page.unroute('**/api/tasks/overview*');
+
+    // ── V196-4：P0-3 审批中心 0 条空态/已处理切换、Escape/遮罩/内层 Escape、503 重读、403 停 20s 轮询 ──
+    type ApprovalMockMode = 'empty' | 'one' | 'forbidden' | 'error503' | 'real';
+    let approvalMock: ApprovalMockMode = 'empty';
+    let approvalListRequests = 0;
+    const approvalRequestedUrls: string[] = [];
+    const mockApprovalItem = {
+      id: 'ap-v196-mocked', tool: 'delete_deadline', risk: 'high', summary: '删除待办 V196模拟审批摘要', status: 'pending',
+      session_kind: 'mcp', created_at: '2026-12-30T04:00:00.000Z'
+    };
+    const approvalRouteHandler = async (route: Route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname !== '/api/agent-approvals' || approvalMock === 'real') {
+        await route.continue();
+        return;
+      }
+      approvalListRequests += 1;
+      approvalRequestedUrls.push(`${url.searchParams.get('status') || 'all'}`);
+      if (approvalMock === 'forbidden') {
+        await route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ code: 'WORKBENCH_SESSION_REQUIRED', error: '该接口仅允许持有桌面票据绑定的工作台会话 Cookie 与 CSRF 令牌的页面访问' }) });
+        return;
+      }
+      if (approvalMock === 'error503') {
+        await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ code: 'SIMULATED_APPROVAL_503', error: '模拟审批服务暂时不可用' }) });
+        return;
+      }
+      if (approvalMock === 'one') {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ approvals: url.searchParams.get('status') === 'pending' ? [mockApprovalItem] : [], pendingCount: 1 }) });
+        return;
+      }
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ approvals: [], pendingCount: 0 }) });
+    };
+    await page.route('**/api/agent-approvals*', approvalRouteHandler);
+
+    try {
+      await page.getByRole('button', { name: '工作台', exact: true }).first().click();
+      approvalMock = 'empty';
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      const zeroApprovalBtn = page.getByRole('button', { name: '审批', exact: true });
+      await zeroApprovalBtn.waitFor();
+      assert.equal(await zeroApprovalBtn.getAttribute('title'), 'AI 高危操作审批中心：当前 0 条待审批');
+      assert.equal(await zeroApprovalBtn.locator('span.rounded-full').count(), 0, '0 条待审批无红徽标');
+
+      await zeroApprovalBtn.click();
+      const approvalDialog = page.getByRole('dialog', { name: 'Agent 高危操作审批中心' });
+      await approvalDialog.getByTestId('approval-empty-pending').waitFor();
+      const emptyText = await approvalDialog.getByTestId('approval-empty-pending').innerText();
+      assert.match(emptyText, /当前没有待审批的 AI 高危操作/);
+      assert.match(emptyText, /常规手动操作无需经过此处/);
+
+      // 「查看已处理记录」真实发起 approved/rejected/expired 三路查询并可返回待审批。
+      approvalRequestedUrls.length = 0;
+      await approvalDialog.getByRole('button', { name: '查看已处理记录', exact: true }).click();
+      await approvalDialog.getByText('暂无已处理的审批记录', { exact: true }).waitFor();
+      assert.ok(approvalRequestedUrls.includes('approved') && approvalRequestedUrls.includes('rejected') && approvalRequestedUrls.includes('expired'));
+      await approvalDialog.getByRole('button', { name: '返回待审批', exact: true }).click();
+      await approvalDialog.getByTestId('approval-empty-pending').waitFor();
+      await page.keyboard.press('Escape');
+      await approvalDialog.waitFor({ state: 'detached' });
+
+      // 点遮罩空白关闭。
+      await zeroApprovalBtn.click();
+      await approvalDialog.getByTestId('approval-empty-pending').waitFor();
+      await page.mouse.click(8, 8);
+      await approvalDialog.waitFor({ state: 'detached' });
+
+      // 503 错误态：顶栏玫红 ! + 弹窗浅红结构化卡 + btn-secondary 重新读取恢复。
+      approvalMock = 'error503';
+      await zeroApprovalBtn.click();
+      await approvalDialog.getByText('读取审批列表失败', { exact: true }).waitFor();
+      await approvalDialog.getByRole('button', { name: '重新读取', exact: true }).waitFor();
+      await approvalDialog.getByRole('button', { name: '关闭审批中心', exact: true }).click();
+      await approvalDialog.waitFor({ state: 'detached' });
+      assert.equal(await page.locator('header.app-topbar').getByRole('button', { name: /审批/ }).first().getAttribute('title'), '审批状态读取失败，点击重试');
+      approvalMock = 'empty';
+      await page.locator('header.app-topbar').getByRole('button', { name: /审批/ }).first().click();
+      await approvalDialog.getByTestId('approval-empty-pending').waitFor();
+      assert.equal(await page.locator('header.app-topbar').getByRole('button', { name: '审批', exact: true }).getAttribute('title'), 'AI 高危操作审批中心：当前 0 条待审批');
+      await page.keyboard.press('Escape');
+      await approvalDialog.waitFor({ state: 'detached' });
+      record('V196-4a', 'passed', '审批 0 条纯文字+tooltip、空态业务边界与查看已处理记录切换、Escape/遮罩关闭、503 结构化重读均通过');
+
+      // N>0 顶栏品牌红计数胶囊（浏览器路由替身驱动，不触发真实写入）。
+      approvalMock = 'one';
+      await page.locator('header.app-topbar').getByRole('button', { name: /审批/ }).first().click();
+      await approvalDialog.getByText(/V196模拟审批摘要/).first().waitFor();
+      await approvalDialog.getByRole('button', { name: '关闭审批中心', exact: true }).click();
+      await approvalDialog.waitFor({ state: 'detached' });
+      assert.match(await page.locator('header.app-topbar').getByRole('button', { name: /审批/ }).first().innerText(), /1/);
+
+      // 真实待审单：内层核对按 Escape 只关内层核对，外层再按 Escape 才关整个弹窗；测完经接口拒绝清理。
+      approvalMock = 'real';
+      await page.unroute('**/api/agent-approvals*');
+      const v196Deadline = createDeadline({ caseId: caseA, eventType: '其他', title: 'V196真实审批Escape核对节点', eventDate: todayStr });
+      let v196ApprovalId = '';
+      try {
+        await withAgentApproval({ tool: 'delete_deadline', sessionKind: 'mcp', sessionKey: caseA, args: { deadlineId: v196Deadline.id, expectedUpdatedAt: v196Deadline.updatedAt } });
+      } catch (error) {
+        v196ApprovalId = String((error as { approvalId?: string }).approvalId || '');
+      }
+      assert.ok(v196ApprovalId);
+      await page.locator('header.app-topbar').getByRole('button', { name: /审批/ }).first().click();
+      const realItem = approvalDialog.locator(`li[data-approval-id="${v196ApprovalId}"]`);
+      await realItem.waitFor();
+      await realItem.getByRole('button', { name: '核对对象', exact: true }).click();
+      await page.getByRole('alertdialog', { name: '核对审批对象' }).waitFor();
+      await page.keyboard.press('Escape');
+      await page.getByRole('alertdialog', { name: '核对审批对象' }).waitFor({ state: 'detached' });
+      assert.equal(await approvalDialog.isVisible(), true, '内层 Escape 不得连带关闭审批中心');
+      await page.keyboard.press('Escape');
+      await approvalDialog.waitFor({ state: 'detached' });
+      const rejectResp = await page.request.post(`${baseUrl}/api/agent-approvals/${v196ApprovalId}/reject`, {
+        headers: csrfHeaders, data: { reason: 'V196 界面隔离验收完成，清理合成待审单' }
+      });
+      assert.equal(rejectResp.status(), 200, await rejectResp.text());
+      record('V196-4b', 'passed', 'N>0 品牌红计数胶囊、真实待审对象核对内层/外层 Escape 分层关闭及拒绝清理契约完整');
+
+      // 403 会话失效：顶栏温和琥珀态、每 20s 自动轮询真实暂停（等满 21s 实测）、弹窗人话指引、手动重新检测恢复。
+      approvalMock = 'forbidden';
+      await page.route('**/api/agent-approvals*', approvalRouteHandler);
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      const amberApprovalBtn = page.locator('header.app-topbar').getByRole('button', { name: '审批', exact: true });
+      await amberApprovalBtn.waitFor();
+      let amberTitle = '';
+      for (let i = 0; i < 60; i += 1) {
+        amberTitle = (await amberApprovalBtn.getAttribute('title')) || '';
+        if (amberTitle === '工作台会话已失效，点击查看恢复方法') break;
+        await page.waitForTimeout(50);
+      }
+      assert.equal(amberTitle, '工作台会话已失效，点击查看恢复方法');
+      assert.match((await amberApprovalBtn.getAttribute('class')) || '', /border-amber-200/);
+      await page.waitForTimeout(1000);
+      const approvalPollBaseline = approvalListRequests;
+      await page.waitForTimeout(21_000);
+      assert.equal(approvalListRequests, approvalPollBaseline, '403 会话失效后等满 21s 不得再自动发起审批列表轮询请求');
+
+      await amberApprovalBtn.click();
+      await approvalDialog.getByTestId('workbench-session-card').waitFor();
+      const sessionCardText = await approvalDialog.getByTestId('workbench-session-card').innerText();
+      assert.match(sessionCardText, /当前页面未建立工作台会话/);
+      assert.match(sessionCardText, /启动工作台\.command/);
+      assert.doesNotMatch(sessionCardText, /Cookie|CSRF/);
+      approvalMock = 'empty';
+      await approvalDialog.getByTestId('workbench-session-card').getByRole('button', { name: '重新检测', exact: true }).click();
+      await approvalDialog.getByTestId('approval-empty-pending').waitFor();
+      assert.equal(await page.locator('header.app-topbar').getByRole('button', { name: '审批', exact: true }).getAttribute('title'), 'AI 高危操作审批中心：当前 0 条待审批');
+      await page.keyboard.press('Escape');
+      await approvalDialog.waitFor({ state: 'detached' });
+      await page.unroute('**/api/agent-approvals*');
+      record('V196-4c', 'passed', '403 顶栏琥珀态实测 21s 零自动轮询、弹窗零技术词人话恢复卡、手动重新检测恢复 0 条正常态全部通过');
+    } catch (error) {
+      record('V196-4', 'failed', error instanceof Error ? error.message : String(error));
+      throw error;
+    }
+
+    // 视口恢复标准桌面尺寸并回工作台首页，清理监听后统一断言零 JS 报错与零预期外 HTTP/外网请求。
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await page.getByRole('button', { name: '工作台', exact: true }).first().click();
+    await page.waitForTimeout(300);
+    page.off('response', onV196Response);
+    page.off('request', onV196Request);
+    assert.deepEqual(v196UnexpectedHttp, [], `V196 流程出现预期外 HTTP >=400：${v196UnexpectedHttp.join(' | ')}`);
+    assert.deepEqual(v196ExternalRequests, [], `V196 流程出现外部网络请求：${v196ExternalRequests.join(' | ')}`);
     assert.deepEqual(errors, []);
   } catch (error) {
     record('C1/D1', 'failed', error instanceof Error ? error.message : String(error));

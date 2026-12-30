@@ -36,7 +36,7 @@ export function createTaskStore(deps: {
   const scheduleNext = () => {
     clearTimeout(timer);
     timer = undefined;
-    if (disposed || !visible?.() || pending.has(state.activeBucket)) return;
+    if (disposed || !visible?.() || pending.has(state.activeBucket) || state.readState.phase === 'forbidden') return;
     timer = setTimeout(() => {
       timer = undefined;
       if (visible?.()) void refresh();
@@ -90,7 +90,9 @@ export function createTaskStore(deps: {
       if (latest()) {
         clearTimeout(pending.get(bucket));
         pending.delete(bucket);
-        if (primary() || !timer) scheduleNext();
+        if (state.readState.phase !== 'forbidden' && currentRead(bucket).phase !== 'forbidden' && (primary() || !timer)) {
+          scheduleNext();
+        }
       }
     }
   };

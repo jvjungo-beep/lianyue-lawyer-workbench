@@ -37,6 +37,8 @@ export interface DeadlineItemActionOptions {
   onExpandedChange?: (expanded: boolean) => void;
   /** 由 AI 主控解析出的改期预填请求（仅案件待办面板使用）。 */
   rescheduleRequest?: DeadlineRescheduleRequest;
+  /** 工具栏水平对齐：案件内列表默认靠右，首页日程与待办传 'start' 与未立项 Tab 对齐。 */
+  toolbarAlign?: 'start' | 'end';
 }
 
 export interface DeadlineItemActionElements {
@@ -60,7 +62,8 @@ export function useDeadlineItemActions(
     converted = false,
     onConvertToLog,
     onExpandedChange,
-    rescheduleRequest
+    rescheduleRequest,
+    toolbarAlign = 'end'
   } = options;
   const [panel, setPanel] = useState<ActionPanel | null>(null);
   const [editing, setEditing] = useState(false);
@@ -414,13 +417,15 @@ export function useDeadlineItemActions(
   const iconButton = 'inline-flex h-7 w-7 items-center justify-center rounded-md border transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-45';
   const neutralButton = `${iconButton} border-slate-200 bg-white text-slate-500 hover:border-slate-300 hover:bg-slate-50 hover:text-[#17243a]`;
   const toggledButton = `${iconButton} border-[#e2bdc8] bg-[#f9edf0] text-[#9f1e3a]`;
+  const completeButton = `${iconButton} border-emerald-200 bg-emerald-50 text-emerald-700 hover:border-emerald-300 hover:bg-emerald-100 hover:text-emerald-800`;
+  const completeDraftButton = `${iconButton} border-amber-300 bg-amber-50 text-amber-700 hover:border-amber-400 hover:bg-amber-100 hover:text-amber-800`;
 
   const toolbar = (
     <div
       role="group"
       aria-label={`待办操作：${deadline.title}`}
       data-deadline-actions={deadline.id}
-      className="flex flex-wrap items-center justify-end gap-1"
+      className={`flex flex-wrap items-center gap-1 ${toolbarAlign === 'start' ? 'justify-start' : 'justify-end'}`}
     >
       {onConvertToLog && (
         <button
@@ -444,7 +449,7 @@ export function useDeadlineItemActions(
             title={hasCompletionDraft ? '核对并办结' : '直接办结（无需填写具体情况）'}
             aria-label={`${hasCompletionDraft ? '核对并办结' : '办结待办'}：${deadline.title}`}
             data-deadline-action="complete"
-            className="brand-primary inline-flex h-7 w-7 items-center justify-center cursor-pointer disabled:cursor-not-allowed"
+            className={hasCompletionDraft ? completeDraftButton : completeButton}
           >
             {busy === 'complete' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
           </button>

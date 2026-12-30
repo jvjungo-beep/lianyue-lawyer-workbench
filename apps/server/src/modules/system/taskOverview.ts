@@ -67,7 +67,11 @@ export function getTaskOverview(input: { scopeId: string; bucket?: Bucket; curso
   }
   const limit = Math.min(100, input.limit || 50);
   const cursor = parseCursor(input.cursor, bucket);
+  // 计数、未读完成与专属筛选桶维持网页会话上下文（ux_task_context）严谨口径；
+  // 仅 bucket='all' 额外纳入无 ux_task_context 的历史/微信旧任务（projectTask 标 legacy_readonly 只读）。
+  // 两者共用 visibleTaskRows 的 (c.scope_id IS NULL OR c.scope_id=?) 与案件可见性约束。
   const rows = visibleTaskRows(input.scopeId, { chatOnly: true, overview: true });
+  const allRows = bucket === 'all' ? visibleTaskRows(input.scopeId, { overview: true }) : rows;
   let pending: ReturnType<typeof pendingApprovals> | undefined;
   try { pending = pendingApprovals(input.scopeId, new Map(rows.map(row => [row.id, row.case_id]))); }
   catch { /* 待审源不可用时，不能把关联中的完成项断言为未读。 */ }
@@ -84,7 +88,7 @@ export function getTaskOverview(input: { scopeId: string; bucket?: Bucket; curso
     return { ...base, approvals: result.records, nextCursor: result.nextCursor,
       items: rows.filter(row => taskIds.has(row.id)).map(row => getTaskRun(row.id, input.scopeId)!).filter(Boolean) };
   }
-  const selected = { active, failed, unseenDone: unseen, all: rows }[bucket];
+  const selected = { active, failed, unseenDone: unseen, all: allRows }[bucket];
   const result = page(selected, row => [row.created_at, row.id], limit, bucket, cursor);
   const items = result.records.map(row => getTaskRun(row.id, input.scopeId)!).filter(Boolean);
   return { ...base, items, nextCursor: result.nextCursor,

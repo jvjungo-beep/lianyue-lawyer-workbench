@@ -88,3 +88,58 @@ test('轮询停止后可重启，连续失败按 5/10/20/30 秒退避且手动�
     (globalThis as any).setTimeout = originalSetTimeout;
   }
 });
+
+test('403 会话失效后停止后台自动轮询，手动 refresh 恢复后重新排定轮询', async () => {
+  const originalSetTimeout = globalThis.setTimeout;
+  const originalClearTimeout = globalThis.clearTimeout;
+  const scheduled: Array<{ handle: unknown; delay: number; cleared: boolean }> = [];
+  (globalThis as any).setTimeout = (callback: () => void, delay?: number) => {
+    const handle = originalSetTimeout(callback, 60_000);
+    scheduled.push({ handle, delay: delay || 0, cleared: false });
+    return handle;
+  };
+  (globalThis as any).clearTimeout = (handle: unknown) => {
+    const found = scheduled.find(item => item.handle === handle);
+    if (found) found.cleared = true;
+    originalClearTimeout(handle as any);
+  };
+  const activeTimers = () => scheduled.filter(item => !item.cleared && item.delay >= 5000);
+
+  try {
+    let sessionOk = true;
+    let reads = 0;
+    const snapshot = { asOf: 't1', counts: { active: 0, pendingApprovals: 0, unseenDone: 0, failed: 0 }, items: [] };
+    const store = createTaskStore({ loadOverview: async () => {
+      reads += 1;
+      if (!sessionOk) throw Object.assign(new Error('会话失效'), { status: 403, code: 'WORKBENCH_SESSION_REQUIRED' });
+      return snapshot as any;
+    } });
+
+    await store.refresh();
+    store.startPolling(() => true);
+    const afterStart = reads;
+    assert.ok(activeTimers().length >= 1, '正常态已排定轮询定时器');
+
+    sessionOk = false;
+    await store.refresh();
+    assert.equal(store.getState().readState.phase, 'forbidden');
+    assert.equal(store.getState().readState.errorCode, 'WORKBENCH_SESSION_REQUIRED');
+    assert.equal(activeTimers().length, 0, '403 后不得保留任何待触发的后台轮询定时器');
+
+    store.setBucket('failed');
+    store.startPolling(() => true);
+    await new Promise((resolve) => originalSetTimeout(resolve, 20));
+    assert.equal(activeTimers().length, 0, '403 后切桶或重启可见性轮询仍不排定定时器');
+    assert.equal(reads, afterStart + 1, '等待期间没有偷偷发出新请求');
+
+    sessionOk = true;
+    await store.refresh('failed');
+    assert.equal(store.getState().readState.phase, 'ready');
+    assert.ok(activeTimers().length >= 1, '手动刷新恢复 ready 后自动恢复后台轮询排期');
+    store.dispose();
+    assert.equal(activeTimers().length, 0);
+  } finally {
+    (globalThis as any).setTimeout = originalSetTimeout;
+    (globalThis as any).clearTimeout = originalClearTimeout;
+  }
+});

@@ -199,12 +199,12 @@ export const TopBar: React.FC<TopBarProps> = ({
   const [letterOpen,setLetterOpen]=useState(false);
   return (
     <>
-      <header className="app-topbar h-13 shrink-0 border-b border-[#e3e6eb] bg-white px-5 flex items-center justify-between gap-5 z-20">
-        <div className="flex items-center gap-4 min-w-0 relative">
+      <header className="app-topbar h-13 shrink-0 border-b border-[#e3e6eb] bg-white px-5 flex items-center justify-between gap-3 z-20">
+        <div className="flex items-center gap-3 min-w-0 relative">
           <button
             onClick={onGoOverview}
             title="返回案件总览"
-            className="flex shrink-0 cursor-pointer items-center gap-2 text-left"
+            className="flex h-8 shrink-0 cursor-pointer items-center gap-2 text-left"
           >
             <img
               src="/assets/images/lianyue-mark.png"
@@ -212,15 +212,15 @@ export const TopBar: React.FC<TopBarProps> = ({
               aria-hidden="true"
               className="h-7 w-9 shrink-0 object-contain"
             />
-            <span className="text-[14.5px] font-semibold tracking-[0.02em] text-[#17243a]">连越专属律师工作台</span>
+            <span className="whitespace-nowrap text-[14.5px] font-semibold tracking-[0.02em] text-[#17243a]">连越专属律师工作台</span>
           </button>
 
-          <div className="hidden lg:block h-4 w-px bg-slate-200" />
-          <nav className="hidden lg:flex items-center gap-1" aria-label="主导航">
+          <div className="h-4 w-px shrink-0 bg-slate-200" />
+          <nav className="flex shrink-0 items-center gap-1" aria-label="主导航">
             <button
               type="button"
               onClick={onGoOverview}
-              className={`h-8 rounded-md px-2.5 text-xs font-medium cursor-pointer ${
+              className={`h-8 shrink-0 whitespace-nowrap rounded-md px-2.5 text-xs font-medium cursor-pointer ${
                 viewMode === 'today' || viewMode === 'overview'
                   ? 'bg-[#f1f5f9] font-semibold text-[#17243a]'
                   : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
@@ -232,7 +232,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               <button
                 type="button"
                 onClick={onOpenTasks}
-                className={`h-8 rounded-md px-2.5 text-xs font-medium cursor-pointer ${
+                className={`h-8 shrink-0 whitespace-nowrap rounded-md px-2.5 text-xs font-medium cursor-pointer ${
                   viewMode === 'tasks'
                     ? 'bg-[#f1f5f9] font-semibold text-[#17243a]'
                     : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
@@ -261,7 +261,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               <button
                 onClick={() => { setCaseQuery(''); setCaseMenuOpen((o) => !o); }}
                 aria-expanded={caseMenuOpen}
-                className="case-switcher flex min-w-0 max-w-[330px] items-center gap-2 rounded-md border border-transparent px-2 py-2 cursor-pointer"
+                className="case-switcher flex h-8 min-w-0 max-w-[330px] items-center gap-2 rounded-md border border-transparent px-2 cursor-pointer"
               >
                 <span className="case-name truncate text-[13px] font-medium">
                   {currentCase ? currentCase.caseName : '选择或新建诉讼案件'}
@@ -359,12 +359,12 @@ export const TopBar: React.FC<TopBarProps> = ({
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5">
           {onOpenContractReview && (
             <button
               type="button"
               onClick={onOpenContractReview}
-              className={`flex h-9 items-center gap-1.5 rounded-md border px-2.5 text-xs cursor-pointer ${
+              className={`flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 text-xs cursor-pointer ${
                 viewMode === 'contract'
                   ? 'border-[#a61e3c]/30 bg-rose-50 font-medium text-[#9f1e3a]'
                   : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
@@ -378,7 +378,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <AgentApprovalCenter activeCaseId={currentCase?.caseId} />
           <button
             onClick={openSettingsModal}
-            className="topbar-glass flex h-9 items-center gap-2 rounded-md px-3 text-xs cursor-pointer"
+            className="topbar-glass flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs cursor-pointer"
             title="模型、隐私与本机运行设置"
           >
             <span className={`status-dot ${settings?.hasChatKey || settings?.hasLawFirmKey ? 'bg-emerald-600' : 'bg-amber-500'}`} />
@@ -389,7 +389,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           {viewMode === 'case' && !hidePreviewToggle && (
             <button
               onClick={onTogglePreview}
-              className="topbar-glass flex h-9 items-center gap-1.5 rounded-md px-2.5 text-xs cursor-pointer"
+              className="topbar-glass flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs cursor-pointer"
               title={showPreview ? '收起预览' : '展开预览'}
             >
               {showPreview ? <PanelRightClose className="w-4 h-4" /> : <PanelRightOpen className="w-4 h-4" />}
@@ -398,10 +398,10 @@ export const TopBar: React.FC<TopBarProps> = ({
           )}
 
           <button
-            onClick={() => setLetterOpen(true)} className="topbar-glass h-10 shrink-0 rounded-md px-3 text-xs font-medium cursor-pointer">文书起草</button>
+            onClick={() => setLetterOpen(true)} className="topbar-glass h-8 shrink-0 whitespace-nowrap rounded-md px-3 text-xs font-medium cursor-pointer">文书起草</button>
           <button
             onClick={onOpenGlobalIntake}
-            className="brand-primary flex h-10 items-center gap-2 rounded-md px-3.5 text-xs font-medium text-white cursor-pointer"
+            className="brand-primary flex h-8 shrink-0 items-center gap-1.5 rounded-md px-3.5 text-xs font-medium text-white cursor-pointer"
             title="拖入传票或证据，自动按案号与当事人关联案件"
           >
             <Inbox className="w-4 h-4" />

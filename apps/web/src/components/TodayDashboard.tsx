@@ -105,7 +105,8 @@ const DashboardDeadlineRow: React.FC<DashboardDeadlineRowProps> = ({
     onConvertToLog,
     onChanged,
     onNotify,
-    onError
+    onError,
+    toolbarAlign: 'start'
   });
   return (
     <div className="border-b border-[#f2f4f8] py-3" data-dashboard-deadline-id={item.id}>
@@ -121,23 +122,25 @@ const DashboardDeadlineRow: React.FC<DashboardDeadlineRowProps> = ({
           </div>
         </div>
         <div className="min-w-0 flex-1">
-          <button
-            type="button"
-            aria-label={`打开案件待办：${item.title}`}
-            onClick={() => onEnterCase(item.caseId, 'deadlines', item.id)}
-            className="block w-full cursor-pointer text-left"
-          >
-            <div className="truncate text-[13px] font-medium text-[#17243a] hover:text-[#9f1e3a]">{item.title}</div>
-            <div className="mt-0.5 truncate text-[11.5px] text-slate-400">
-              {caseName}{item.place ? ` · ${item.place}` : ''}
-            </div>
-          </button>
-          <div className="mt-2">{actions.toolbar}</div>
+          <div className="flex items-start justify-between gap-2">
+            <button
+              type="button"
+              aria-label={`打开案件待办：${item.title}`}
+              onClick={() => onEnterCase(item.caseId, 'deadlines', item.id)}
+              className="min-w-0 flex-1 cursor-pointer text-left"
+            >
+              <div className="truncate text-[13px] font-medium text-[#17243a] hover:text-[#9f1e3a]">{item.title}</div>
+              <div className="mt-0.5 truncate text-[11.5px] text-slate-400">
+                {caseName}{item.place ? ` · ${item.place}` : ''}
+              </div>
+            </button>
+            <span className={`shrink-0 rounded-md px-2 py-0.5 text-[11px] font-medium ${tag.cls}`}>
+              {tag.label}
+            </span>
+          </div>
+          <div className="mt-1.5">{actions.toolbar}</div>
           {actions.expanded && <div className="mt-2 space-y-2">{actions.panels}</div>}
         </div>
-        <span className={`shrink-0 rounded-md px-2 py-0.5 text-[11px] font-medium ${tag.cls}`}>
-          {tag.label}
-        </span>
       </div>
     </div>
   );
@@ -423,6 +426,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
     return merged.slice(0, 5);
   }, [backlog, todayItems, futureItems]);
   const recentScheduleTotal = backlog.length + todayItems.length + futureItems.length;
+  const currentTabTotal = scheduleTab === 'future' ? futureItems.length : recentScheduleTotal;
   const todayEntryCount = (schedule.byDate.get(today) || []).length;
 
   const scheduleRows: Array<
@@ -845,9 +849,9 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
               })}
             </div>
 
-            {scheduleTab !== 'standalone' && recentScheduleTotal > 5 && (
-              <div className="mt-2 text-[11px] text-slate-500">
-                摘要显示前 {scheduleTab === 'future' ? Math.min(5, futureItems.length) : 5} 项，另有 {Math.max(0, (scheduleTab === 'future' ? futureItems.length : recentScheduleTotal) - 5)} 项 · 今日共 {todayEntryCount} 项
+            {scheduleTab !== 'standalone' && currentTabTotal > 5 && (
+              <div className="mt-2 text-[11px] text-slate-500" data-testid="schedule-summary-note">
+                摘要显示前 {Math.min(5, currentTabTotal)} 项，另有 {Math.max(0, currentTabTotal - 5)} 项 · 今日共 {todayEntryCount} 项
                 <button type="button" onClick={() => setScheduleDetailOpen(true)} className="ml-2 text-[#9f1e3a] hover:underline cursor-pointer">展开全部 →</button>
               </div>
             )}
@@ -882,7 +886,15 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
               {loading && !data ? (
                 <div className="col-span-full py-10 text-center text-xs text-slate-400">正在读取日程与待办…</div>
               ) : error && !data ? (
-                <div className="col-span-full py-10 text-center text-xs text-rose-600">读取失败，请在「更多工具」中刷新重试</div>
+                <div className="col-span-full py-6" data-testid="schedule-initial-error">
+                  <div className="mx-auto flex max-w-md flex-col items-center rounded-xl border border-rose-200 bg-rose-50/70 px-4 py-5 text-center">
+                    <p className="text-xs font-semibold text-rose-800">日程与待办读取失败</p>
+                    <p className="mt-1.5 text-[11px] leading-5 text-rose-700">{error}</p>
+                    <button type="button" onClick={() => void load()} className="btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs cursor-pointer mt-3">
+                      <RefreshCw className="h-3.5 w-3.5" />重新读取
+                    </button>
+                  </div>
+                </div>
               ) : scheduleRows.length === 0 ? (
                 <div className="col-span-full flex flex-col items-center justify-center gap-2 py-10 text-center text-xs text-slate-400">
                   <span>{scheduleTab === 'standalone' ? '暂无未立项待办' : schedule.hasGap ? '有来源未读取，暂无法确认是否还有安排' : scheduleTab === 'future' ? '暂无已登记的未来事项' : '近期暂无待办节点'}</span>

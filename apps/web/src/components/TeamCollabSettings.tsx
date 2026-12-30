@@ -90,7 +90,7 @@ export const TeamCollabSettings: React.FC<TeamCollabSettingsProps> = ({ onNotify
       <section className="rounded-xl border border-[#e3e6eb] bg-white p-4 space-y-3">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-2.5">
-            <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-slate-800 text-white">
+            <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#fdf6f8] text-[#a61e3c]">
               <Cloud className="h-4 w-4" />
             </span>
             <div>

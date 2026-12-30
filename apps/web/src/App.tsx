@@ -1543,6 +1543,11 @@ const Workbench: React.FC = () => {
           cases={cases}
           onEnterCase={(id) => loadCaseDetail(id, { tab: 'assistant' })}
           onOpenTask={openTask}
+          onBackToWorkbench={async () => {
+            if (!(await protectDirtyPreview())) return;
+            leaveCase();
+            setViewMode('today');
+          }}
         />
       ) : viewMode === 'today' || !currentCaseId || !currentProfile ? (
         // 模块 6 入口由 A 侧决定；若选「更多工具」，只需向 TodayDashboard 传 onOpenCaseFactWorkbench 回调。
@@ -1962,11 +1967,11 @@ const Workbench: React.FC = () => {
         </div>
       )}
 
-      {readyFile && <button className="fixed bottom-6 right-8 z-50 rounded-lg bg-slate-800 px-4 py-3 text-sm text-white shadow-lg"
+      {readyFile && <button className="fixed bottom-6 right-8 z-50 flex max-w-md cursor-pointer items-center gap-1.5 rounded-lg border border-[#e7c9d2] bg-white px-4 py-3 text-left text-sm text-[#17243a] shadow-lg hover:bg-[#fdf6f8]"
         onClick={async () => {
           if (readyFile.id && currentCaseId === readyFile.caseId) await handleJumpCitation(readyFile.id, 1);
           else await loadCaseDetail(readyFile.caseId, { focusRelPath: readyFile.path, tab: 'info' });
-        }}>新文件已就绪，点击查看 {readyFile.name && '《' + readyFile.name + '》'}</button>}
+        }}><span>新文件已就绪，</span><span className="font-medium text-[#b42343]">点击查看{readyFile.name && '《' + readyFile.name + '》'}</span></button>}
 
       {localScanOpen && (
         <LocalScanModal
