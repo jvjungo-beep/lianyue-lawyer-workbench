@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.195`**（多 Agent 调度与额度回退接力规则：Codex 满/不可用→Antigravity，Antigravity 满/不可用→Kimi 3.1 Pro，不得卡死等待；同一时刻最多 1 个 Codex） · 累计迭代：**195 个版本**（`v0.1` → `v0.195`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.196`**（界面整洁度专项整改：审批/任务记录空态与 403 人话恢复引导、明确可点刷新按钮、柔和绿办结按钮、顶栏按钮统一 32px；Antigravity 评审 → ZCode k3.2-flash 实施） · 累计迭代：**196 个版本**（`v0.1` → `v0.196`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.196` | 2026-12-30 | 界面整洁度专项整改：Antigravity（gemini-4-neon-xhigh）评审产出 Spec → ZCode（kimi k3.2-flash、思考 max）实施。审批与任务记录补齐 403 会话人话恢复卡、5xx 错误卡与业务空态并停止 403 无效轮询；「状态未更新」拆出独立可点刷新按钮，全 0 收拢为「AI 空闲」；「日程与待办」办结按钮由红底黑勾改为柔和语义绿（`.brand-primary` 补白字），顶栏按钮统一 32px、桌面导航常显，修复「另有 0 项」与初始失败就地重读，清理 2 处深色底，`bucket='all'` 只读纳入历史/微信任务；`pnpm build` exit 0，`pnpm test:all` 服务端 1134/1134、前端 547/547、协作 69/69、MCP 6/6、vendor 143/143+执行计算 1/1、module7 PASS；隔离 Chrome 25 项通过（A1 600s 未测）；重启 3090 核对 health 与首页 `assets/index-C6IC-Df5.js`；P1-4 跨重启 scope 专题留后续。 | [HANDOVER_v0.196.md](docs/handover/HANDOVER_v0.196.md) |
 | `v0.195` | 2026-12-29 | 新增多 Agent 调度与额度回退接力规则并写入 `AGENTS.md` 与 `docs/AI_WORK_DISCIPLINE.md`：Codex 额度满/不可用立即改用 Antigravity，Antigravity 满/不可用立即改用 Kimi 3.1 Pro，不得卡在原地等待；同一时刻最多 1 个 Codex，切换保留检查点并如实说明；纯规则/文档改动，无运行时变更。 | [HANDOVER_v0.195.md](docs/handover/HANDOVER_v0.195.md) |
 | `v0.194` | 2026-12-29 | 工作台体验与可靠性整体整改：Codex 27 项审查→Spec v1.0→Kimi 首轮与 Antigravity 复审（Spec v2）→四路并行整改（安全审批/证据/草稿/DB、后端任务排期回执、前端核心连续性与任务状态、排期/待办/收件箱）→统一修复第二轮审计 9 P1/5 P2 与 4 组浅色主题深色按钮→Antigravity 复审 R3-01..06→ZCode（DeepSeek）修订 R3-01..08；`pnpm build` exit 0，`pnpm test:all` 服务端 1133/1133、前端 540/540、协作 69/69、MCP 6/6、vendor 143/143、执行计算 1/1、module7 PASS；隔离 Chrome 20 项通过（A1 600s 未测）；23–26/27b 仅设计未实施。 | [HANDOVER_v0.194.md](docs/handover/HANDOVER_v0.194.md) |
 | `v0.193` | 2026-12-29 | 首页与案件待办统一图标操作：新增共享 `useDeadlineItemActions` 与 `deadlineActions.ts`，统一「记为日志/办结/改期/更多/编辑/删除」6 个图标按钮；删除入口直接外露，首次点击仅展开确认条、必须再点「确认删除」才发送 `DELETE`，编辑弹窗移除删除按钮；改期统一为内联日期时间面板，首页「记为日志」接入统一首次确认弹窗并记录已转状态；`pnpm build` 通过，服务端 1068/1068、前端 475/475、协作 69/69、MCP 5/5、vendor 143/143、执行计算 1/1、module7 PASS；隔离 Chrome 实测通过并重启 3090 核对 health/首页。 | [HANDOVER_v0.193.md](docs/handover/HANDOVER_v0.193.md) |
