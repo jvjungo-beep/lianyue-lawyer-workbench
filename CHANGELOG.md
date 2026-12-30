@@ -6,6 +6,10 @@
 
 ---
 
+## v0.195（2026-12-29）— 多 Agent 调度与额度回退接力规则
+
+按用户明确要求写入 `AGENTS.md` 与 `docs/AI_WORK_DISCIPLINE.md`：**Codex 额度满/不可用时立即改用 Antigravity 继续；Antigravity 额度满/不可用时立即改用 Kimi 3.1 Pro 继续；不得卡在原地等待**。同时保留此前约束：同一时刻最多只运行 1 个 Codex 子代理，严禁并发多个 Codex；回退切换需保留当前工作树/检查点与验证证据并向用户说明原因；任务应限定范围与验收门禁，发现长时间无进展应及时停止切换；任何回退产出仍须经独立测试/复审通过后才能合并、提交和推送。本次为纯规则/文档改动，无代码、接口、数据库或运行时变更，3090 无需重启。见[交接](docs/handover/HANDOVER_v0.195.md)。
+
 ## v0.194（2026-12-29）— 工作台体验与可靠性整体整改（27 项审查 → 四路并行 → Antigravity 复审 → ZCode DeepSeek 修订）
 
 按用户指定流程完成 Codex 27 项眼查 → Codex Spec v1.0（`docs/WORKBENCH_UX_REMEDIATION_SPEC_v1.md`）→ Kimi 3.1 Pro 首轮 01–22 + 27a 实施 → Antigravity 独立复审 REJECT（后端对抗 19/20、Chrome 8/12 失败）并产出 Spec v2 → Codex/Kimi 四路并行整改（Lane 1 安全/审批/删除确认/证据回执/私有草稿/DB 底座，含 7 张 `ux_*` 本地表与旧库备份迁移、会话+CSRF+审批一次性核销；Lane 2 后台任务/会话/排期数据/建案/资料条件写/待补办回执；Lane 3 App 核心连续性/离开守卫/编辑器/任务状态/草稿层与审批证据组件；Lane 4 排期日历/未立项/待办生命周期/共享只读/收件箱/提醒文案 UI）→ 统一整合（证据回执接线、当前案件审批、第二轮 Kimi 审计 9 P1/5 P2 修复、浅色主题 4 组深色按钮改浅）→ 提交 `4950890` 后再交 Antigravity 独立复审（发现 R3-01～R3-06 六个阻断项）→ ZCode（DeepSeek）修复 R3-01～R3-08（证据请求同构、断回包回执恢复、持久化关闭、内联审批跨案阻断、首页 503 旧行保留、文件夹协作私有草稿迁移、三处待办/转日志表单草稿、真实行为测试扩充）提交 `1eb0cac`。验证：`pnpm build` exit 0；`pnpm test:all` 服务端 1133/1133、前端 540/540、协作 69/69、MCP 6/6、vendor 143/143、执行计算 1/1、module7 PASS；隔离 Chrome 脚本 20 项通过（A1 600s 未测，R3-01..07 均通过）。按 Spec 23–26、27b 仅设计未实施；Codex 复审因额度耗尽未完成，已由 Antigravity 独立复审+ZCode DeepSeek 修订闭环替代。本机已重启 3090 核对 health 与首页（`assets/index-CTm9F27E.js`）。见[交接](docs/handover/HANDOVER_v0.194.md)。

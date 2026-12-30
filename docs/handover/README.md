@@ -6,6 +6,8 @@
 
 > **v0.194 正式发布（2026-12-29，工作台体验与可靠性整体整改：Codex 27 项审查 → Spec v1.0 → Kimi 首轮 → Antigravity 复审 REJECT 与 Spec v2 → Codex/Kimi 四路并行（Lane1 安全审批证据/草稿/DB、Lane2 后端任务排期回执、Lane3 前端连续性/离开守卫/任务状态、Lane4 排期/待办/收件箱）→ 统一整合并修复第二轮审计 9 P1/5 P2 与 4 组浅色主题深色按钮 → Antigravity 第二轮复审 6 阻断 R3-01..06 → ZCode（DeepSeek）修复 R3-01..08；`pnpm build` exit 0，`pnpm test:all` 服务端 1133/1133、前端 540/540、协作 69/69、MCP 6/6、vendor 143/143、执行计算 1/1、module7 PASS；隔离 Chrome 20 项通过（A1 600s 未测），R3-01..07 全覆盖；23–26/27b 仅设计未实施）** [HANDOVER_v0.194.md](HANDOVER_v0.194.md)
 
+> **v0.195 正式发布（2026-12-29，新增多 Agent 调度与额度回退接力规则：Codex 额度满/不可用立即改用 Antigravity，Antigravity 满/不可用立即改用 Kimi 3.1 Pro，不得卡在原地等待；同一时刻最多 1 个 Codex，切换需保留检查点并如实说明；纯规则/文档改动，无运行时变更）** [HANDOVER_v0.195.md](HANDOVER_v0.195.md)
+
 > **v0.192 正式发布（2026-12-29，律所默认模型切换为 `Qwen4-35B-A3B-uncensored-NVFP4`：共享预设与后台默认模型/最大输出 65536/默认思考 `high` 同步更新，思考档位改为 `off(none)/low/high/xhigh` 并移除 `medium` 与 `no_think`，旧持久化 `medium` 迁移 `high`，直连/视觉/dsh/设置页全链路对齐；真实网关 high/low/none 实测 HTTP 200，`pnpm build` 通过，服务端 1068/1068、前端 474/474、协作 69/69、MCP 5/5、vendor 143/143、执行计算 1/1、module7 PASS；本机设置已更新并重启 3090 核对 health/settings/首页）** [HANDOVER_v0.192.md](HANDOVER_v0.192.md)
 
 > **v0.191 正式发布（2026-12-28，选择性合入 PR #12 无风险修复：Antigravity 独立复审、ZCode 选择性执行；从 `06c5d37` 基底仅合入 128 文件/4 本地提交，覆盖模块 6 案卷分析/OCR 人工稿与时间线、模块 4 合同审查技能与 LLM 审查、模块 5 独立校验与 Python 生成器、模块 7 既有起草/模板中心修复、重复重绑身份核验、补修后的正式归档状态锁；拒绝推送规则改写、旧案 409 目录守卫、koffi/ACL/Python ctypes 底座、外层事务写盘、模块 7 虚拟试填与历史/版本表改写；`pnpm build` 通过、定向服务端 250/250、前端 473/473、全量服务端 1056/1068（12 项 embedded-postgres 环境失败）；本机无外置盘，已按本机设置使用本地数据根 `/Users/jujun/LitigationHarnessLocal` 启动 3090 并核对 health 与首页资源）** [HANDOVER_v0.191.md](HANDOVER_v0.191.md)

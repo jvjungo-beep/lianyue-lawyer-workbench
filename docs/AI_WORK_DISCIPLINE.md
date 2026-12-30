@@ -84,3 +84,13 @@
    - 每次改动完成立即本地 `git commit`（格式：`vX.Y feat|fix|refactor|docs|test: 中文描述`），严禁把 `.env`、API Key、案卷、数据库、日志、`node_modules`、`.dsh-runtime` 提交入库。
    - 在 `main` 上完成发布提交后，按 `AGENTS.md` 授权自动执行 `git push origin main --tags`（严禁 `--force`），并核对 `HEAD`、`git status -sb` 与远端 ref；只有推送成功且远端可查时才可表述为「已推送／已同步」。
    - 代码/功能改动构建通过后自动重启本地 3090 服务，并实测 `/api/health` 与首页资源（纯文档/规则改动可不重启）；重启失败必须如实报告，不得把旧进程宣称为已更新。
+
+---
+
+## 六、多 Agent 协作与额度回退铁律（不得卡死等待）
+
+1. **强制接力顺序**：当前 Agent 额度满/不可用时，立即改用 **Codex → Antigravity → Kimi 3.1 Pro** 接力顺序中的下一个可用 Agent 继续：Codex 满/不可用用 Antigravity，Antigravity 满/不可用用 Kimi 3.1 Pro；不得停在原地等待额度重置，也不得隐瞒切换。
+2. **保留上下文**：切换前保存/确认工作树、检查点、未提交改动、规格与审查报告路径；新 Agent 继续使用同一工作区或明确隔离 worktree，不得丢弃已有进展。
+3. **Codex 单项限制**：同一时刻最多运行 1 个 Codex 子代理，严禁并发多个 Codex；用户 20 美元额度仅按单代理预算控制。
+4. **防止再次卡死**：任务必须拆分明确范围与验收门禁，发现 Agent 长时间无进展/无收敛时及时停止、保存检查点并切换下一位；不得反复等待同一不可用 Agent。
+5. **结论仍需验证**：任何回退 Agent 的产出都必须经独立复审/测试（`pnpm build`、`pnpm test:all`、隔离验证等）通过后才能合并、提交与推送；最终交付必须如实说明实际使用过的 Agent 与未测边界。

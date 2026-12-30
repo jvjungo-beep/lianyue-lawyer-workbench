@@ -3,7 +3,7 @@
 本项目是面向国内诉讼律师的定制智能体工作台（自研三栏 Web 前端 + DeepSeek Harness `dsh` 内核 + 独立法律 MCP + PRO 4000 当前 OCR）。
 
 ## 接手必读
-1. **先读工作纪律、模块契约与最新交接文档**：完整阅读 [docs/AI_WORK_DISCIPLINE.md](docs/AI_WORK_DISCIPLINE.md)（每次修订必读工作纪律）与 [docs/architecture/modules.md](docs/architecture/modules.md)（8+1 模块边界与坚果云防冲突红线），并打开 [docs/handover/README.md](docs/handover/README.md) 查看版本索引、阅读最新一版 `HANDOVER_v*.md`（当前最新：[HANDOVER_v0.194.md](docs/handover/HANDOVER_v0.194.md)）。双人协作操作指引见 [docs/TEAM_COLLAB_GUIDE.md](docs/TEAM_COLLAB_GUIDE.md)。
+1. **先读工作纪律、模块契约与最新交接文档**：完整阅读 [docs/AI_WORK_DISCIPLINE.md](docs/AI_WORK_DISCIPLINE.md)（每次修订必读工作纪律）与 [docs/architecture/modules.md](docs/architecture/modules.md)（8+1 模块边界与坚果云防冲突红线），并打开 [docs/handover/README.md](docs/handover/README.md) 查看版本索引、阅读最新一版 `HANDOVER_v*.md`（当前最新：[HANDOVER_v0.195.md](docs/handover/HANDOVER_v0.195.md)）。双人协作操作指引见 [docs/TEAM_COLLAB_GUIDE.md](docs/TEAM_COLLAB_GUIDE.md)。
 2. **数据与安全红线**：
    - 案件文件真实存放在 `CASE_STORAGE_ROOT`（未指定时：若外置硬盘 `/Volumes/external 4t` 已挂载则用 `/Volumes/external 4t/自研harness`，否则自动回退至 `~/LitigationHarnessData`；不要把业务案卷写进代码仓库目录）。
    - 手工 `pnpm start` 打印的一次性启动票据仅用于本机首开，属于敏感信息，应只写入本机私有临时日志，严禁重定向到共享或低权限日志；桌面启动优先使用 `启动工作台.command`（0700 临时目录中的 0600 `bootstrap.html`，不把票据放入 open 参数，延迟 10 秒清理）。
@@ -44,3 +44,11 @@
 5. 推送前先确认远端状态；只允许 fast-forward 或先合并／变基后再推送，**严禁 `git push --force`**。推送失败必须明确报告并保留本地提交，不得把「本地已提交」宣称为「远端已同步」。
 6. 即使本轮只修改文档或 `AGENTS.md`，也必须单独提交并自动推送；不得以“没有改代码”为由跳过。
 7. 每轮推送后核对 `HEAD`、`git status -sb` 与远端提交／标签，只有推送命令成功且远端可查时才可表述为「已推送／已同步」。
+
+## 多 Agent 调度与额度回退规则（用户明确制定，必守）
+
+- **Codex 额度满了/不可用时，立即改用 Antigravity 继续；Antigravity 额度也满了/不可用时，立即改用 Kimi 3.1 Pro 继续**；不得卡在原 Agent 等待额度恢复，不得因此停工。
+- 切换后必须保留当前工作树/检查点与已有验证证据，向用户如实说明切换原因，不需要用户再次发指令。
+- **同一时刻最多只运行 1 个 Codex 子代理，严禁并发多个 Codex**；不得用多开 Codex 消耗用户额度。
+- 回退接力时尽量缩小任务范围、明确文件边界与验收门槛，避免再次出现单 Agent 长时间无收敛运行；发现长时间无进展/卡死应及时停止并切换到下一可用 Agent。
+- 审查/整改循环同样遵循本规则：Codex 不可用可由 Antigravity 独立复审，再由 ZCode（DeepSeek）按审查清单修订；所有修改仍须通过隔离测试与最终验收后才能合并、提交和推送。
