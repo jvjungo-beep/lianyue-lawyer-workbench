@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Loader2, ScanSearch, ShieldCheck, X } from 'lucide-react';
 import type { SuspectCaseAudit, SuspectCaseGroup, SuspectCaseItem } from '@litigation/shared';
 import { api } from '../api';
+import { useModalDialog } from '../useModalDialog';
 
 interface SuspectDismissModalProps {
   open: boolean;
@@ -23,7 +24,7 @@ const GROUP_BADGES: Record<SuspectCaseGroup, { label: string; cls: string }> = {
   closed: { label: '已结案', cls: 'bg-sky-50 text-sky-700' }
 };
 
-/** 疑似误扫批量核查：勾选 → 预览确认 → 批量移出平台（物理文件夹零改动） */
+/** 疑似误扫批量核查：勾选 → 预览确认 → 批量移出平台（材料原件不动，写入跨机排除标记） */
 export const SuspectDismissModal: React.FC<SuspectDismissModalProps> = ({ open, onClose, onDismissed, onNotify }) => {
   const [audit, setAudit] = useState<SuspectCaseAudit | null>(null);
   const [loading, setLoading] = useState(false);
@@ -80,24 +81,31 @@ export const SuspectDismissModal: React.FC<SuspectDismissModalProps> = ({ open, 
       const res = await api.bulkDismissCases(selectedIds);
       setResult({ dismissed: res.dismissed.length, skipped: res.skipped.length });
       setStep('done');
-      onNotify(`已移出 ${res.dismissed.length} 个疑似误扫目录：平台登记已清理，电脑上的文件夹与文件未做任何改动`);
+      onNotify(`已移出 ${res.dismissed.length} 个疑似误扫目录：平台登记已清理，材料原件未删除、未移动；已写入跨机排除标记，可在设置中恢复登记`);
       await onDismissed(res.dismissed.length);
     } catch (err) {
       onNotify(`批量移出失败：${err instanceof Error ? err.message : String(err)}`);
     } finally { setBusy(false); }
   };
 
+  const requestClose = () => {
+    if (busy) return;
+    if (step === 'confirm') { setStep('select'); return; }
+    onClose();
+  };
+  const dialogRef = useModalDialog(open, requestClose, { busy });
+
   if (!open) return null;
 
   return (
     <div className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="flex h-[86vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
+      <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="疑似误扫批量核查" className="flex h-[86vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl outline-none">
         <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-4 py-3">
           <div>
             <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900"><ScanSearch className="h-4 w-4 text-[#a61e3c]" />疑似误扫批量核查</h3>
-            <p className="mt-0.5 text-[11px] text-slate-500">勾选后批量移出平台；只删平台登记与索引，电脑上的文件夹与文件不会被动</p>
+            <p className="mt-0.5 text-[11px] text-slate-500">勾选后批量移出平台；只删平台登记与索引，材料原件不删除、不移动，会写入跨机排除标记</p>
           </div>
-          <button type="button" onClick={onClose} className="cursor-pointer p-1 text-slate-400 hover:text-slate-700"><X className="h-4 w-4" /></button>
+          <button type="button" aria-label="关闭疑似误扫核查" onClick={requestClose} className="cursor-pointer p-1 text-slate-400 hover:text-slate-700"><X className="h-4 w-4" /></button>
         </div>
 
         {step === 'select' && (
@@ -212,7 +220,7 @@ export const SuspectDismissModal: React.FC<SuspectDismissModalProps> = ({ open, 
               <ShieldCheck className="h-10 w-10 text-emerald-500" />
               <p className="text-sm font-semibold text-slate-800">已移出 {result?.dismissed ?? 0} 个目录</p>
               <p className="max-w-md text-xs leading-6 text-slate-500">
-                平台登记与索引已清理，电脑上的文件夹与文件未做任何改动。这些目录已进入「已排除目录」，扫描不会再收回平台。
+                平台登记与索引已清理，材料原件未删除、未移动。已写入跨机排除标记（_案件元数据.json excluded + _并非案件项目.md），这些目录已进入「已排除目录」，扫描不会再收回平台；跨机同步需由坚果云自行完成。
                 {result && result.skipped > 0 && `（${result.skipped} 个因已不存在被跳过）`}
               </p>
             </div>

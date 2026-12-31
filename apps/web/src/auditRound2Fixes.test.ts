@@ -66,7 +66,7 @@ test('单条移除、失败卡关闭、AI 候选放弃均需二次确认', () =>
   const intake = read('./components/GlobalIntakeModal.tsx');
   const commandBar = read('./components/CaseCommandBar.tsx');
   const deadlines = read('./components/DeadlinesPanel.tsx');
-  assert.match(intake, /confirmRemovePendingIndex/);
+  assert.match(intake, /confirmRemovePendingId/);
   assert.match(intake, /确认移出《\{f\.name\}》？/);
   assert.match(commandBar, /confirmCloseCardId/);
   assert.match(commandBar, /确认放弃原卡片？/);
@@ -119,7 +119,7 @@ test('证据回执冻结原请求字段并接入命令卡与 App 文档刷新', 
 test('首页同日/同刻摘要按来源精确分派且未立项可打开操作详情', () => {
   const today = read('./components/TodayDashboard.tsx');
   assert.match(today, /const openSummaryEntry = \(entry: ScheduleEntry\) => \{/);
-  assert.match(today, /if \(entry\.standalone\) \{[\s\S]*?setMiniStandalone\(entry\.standalone\)/);
+  assert.match(today, /if \(entry\.standalone\) \{[\s\S]*?setMiniStandaloneId\(entry\.standalone\.id\)/);
   assert.match(today, /if \(entry\.source === 'team'\)[\s\S]*?onOpenTeamTodos/);
   assert.doesNotMatch(today, /onClick=\{\(\) => entry\.caseId && onEnterCase\(entry\.caseId, 'deadlines', entry\.deadline\?\.id\)\}/);
   assert.match(read('./scheduleCalendar.ts'), /\.\.\.\(data\.unscheduledItems \|\| \[\]\)/);
@@ -128,7 +128,7 @@ test('首页同日/同刻摘要按来源精确分派且未立项可打开操作�
 
 test('未立项写回执与看板读取失败分离，不出现成功+失败矛盾反馈', () => {
   const today = read('./components/TodayDashboard.tsx');
-  assert.match(today, /const load = async \(\): Promise<boolean>/);
+  assert.match(today, /const load = async \(options: \{ includeTeam\?: boolean \} = \{\}\): Promise<boolean>/);
   assert.match(today, /const refreshAfterWrite = async \(\) => \{/);
   assert.match(today, /if \(!\(await load\(\)\)\) throw new Error\('看板列表刷新失败'\)/);
   assert.match(today, /setOperationError\(''\)/);

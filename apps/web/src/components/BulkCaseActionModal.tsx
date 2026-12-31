@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Loader2, ShieldCheck, X, XCircle } from 'lucide-react';
 import type { BulkDismissResult, CaseSummary } from '@litigation/shared';
 import type { BulkUpdateCaseWorkStatusResult } from '../bulkCaseActions';
+import { useModalDialog } from '../useModalDialog';
 
 export type BulkCaseAction = 'dismiss' | 'close';
 export type BulkCaseActionResult = BulkDismissResult | BulkUpdateCaseWorkStatusResult;
@@ -27,6 +28,9 @@ export const BulkCaseActionModal: React.FC<{
     setError('');
     setResult(null);
   }, [open, action, cases.map((item) => item.id).join(',')]);
+
+  const requestClose = () => { if (!busy) onClose(); };
+  const dialogRef = useModalDialog(open && Boolean(action), requestClose, { busy });
 
   // 组件无条件挂载在首页案卷列表上：未打开时必须返回 null，否则全屏遮罩会盖死整个工作台。
   if (!open || !action) return null;
@@ -56,7 +60,7 @@ export const BulkCaseActionModal: React.FC<{
 
   return (
     <div className="modal-backdrop fixed inset-0 z-[60] flex items-center justify-center p-4">
-      <div role="dialog" aria-modal="true" aria-labelledby="bulk-case-action-title" className="flex max-h-[82vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
+      <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="bulk-case-action-title" className="flex max-h-[82vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl outline-none">
         <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-4 py-3">
           <div>
             <h2 id="bulk-case-action-title" className="flex items-center gap-2 text-sm font-semibold text-slate-900">
@@ -65,7 +69,7 @@ export const BulkCaseActionModal: React.FC<{
             </h2>
             <p className="mt-0.5 text-[11px] text-slate-500">已选择 {cases.length} 个案件，请逐项核对</p>
           </div>
-          <button type="button" aria-label="关闭批量操作" disabled={busy} onClick={onClose} className="cursor-pointer p-1 text-slate-400 hover:text-slate-700 disabled:opacity-50"><X className="h-4 w-4" /></button>
+          <button type="button" aria-label="关闭批量操作" disabled={busy} onClick={requestClose} className="cursor-pointer p-1 text-slate-400 hover:text-slate-700 disabled:opacity-50"><X className="h-4 w-4" /></button>
         </div>
 
         {!result ? (
@@ -122,7 +126,7 @@ export const BulkCaseActionModal: React.FC<{
                 ) : (
                   <div>
                     <p className="font-medium">已移出 {result.dismissed.length} 个案件，跳过 {result.skipped.length} 个</p>
-                    <p>电脑上的目录与文件逐字节未动；可在设置的排除清单中恢复。</p>
+                    <p>材料原件未删除、未移动。已写入跨机排除标记（_案件元数据.json excluded + _并非案件项目.md），可在设置中恢复登记；跨机同步需由坚果云自行完成。</p>
                   </div>
                 )}
               </div>
@@ -141,7 +145,14 @@ export const BulkCaseActionModal: React.FC<{
                 </div>
               ) : (
                 <div className="mt-3 space-y-1.5">
-                  {result.dismissed.map((item) => <div key={item.caseId} className="rounded border border-slate-200 px-3 py-2 text-xs text-slate-700">已移出 · {item.caseName}（清理 {item.documentCount} 份材料索引）</div>)}
+                  {result.dismissed.map((item) => {
+                    const originalRoot = cases.find((c) => c.id === item.caseId)?.rootPath;
+                    const renamed = originalRoot && originalRoot !== item.rootPath;
+                    return <div key={item.caseId} className="rounded border border-slate-200 px-3 py-2 text-xs text-slate-700">
+                      <div>已移出 · {item.caseName}（清理 {item.documentCount} 份材料索引）· 已写入跨机排除标记</div>
+                      {renamed && <div className="mt-0.5 break-all font-mono text-[10px] text-amber-700">目录已去除「结案」标记并重命名：{originalRoot} → {item.rootPath}</div>}
+                    </div>;
+                  })}
                   {result.skipped.map((item) => <div key={item.caseId} className="rounded border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">已跳过 · {cases.find((c) => c.id === item.caseId)?.name || item.caseId}：{item.reason}</div>)}
                 </div>
               )}

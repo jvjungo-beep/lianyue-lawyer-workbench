@@ -26,23 +26,41 @@ export interface ClientEntryDraft {
   needsReview?: boolean;
 }
 
-function PlanDetails({ plan, scope, clientSelection, onClientSelectionChange }: {
+function PlanDetails({ plan, scope, clientSelection, onClientSelectionChange, personalV2 = false }: {
   plan: LogExportPreview;
   scope: CollabScope;
   clientSelection?: Record<string, ClientEntryDraft>;
   onClientSelectionChange?: (next: Record<string, ClientEntryDraft>) => void;
+  personalV2?: boolean;
 }) {
+  const isBackup = plan.purpose === 'log_backup';
+  const formatText = plan.formats?.length
+    ? plan.formats.join(' + ')
+    : isBackup
+      ? '加密日志备份包（.lhb）'
+      : '计划未提供格式';
+  const dateRangeText = plan.dateRange
+    ? `${plan.dateRange.from} 至 ${plan.dateRange.to}`
+    : isBackup
+      ? '计划未提供日期范围'
+      : '无日期';
   return <div className="mt-2 space-y-1 rounded border border-slate-200 bg-white p-2.5 text-[11px] leading-5 text-slate-600">
     <p><strong>案件：</strong>{plan.caseName || '本案'}{plan.caseNumber ? `（${plan.caseNumber}）` : ''}</p>
     <p><strong>范围：</strong>{plan.caseIds.length === 1 ? '本案' : `${plan.caseIds.length} 个案件`} · {plan.shareScopeLabel || (scope === 'team' ? '团队中央授权快照' : '本机私有（仅本机）')} · 落点：{plan.destinationLabel || plan.destinationId}</p>
-    <p><strong>来源：</strong>{plan.source === 'remote' ? '团队中央日志' : '本机日志'}；<strong>日期范围：</strong>{plan.dateRange ? `${plan.dateRange.from} 至 ${plan.dateRange.to}` : '无日期'}；<strong>格式：</strong>{(plan.formats || ['docx', 'jpg']).join(' + ')}</p>
+    <p><strong>来源：</strong>{plan.source === 'remote' ? '团队中央日志' : '本机日志'}；<strong>日期范围：</strong>{dateRangeText}；<strong>格式：</strong>{formatText}{personalV2 && isBackup ? '（仅预览，未生成备份文件）' : ''}</p>
     <p><strong>数量：</strong>有效 {plan.entryCount} 条{plan.versionCount !== undefined ? ` · 历史 ${plan.versionCount} 版` : ''}{plan.deletedCount !== undefined ? ` · 删除 ${plan.deletedCount} 条` : ''} · 预计 {formatBytes(plan.estimatedBytes)}</p>
     {plan.purpose === 'log_backup' && <p><strong>空间：</strong>生成＋验包峰值约 {formatBytes(plan.estimatedPeakBytes)}；目标余量 {plan.availableBytes === null ? '未知' : plan.availableBytes === undefined ? '未知' : formatBytes(plan.availableBytes)}；新旧包并存：{plan.newOldCoexist ? '是（不清理旧包）' : '否/未知'}；同盘风险：本机目录与主机故障可能同时丢失。</p>}
     <p><strong>快照：</strong>{new Date(plan.capturedAt).toLocaleString('zh-CN')} · 计划 {plan.planId}{plan.watermark !== undefined ? ` · H=${plan.watermark}` : ''} · 有效至 {new Date(plan.expiresAt).toLocaleString('zh-CN')}</p>
     {plan.exclusions.length > 0 && <div className="rounded bg-amber-50 p-2 text-amber-900"><strong>排除项：</strong>{plan.exclusions.map((item, index) => <p key={`${item.code}-${index}`}>{item.message}（{item.count}）</p>)}</div>}
     {(plan.suspectedDuplicates || []).length > 0 && <div className="rounded bg-rose-50 p-2 text-rose-800"><strong>疑似重复（导出前请逐条确认）：</strong>{(plan.suspectedDuplicates || []).map((item) => <p key={item.logIds.join(',')}>{item.date} · {item.message}</p>)}</div>}
     {plan.purpose === 'client_report' && <div className="rounded border border-slate-200 bg-slate-50 p-2">
-      <div className="font-medium text-slate-700">逐条实际对客文本（默认仅含明确可对客内容，不含署名、历史、撤销项与内部批注；疑似重复或用途不明条目默认不选，请逐条确认或修改对客文本）：</div>
+      <div className="font-medium text-slate-700">
+        {personalV2
+          ? '逐条实际对客文本（V2 默认仅含中央授权的明确可对客内容；不含署名、历史、撤销项与内部批注；疑似重复或用途不明条目默认不选，请逐条确认）：'
+          : plan.source === 'remote' || scope === 'team'
+            ? '逐条实际对客文本（团队客户版候选按当前读权与导出计划生成，最终须逐条确认；显式内部记录已排除，请核对每一条候选与对客文本）：'
+            : '逐条实际对客文本（本机客户版候选：未勾选「不可对客」的日志默认进入候选，显式内部记录已排除；最终仍须逐条确认或修改对客文本）：'}
+      </div>
       {(plan.entries || []).length === 0 ? <p className="text-slate-400">没有可对客内容</p> : (
         <div className="mt-1 max-h-56 space-y-1.5 overflow-auto">
           {(plan.entries || []).map((entry) => {
@@ -365,7 +383,13 @@ export function CaseLogExportControls({
   }
 
   return <div className={`${compact ? 'mt-2 max-h-[50vh] space-y-2 overflow-y-auto pr-0.5 text-xs thin-scroll' : 'mt-3 space-y-2 text-xs'}`} data-testid="case-log-export-controls">
-    <p className="rounded border border-sky-200 bg-sky-50 px-2 py-1 text-[10.5px] leading-4 text-sky-800">个人空间 V2 日志默认不对客；内部记录或未获准正文由中央先排除，绝不进入清单或成品。生成与发布分开，不自动发送；已改为不可对客后旧计划立即失效。</p>
+    <p className="rounded border border-sky-200 bg-sky-50 px-2 py-1 text-[10.5px] leading-4 text-sky-800">
+      {personalV2ProfileId
+        ? '个人空间 V2 日志默认不对客；内部记录或未获准正文由中央先排除，绝不进入清单或成品。生成与发布分开，不自动发送；已改为不可对客后旧计划立即失效。'
+        : scope === 'team'
+          ? '团队日志：客户版候选按当前成员读权与导出计划生成，生成前请逐条核对待导出候选；内部记录请明确标记「不可对客」。生成与发布分开，不自动发送。'
+          : '本机日志：未勾选「不可对客」的日志会默认进入客户版候选，请逐条核对后再生成；勾选「不可对客」的内部记录不会进入客户版。生成与发布分开，不自动发送。'}
+    </p>
     {personalV2ProfileId && <p className="rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[10.5px] leading-4 text-amber-800">V2 客户版导出已接入中央过滤清单；V2 备份当前仅提供权限与洁净清单预览，.lhb 新格式打包尚未实施，不会生成备份文件。</p>}
     <div className="flex flex-wrap items-center gap-1.5">
       <button type="button" disabled={(!hasCustomerLogs && !personalV2ProfileId) || Boolean(busy)} onClick={() => void previewClient()} className="btn-secondary flex items-center gap-1 px-2.5 py-1 text-[11px] cursor-pointer disabled:opacity-45">
@@ -379,7 +403,7 @@ export function CaseLogExportControls({
 
     {clientPlan && <section className="rounded-lg border border-slate-200 bg-slate-50 p-2.5" aria-label="客户版导出预览">
       <div className="flex items-center justify-between gap-2"><strong>导出客户版 · 只读计划预览</strong><button type="button" onClick={() => setClientPlan(null)} className="text-slate-400 cursor-pointer">关闭</button></div>
-      <PlanDetails plan={clientPlan} scope={scope} clientSelection={clientSelection} onClientSelectionChange={(next) => {
+      <PlanDetails plan={clientPlan} scope={scope} personalV2={Boolean(personalV2ProfileId)} clientSelection={clientSelection} onClientSelectionChange={(next) => {
         // 对客清单改选后必须换新操作号；原操作号绑定旧确认清单，二次提交会冲突。
         clientOperation.current = '';
         setClientSelection(next);
@@ -389,7 +413,7 @@ export function CaseLogExportControls({
 
     {backupPlan && <section className="rounded-lg border border-slate-200 bg-slate-50 p-2.5" aria-label="本机备份计划">
       <div className="flex items-center justify-between gap-2"><strong>本机备份 · 固定范围后生成并回读</strong><button type="button" onClick={() => { if (!backupJob || ['verified', 'failed'].includes(backupJob.state)) setBackupPlan(null); }} className="text-slate-400 cursor-pointer">关闭</button></div>
-      <PlanDetails plan={backupPlan} scope={scope} />
+      <PlanDetails plan={backupPlan} scope={scope} personalV2={Boolean(personalV2ProfileId)} />
       {!backupJob && <div className="mt-2 space-y-2">
         <label className="block text-[11px] font-medium text-slate-700">独立恢复凭据（至少 12 个字符）<input aria-label="本机备份恢复凭据" type="password" value={backupPassword} onChange={(event) => setBackupPassword(event.target.value)} autoComplete="new-password" placeholder="仅随本机创建请求使用；不写入草稿或本地存储" className="field-control mt-1 w-full px-2.5 py-1.5 text-xs font-normal" /></label>
         <p className="text-[10px] leading-4 text-slate-500">请独立保管；遗失后可能无法解密验包。本机备份不等同于异地灾备。</p>

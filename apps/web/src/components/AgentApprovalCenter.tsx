@@ -124,12 +124,23 @@ function Center() {
     };
   }, [refreshCount, load]);
 
+  const triggerRef = useRef<HTMLElement | null>(null);
   const openCenter = useCallback(() => {
+    triggerRef.current = typeof document !== 'undefined' && document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setFocusedId('');
     setOpen(true);
     setTab('pending');
     void load('pending');
   }, [load]);
+
+  useEffect(() => {
+    if (open) return;
+    const trigger = triggerRef.current;
+    if (trigger?.isConnected) {
+      triggerRef.current = null;
+      window.setTimeout(() => { if (trigger.isConnected) trigger.focus({ preventScroll: true }); }, 0);
+    }
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -194,6 +205,7 @@ function Center() {
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4"
           role="dialog"
+          aria-modal="true"
           aria-label="Agent 高危操作审批中心"
           onClick={(event) => { if (event.target === event.currentTarget) setOpen(false); }}
         >
@@ -304,9 +316,9 @@ function Center() {
                         </div>
                       )}
                       {item.status !== 'pending' && (
-                        <p className="mt-2 text-[11px] text-slate-400">
+                        <p className="mt-2 text-xs leading-5 text-slate-600">
                           {item.status === 'approved' ? (item.executionState === 'committed' ? '已批准并执行' : '已批准，执行结果待核实') : item.status === 'rejected' ? '已拒绝' : '已过期'}
-                          {item.decided_at ? ` · ${timeLabel(item.decided_at)}` : ''}
+                          {item.decided_at ? <span className="ml-1 text-[11px] text-slate-500">· {timeLabel(item.decided_at)}</span> : null}
                         </p>
                       )}
                     </li>

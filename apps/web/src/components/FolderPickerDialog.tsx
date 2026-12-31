@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ArrowUp, Check, CheckSquare, ChevronRight, Cloud, Clock3, FolderOpen, FolderPlus, Loader2, Square, X } from 'lucide-react';
 import { api } from '../api';
 import type { FolderPickerEntry, NutstoreSyncRoot } from '@litigation/shared';
+import { useModalDialog } from '../useModalDialog';
 
 interface FolderPickerDialogProps {
   open: boolean;
@@ -100,6 +101,8 @@ export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
+  const dialogRef = useModalDialog(open, onClose, { busy: creatingBusy });
+
   if (!open) return null;
 
   const isSelected = (p: string) => selected.includes(p);
@@ -166,10 +169,12 @@ export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
   return (
     <div className="modal-backdrop fixed inset-0 z-[60] flex items-center justify-center p-4">
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={resolvedTitle}
-        className="flex max-h-[85vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-[#dce1e8] bg-white shadow-2xl"
+        className="flex max-h-[85vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-[#dce1e8] bg-white shadow-2xl outline-none"
       >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[#e5e8ed] px-5 py-3.5">

@@ -6,11 +6,8 @@ import type { CaseSummary, TaskRunRecord } from '@litigation/shared';
 import { api } from '../api';
 import type { WorkbenchTaskStore } from '../taskStore';
 import { formatNoticeTime } from '../workbenchSessionNotice';
+import { formatTaskDateTime, taskStatusLabel } from '../taskDisplay';
 import { WorkbenchSessionCard } from './WorkbenchSessionCard';
-
-const STATUS_LABELS: Record<TaskRunRecord['status'], string> = {
-  queued: '排队中', running: '运行中', waiting_approval: '待确认', done: '已完成', failed: '失败', cancelled: '已取消'
-};
 
 const BUCKET_LABELS: Record<string, string> = {
   all: '全部记录',
@@ -229,17 +226,17 @@ export const TaskCenter: React.FC<{
                       <div className="flex items-center justify-between gap-3">
                         <span className="truncate text-xs font-medium text-slate-800">{task.title}</span>
                         <span className={`shrink-0 text-[11px] ${task.status === 'failed' ? 'text-rose-600' : task.status === 'done' ? 'text-emerald-700' : 'text-amber-700'}`}>
-                          {read?.error && task.status === 'running' ? '上次为运行中' : STATUS_LABELS[task.status]}
+                          {taskStatusLabel(task.status, { staleRunning: Boolean(read?.error) })}
                         </span>
                       </div>
                       <div className="mt-1 truncate text-[11px] text-slate-500">
                         {caseMap.get(task.caseId) || task.caseId} · {task.originTab === 'logs' ? '日志' : task.originTab === 'todos' ? '待办' : task.originTab === 'assistant' ? '办案' : (legacy ? '历史/外部通道' : '来源未知')} · {task.modelLabel || '模型未记录'} · 任务 {task.taskId || task.id} · 线程 {threadId}
                       </div>
-                      {(task.outputSummary || task.errorMessage) && <div className="mt-1 line-clamp-2 text-[11px] text-slate-400">{task.errorMessage || task.outputSummary}</div>}
+                      {(task.outputSummary || task.errorMessage) && <div className="mt-1 line-clamp-2 text-xs leading-5 text-slate-600">{task.errorMessage || task.outputSummary}</div>}
                       <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[10px] text-slate-400">
-                        <span>{task.createdAt}</span>
+                        <span title={task.createdAt}>创建 {formatTaskDateTime(task.createdAt)}</span>
                         <span>事件序号 {task.eventSeq ?? '未知'}</span>
-                        <span>进度更新 {task.progressUpdatedAt || task.updatedAt}</span>
+                        <span title={task.progressUpdatedAt || task.updatedAt}>进度更新 {formatTaskDateTime(task.progressUpdatedAt || task.updatedAt)}</span>
                         {task.approvalId && <span>审批 {task.approvalId}</span>}
                         <span>产物 {task.artifactIds?.length ?? 0} 份{task.artifactIds?.length ? `（${task.artifactIds.slice(0, 3).join('、')}${task.artifactIds.length > 3 ? '…' : ''}）` : ''}</span>
                       </div>

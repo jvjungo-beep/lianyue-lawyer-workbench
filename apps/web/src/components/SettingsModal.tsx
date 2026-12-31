@@ -29,6 +29,7 @@ import { AutoReconcileCard } from './AutoReconcileCard';
 import { WorkAuthorSettings } from './WorkAuthorSettings';
 import { TeamTodoSettings } from './TeamTodoSettings';
 import { TeamCollabSettings } from './TeamCollabSettings';
+import { useModalDialog } from '../useModalDialog';
 
 type SettingsSection = 'models' | 'runtime' | 'retainer' | 'author' | 'dismissals' | 'teamTodos' | 'teamCollab';
 
@@ -89,6 +90,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
     setMineruKey('');
     setTestMessage(null);
   }, [open, settings, requestedSection]);
+
+  const requestClose = () => { if (!saving) onClose(); };
+  const dialogRef = useModalDialog(open, requestClose, { busy: saving });
 
   if (!open) return null;
 
@@ -226,10 +230,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
 
   return (
     <div className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="w-full max-w-4xl h-[82vh] rounded-xl bg-white border border-slate-200 shadow-2xl overflow-hidden flex flex-col">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="工作台设置" tabIndex={-1} className="w-full max-w-4xl h-[82vh] rounded-xl bg-white border border-slate-200 shadow-2xl overflow-hidden flex flex-col outline-none">
         <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between shrink-0">
           <div><h3 className="text-sm font-semibold text-slate-900">工作台设置</h3><p className="text-[11px] text-slate-500 mt-0.5">模型与隐私作为设置页的独立二级菜单</p></div>
-          <button type="button" onClick={onClose} className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"><X className="w-4 h-4" /></button>
+          <button type="button" aria-label="关闭设置" disabled={saving} onClick={requestClose} className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"><X className="w-4 h-4" /></button>
         </div>
         <div className="flex-1 flex min-h-0">
           <aside className="w-48 shrink-0 border-r border-slate-200 bg-stone-50 p-2 space-y-1">
@@ -495,7 +499,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
             )}
 
             {section === 'dismissals' && (
-              <CaseDismissalPanel onNotify={onNotify} />
+              <CaseDismissalPanel onNotify={onNotify} onCasesChanged={onCasesChanged} />
             )}
 
             {section === 'teamCollab' && (
@@ -553,7 +557,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
           </div>
         </div>
         <div className="px-4 py-3 bg-stone-50 border-t border-slate-100 flex justify-end gap-2 shrink-0">
-          <button type="button" onClick={onClose} className="px-4 py-1.5 rounded border border-slate-200 bg-white cursor-pointer">关闭</button>
+          <button type="button" disabled={saving} onClick={requestClose} className="px-4 py-1.5 rounded border border-slate-200 bg-white cursor-pointer disabled:opacity-50">关闭</button>
           {(section === 'models' || section === 'runtime') && (
             <button type="button" onClick={() => void save()} disabled={saving} className="brand-primary px-4 py-1.5 text-xs font-medium text-white cursor-pointer disabled:opacity-50">{saving ? '保存中…' : '保存设置'}</button>
           )}

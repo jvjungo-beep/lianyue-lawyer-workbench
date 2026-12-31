@@ -259,9 +259,11 @@ async function run(): Promise<void> {
   }
 
   try {
+    const c1Date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date());
+    const c1Next = new Date(Date.parse(`${c1Date}T00:00:00.000Z`) + 8 * 86_400_000).toISOString().slice(0, 10);
     for (let index = 1; index <= 7; index += 1) {
       const response = await page.request.post(`${baseUrl}/api/standalone-todos`, {
-        headers: apiHeaders, data: { title: `未立项事项 ${index}`, eventDate: '2026-12-29', eventTime: '09:00' }
+        headers: apiHeaders, data: { title: `未立项事项 ${index}`, eventDate: c1Date, eventTime: '09:00' }
       });
       assert.equal(response.status(), 200);
     }
@@ -278,21 +280,21 @@ async function run(): Promise<void> {
     assert.equal(standaloneDeleteRequests, 1);
     await page.getByRole('button', { name: '改期未立项待办：未立项事项 6', exact: true }).click();
     const date = page.getByLabel('未立项待办新日期：未立项事项 6', { exact: true });
-    await date.fill('2027-01-06');
+    await date.fill(c1Next);
     await page.getByRole('button', { name: '保存日期', exact: true }).click();
-    await page.getByText(/已延期至 2027-01-06/).waitFor();
+    await page.getByText(new RegExp(`已延期至 ${c1Next}`)).waitFor();
     await page.screenshot({ path: path.join(evidenceRoot, 'C1-standalone.png'), fullPage: true });
     record('C1', 'passed', '七条完整展开，第六条改期、第七条二次确认删除');
 
-    await page.locator('[data-schedule-date="2026-12-29"]').click();
+    await page.locator(`[data-schedule-date="${c1Date}"]`).click();
     await page.getByRole('button', { name: '打开事项：未立项 未立项事项 1', exact: true }).click();
     await page.getByRole('dialog', { name: '未立项待办：未立项事项 1', exact: true }).waitFor();
     await page.getByRole('button', { name: '关闭未立项详情', exact: true }).click();
     await page.getByRole('button', { name: '查看详情 →', exact: true }).click();
     await page.getByRole('tab', { name: '月历视图', exact: true }).click();
-    const expandMonthDay = page.getByRole('button', { name: /展开 2026-12-29 另有 3 项/ });
+    const expandMonthDay = page.getByRole('button', { name: new RegExp(`展开 ${c1Date} 另有 3 项`) });
     if (await expandMonthDay.count()) await expandMonthDay.click();
-    const monthStandalone = page.getByLabel('2026-12-29 当天全部事项').locator('button')
+    const monthStandalone = page.getByLabel(`${c1Date} 当天全部事项`).locator('button')
       .filter({ hasText: /09:00[\s\S]*未立项事项 1/ });
     assert.ok(await monthStandalone.count());
     await monthStandalone.last().click();

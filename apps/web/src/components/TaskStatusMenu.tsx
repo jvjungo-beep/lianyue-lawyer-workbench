@@ -5,6 +5,7 @@ import { CircleAlert, Loader2, RefreshCw, X } from 'lucide-react';
 import type { WorkbenchTaskStore } from '../taskStore';
 import { compactTaskStatus } from '../taskStatusMenuModel';
 import { formatNoticeTime, SESSION_EXPIRED_GUIDE } from '../workbenchSessionNotice';
+import { formatTaskDateTime, taskStatusLabel } from '../taskDisplay';
 import { WorkbenchSessionCard } from './WorkbenchSessionCard';
 
 type Bucket = 'active' | 'pendingApprovals' | 'unseenDone' | 'failed';
@@ -350,9 +351,9 @@ export const TaskStatusMenu: React.FC<{
                       <span className="block truncate">{cases.find(c => c.id === task.caseId)?.name || task.caseId} · {task.title}</span>
                       <span className="block truncate text-slate-500">
                         {task.originTab === 'logs' ? '日志' : task.originTab === 'todos' ? '待办' : task.originTab === 'assistant' ? '办案' : '旧任务只读'}
-                        {' · '}{bucketRead?.error && task.status === 'running' ? '上次为运行中' : task.status}
+                        {' · '}{taskStatusLabel(task.status, { staleRunning: Boolean(bucketRead?.error) })}
                         {' · 已用 '}{Math.max(0, Math.floor((Date.parse(task.completedAt || bucketRead?.lastSuccessAt || task.updatedAt) - Date.parse(task.createdAt)) / 1000))} 秒
-                        {' · '}{new Date(task.progressUpdatedAt || task.updatedAt).toLocaleTimeString()} · {exactTask(task) ? '回到原任务' : '查看记录'}
+                        {' · '}{formatTaskDateTime(task.progressUpdatedAt || task.updatedAt)} · {exactTask(task) ? '回到原任务' : '查看记录'}
                       </span>
                     </button>
                   ))}

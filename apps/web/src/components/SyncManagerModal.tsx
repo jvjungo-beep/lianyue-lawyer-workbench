@@ -18,6 +18,7 @@ import type {
 import { api } from '../api';
 import { syncRootExclusionApi } from '../syncRootExclusionApi';
 import { FolderPickerDialog } from './FolderPickerDialog';
+import { useModalDialog } from '../useModalDialog';
 
 interface SyncManagerModalProps {
   open: boolean;
@@ -93,6 +94,10 @@ export const SyncManagerModal: React.FC<SyncManagerModalProps> = ({
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
+
+  const busyNow = saving || discovering || Boolean(busyRoot);
+  const requestClose = () => { if (!busyNow) onClose(); };
+  const dialogRef = useModalDialog(open, requestClose, { busy: busyNow });
 
   if (!open) return null;
 
@@ -198,10 +203,12 @@ export const SyncManagerModal: React.FC<SyncManagerModalProps> = ({
   return (
     <div className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4">
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label="案件同步管理"
-        className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-[#dce1e8] bg-white shadow-2xl"
+        className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-[#dce1e8] bg-white shadow-2xl outline-none"
       >
         <div className="flex items-start justify-between border-b border-[#e5e8ed] px-6 py-4">
           <div className="flex items-center gap-3">
@@ -217,8 +224,9 @@ export const SyncManagerModal: React.FC<SyncManagerModalProps> = ({
           </div>
           <button
             type="button"
-            onClick={onClose}
-            className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+            disabled={busyNow}
+            onClick={requestClose}
+            className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer disabled:opacity-50"
             aria-label="关闭"
           >
             <X className="h-4 w-4" />
@@ -407,7 +415,7 @@ export const SyncManagerModal: React.FC<SyncManagerModalProps> = ({
           <p className="text-[11px] text-slate-400">
             排除标记会写入同步文件夹并随坚果云同步到另一台电脑。
           </p>
-          <button type="button" onClick={onClose} className="btn-secondary h-8 px-4 text-xs cursor-pointer">
+          <button type="button" disabled={busyNow} onClick={requestClose} className="btn-secondary h-8 px-4 text-xs cursor-pointer disabled:opacity-50">
             关闭
           </button>
         </div>
