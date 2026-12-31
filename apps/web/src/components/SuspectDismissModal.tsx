@@ -231,7 +231,7 @@ export const SuspectDismissModal: React.FC<SuspectDismissModalProps> = ({ open, 
                     return (
                       <div key={item.caseId} className="rounded border border-slate-200 bg-slate-50 px-3 py-2 text-slate-700">
                         <div>已移出 · {item.caseName}（清理 {item.documentCount} 份材料索引）· 已写入跨机排除标记</div>
-                        {renamed && <div className="mt-0.5 break-all font-mono text-[10px] text-amber-700">目录已去除「结案」标记并重命名：{originalRoot} → {item.rootPath}</div>}
+                        {renamed && <div className="mt-0.5 break-all font-mono text-[10px] text-amber-700">目录已去除案件类型标记并重命名：{originalRoot} → {item.rootPath}</div>}
                       </div>
                     );
                   })}

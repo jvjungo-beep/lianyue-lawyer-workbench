@@ -326,17 +326,9 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
     try {
       if (dryRun) return await cleanupStandaloneContractReviewCases({ dryRun: true });
       const directUser = req.headers['x-litigation-direct-user'] === '1';
-      let confirmations = Array.isArray(body.confirmations) ? body.confirmations : [];
-      // 本机 UI 直连的合同审查移出只清理平台登记、不动任何案卷文件且可恢复：
-      // 前端只需一次明确确认；服务端按当前清单生成冻结摘要，不再要求前端防并发拉摘要。
-      if (confirmations.length === 0 && directUser && body.confirmed === true) {
-        confirmations = listStandaloneContractReviewCases().map((candidate) => ({
-          caseId: candidate.caseId,
-          impactDigest: previewCaseDismissalImpact(candidate.caseId).digest,
-          confirmed: true
-        }));
-      }
-      if (confirmations.length === 0 && listStandaloneContractReviewCases().length > 0) {
+      const confirmations = Array.isArray(body.confirmations) ? body.confirmations.filter((item) => item && typeof item === 'object') : [];
+      const candidatesNow = listStandaloneContractReviewCases();
+      if (candidatesNow.length > 0 && confirmations.length === 0) {
         return reply.code(409).send({ error: '合同审查清理需要先确认移出对象', code: 'DISMISS_CONFIRMATION_REQUIRED' });
       }
       return await withAgentApproval({
@@ -346,8 +338,12 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
         risk: 'high',
         userDirect: directUser,
         precheck: () => {
-          const byId = new Map(confirmations.map((item) => [item.caseId || '', item]));
-          for (const candidate of listStandaloneContractReviewCases()) {
+          const current = listStandaloneContractReviewCases();
+          const byId = new Map(confirmations.map((item) => [String(item.caseId || ''), item]));
+          if (byId.size !== current.length) {
+            throw Object.assign(new Error('合同审查候选清单已变化，请重新检查并确认后再清理'), { statusCode: 409, code: 'DISMISS_IMPACT_CHANGED' });
+          }
+          for (const candidate of current) {
             const confirmation = byId.get(candidate.caseId);
             if (!confirmation || confirmation.confirmed !== true || !confirmation.impactDigest) {
               throw Object.assign(new Error('合同审查清理必须逐案查看影响清单并二次确认'), { statusCode: 409, code: 'DISMISS_CONFIRMATION_REQUIRED' });

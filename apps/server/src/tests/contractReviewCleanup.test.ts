@@ -45,6 +45,13 @@ test('合同审查/修改案件可检查并移出，常年顾问容器与合同�
   assert.equal(applied.dismissed.length, 2);
   assert.equal(applied.failed.length, 0);
   assert.equal(listCases().length, 2);
+  for (const item of applied.dismissed) {
+    const recorded = listCaseDismissals().find((entry) => entry.rootPath === item.rootPath || entry.profileSnapshot?.caseId === item.caseId);
+    assert.ok(recorded, '应能在排除清单找到对应移出记录');
+    assert.equal(item.rootPath, recorded.rootPath, '结果必须回传移出并去标后的真实最终目录');
+    assert.ok(item.originalRootPath, '应保留移出前目录便于核对改名');
+    if (item.folderRename?.renamed) assert.equal(item.rootPath, item.folderRename.newPath);
+  }
   assert.ok(listCases().some((item) => item.id === retainer));
   assert.ok(listCases().some((item) => item.id === dispute));
   assert.ok(!listCases().some((item) => item.id === reviewA || item.id === reviewB));
@@ -64,7 +71,7 @@ test('合同审查/修改案件可检查并移出，常年顾问容器与合同�
 });
 
 
-test('A2 本机 UI 直连合同审查清理只需一次确认即可执行', async () => {
+test('A2 本机 UI 直连合同审查清理必须携带已确认候选摘要，新增候选整批 409 拒绝', async () => {
   const review = createCase('某客户合同审核清理测试');
   const Fastify = (await import('fastify')).default;
   const { registerCasesAndDashboardRoutes } = await import('../routes/casesAndDashboard.js');
@@ -73,13 +80,54 @@ test('A2 本机 UI 直连合同审查清理只需一次确认即可执行', asyn
   const app = Fastify();
   registerCasesAndDashboardRoutes(app);
   try {
-    const res = await app.inject({
+    const bare = await app.inject({
       method: 'POST', url: '/api/cases/contract-review/cleanup',
       headers: { 'x-litigation-workbench': '1', 'x-litigation-direct-user': '1' },
       payload: { dryRun: false, confirmed: true }
     });
-    assert.equal(res.statusCode, 200, res.body);
-    assert.equal(res.json().dismissed.some((item: { caseId: string }) => item.caseId === review), true);
+    assert.equal(bare.statusCode, 409, bare.body);
+    assert.equal(bare.json().code, 'DISMISS_CONFIRMATION_REQUIRED');
+    assert.equal(listCases().some((item) => item.id === review), true, '缺确认清单不得移出任何案件');
+
+    const before = listStandaloneContractReviewCases().filter((item) => item.caseId === review);
+    assert.equal(before.length, 1);
+    assert.ok(before[0].impactDigest, '候选必须带影响摘要');
+    const staleConfirmations = before.map((item) => ({ caseId: item.caseId, impactDigest: item.impactDigest!, confirmed: true as const }));
+    const added = createCase('检查后新增的合同审查案');
+    const stale = await app.inject({
+      method: 'POST', url: '/api/cases/contract-review/cleanup',
+      headers: { 'x-litigation-workbench': '1', 'x-litigation-direct-user': '1' },
+      payload: { dryRun: false, confirmed: true, confirmations: staleConfirmations }
+    });
+    assert.equal(stale.statusCode, 409, stale.body);
+    assert.equal(stale.json().code, 'DISMISS_IMPACT_CHANGED');
+    assert.equal(listCases().some((item) => item.id === review), true, '候选集变化不得移出原案');
+    assert.equal(listCases().some((item) => item.id === added), true, '新增候选不得被顺带移出');
+
+    const fresh = listStandaloneContractReviewCases().filter((item) => item.caseId === review);
+    const res = await app.inject({
+      method: 'POST', url: '/api/cases/contract-review/cleanup',
+      headers: { 'x-litigation-workbench': '1', 'x-litigation-direct-user': '1' },
+      payload: {
+        dryRun: false, confirmed: true,
+        confirmations: fresh.map((item) => ({ caseId: item.caseId, impactDigest: item.impactDigest!, confirmed: true }))
+      }
+    });
+    // 仍剩新增案未在确认集合中：整批 409，不清理 review。
+    assert.equal(res.statusCode, 409, res.body);
+    assert.equal(res.json().code, 'DISMISS_IMPACT_CHANGED');
+
+    const all = listStandaloneContractReviewCases();
+    const ok = await app.inject({
+      method: 'POST', url: '/api/cases/contract-review/cleanup',
+      headers: { 'x-litigation-workbench': '1', 'x-litigation-direct-user': '1' },
+      payload: {
+        dryRun: false, confirmed: true,
+        confirmations: all.map((item) => ({ caseId: item.caseId, impactDigest: item.impactDigest!, confirmed: true }))
+      }
+    });
+    assert.equal(ok.statusCode, 200, ok.body);
+    assert.ok(ok.json().dismissed.some((item: { caseId: string }) => item.caseId === review));
     assert.equal(listCases().some((item) => item.id === review), false);
   } finally {
     await app.close();

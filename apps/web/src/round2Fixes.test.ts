@@ -100,5 +100,5 @@ test('Round 2 关键接线：指导字段透传/损坏记录 fail-closed/未署�
   assert.match(cleanup, /onCasesChanged/);
   assert.match(cleanup, /已写入跨机排除标记|跨机排除标记/);
   const suspect = read('./components/SuspectDismissModal.tsx');
-  assert.match(suspect, /目录已去除「结案」标记并重命名/);
+  assert.match(suspect, /目录已去除案件类型标记并重命名/);
 });

@@ -150,6 +150,10 @@ export interface ContractReviewCandidate {
   rootPath: string;
   businessCategory?: CaseBusinessCategory;
   workStatus?: CaseWorkStatus;
+  /** 清理前冻结的影响清单摘要，确认时必须原样提交。 */
+  impactDigest?: string;
+  willRename?: boolean;
+  newFolderName?: string;
 }
 
 export interface ContractReviewCleanupResult {
@@ -157,7 +161,14 @@ export interface ContractReviewCleanupResult {
   dryRun: boolean;
   total: number;
   candidates: ContractReviewCandidate[];
-  dismissed: Array<{ caseId: string; caseName: string; rootPath: string }>;
+  dismissed: Array<{
+    caseId: string;
+    caseName: string;
+    /** 移出并完成类型标记处理后磁盘上的最终目录。 */
+    rootPath: string;
+    originalRootPath?: string;
+    folderRename?: FolderRenameResult;
+  }>;
   failed: Array<{ caseId: string; caseName: string; error: string }>;
 }
 

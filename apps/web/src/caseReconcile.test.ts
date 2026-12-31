@@ -78,7 +78,7 @@ test('界面用语为「检查案卷目录」，结果面板展示状态、候�
   assert.match(info, /确认移出平台/);
   assert.doesNotMatch(info, /第 1 步|第 2 步/);
   assert.match(info, /api\.previewDismissImpact\(profile\.caseId\)/);
-  assert.match(info, /await onDismissCase\(\)/);
+  assert.match(info, /await onDismissCase\(dismissImpact\.digest\)/);
   assert.match(info, /是否改名/);
 });
 

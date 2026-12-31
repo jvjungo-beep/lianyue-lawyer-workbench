@@ -1952,18 +1952,30 @@ const Workbench: React.FC = () => {
                   kinglexEnabled={settings?.kinglexEnabled === true}
                   onGenerateRetainer={() => openCaseIntakeWizard(currentCaseId, true)}
                   onGenerateLetter={(authority) => openCaseIntakeWizard(currentCaseId, true, authority)}
-                  onDismissCase={async () => {
+                  onDismissCase={async (impactDigest: string) => {
                     const caseId = currentCaseId;
                     const req = caseRequest(caseId);
-                    if (!req) return;
-                    if (!(await protectDirtyPreview())) return;
-                    const result = await api.dismissCase(caseId, { confirmed: true });
-                    if (!req.isCurrent()) return;
-                    notify(`已从平台移出「${result.caseName}」：清理 ${result.documentCount} 份材料索引，材料原件未删除、未移动；已写入跨机排除标记，可在设置中恢复登记`);
+                    if (!req) return false;
+                    if (!(await protectDirtyPreview())) return false;
+                    const result = await api.dismissCase(caseId, { confirmed: true, impactDigest });
+                    const rename = result.folderRename;
+                    if (!req.isCurrent()) {
+                      refreshCasesList().catch(() => undefined);
+                      return false;
+                    }
+                    const renameText = rename?.renamed && rename.newPath
+                      ? `；目录已去除案件类型标记并重命名为「${rename.newPath}」`
+                      : '';
+                    notify(`已从平台移出「${result.caseName}」：清理 ${result.documentCount} 份材料索引，材料原件未删除、未移动；已写入跨机排除标记，可在设置中恢复登记${renameText}`);
                     setCurrentProfile(null);
                     setCurrentCaseId(null);
                     setCurrentRootPath('');
-                    await refreshCasesList();
+                    try {
+                      await refreshCasesList();
+                    } catch (error) {
+                      notify(`已移出平台，但案件列表刷新失败：${error instanceof Error ? error.message : String(error)}；请稍后手动刷新核对`);
+                    }
+                    return true;
                   }}
                 />
               </section>

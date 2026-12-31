@@ -85,7 +85,7 @@ export const casesAndDashboardApi = {
     }),
   listContractReviewCandidates: () =>
     req<{ items: ContractReviewCandidate[] }>('/api/cases/contract-review/candidates'),
-  cleanupContractReviewCases: (payload: { dryRun?: boolean; confirmed?: boolean } = {}) =>
+  cleanupContractReviewCases: (payload: { dryRun?: boolean; confirmed?: boolean; confirmations?: Array<{ caseId: string; impactDigest: string; confirmed: true }> } = {}) =>
     req<ContractReviewCleanupResult>('/api/cases/contract-review/cleanup', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -182,6 +182,7 @@ export const casesAndDashboardApi = {
       rootPath: string;
       documentCount: number;
       physicalFilesUntouched: true;
+      folderRename?: import('@litigation/shared').FolderRenameResult;
     }>(`/api/cases/${encodeURIComponent(caseId)}/dismiss`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

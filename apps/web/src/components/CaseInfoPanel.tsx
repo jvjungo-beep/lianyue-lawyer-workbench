@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, Loader2, RotateCcw, Sparkles } from 'lucide-react';
 import { api } from '../api';
+import { useModalDialog } from '../useModalDialog';
 import { PROFILE_FIELD_LABELS, type CaseArchiveChecklist, type CaseArchivePreview, type CaseArchiveRecord, type CaseDismissalImpact, type CaseProfile, type CaseWorkStatus, type DeadlineRecord, type PartyPosition, type ProfileCandidate, type ProfileConflict } from '@litigation/shared';
 import { ProfileCandidateReview, RejectedCandidatesToggle, type CandidateOverwritePrompt } from './ProfileCandidateReview';
 import {
@@ -41,7 +42,7 @@ export const CaseInfoPanel: React.FC<{
   onProfileUpdated: (profile: CaseProfile) => void;
   onStatusChange: (status: CaseWorkStatus) => Promise<void>;
   /** 人工确认「这不是案件」：带影响清单摘要执行移出，物理文件夹零改动 */
-  onDismissCase: () => Promise<void>;
+  onDismissCase: (impactDigest: string) => Promise<boolean | void>;
   onOpenFiling: () => void;
   kinglexEnabled?: boolean;
   onGenerateRetainer: () => void;
@@ -640,14 +641,29 @@ export const CaseInfoPanel: React.FC<{
     setDismissing(true);
     setDismissError('');
     try {
-      await onDismissCase();
-      setDismissOpen(false);
+      const ok = await onDismissCase(dismissImpact.digest);
+      if (ok !== false) setDismissOpen(false);
     } catch (err) {
-      setDismissError(`移出失败：${err instanceof Error ? err.message : String(err)}`);
+      const code = (err as { code?: string }).code;
+      if (code === 'DISMISS_IMPACT_CHANGED') {
+        setDismissError('移出前案件关联数据已变化，请重新查看影响清单后再确认。');
+        try {
+          const latest = await api.previewDismissImpact(profile.caseId);
+          setDismissImpact(latest);
+        } catch {
+          setDismissError('移出前案件关联数据已变化，且最新影响清单读取失败；请关闭后重试。');
+        }
+      } else {
+        setDismissError(`移出失败：${err instanceof Error ? err.message : String(err)}`);
+      }
     } finally {
       setDismissing(false);
     }
   };
+
+  const archiveModalRef = useModalDialog<HTMLDivElement>(archiveOpen, () => { if (!archiveBusy) setArchiveOpen(false); }, { busy: archiveBusy });
+  const partyRemovalModalRef = useModalDialog<HTMLDivElement>(Boolean(partyRemovalPrompt), () => cancelPartyRemoval());
+  const dismissModalRef = useModalDialog<HTMLDivElement>(Boolean(dismissOpen && dismissImpact), () => { if (!dismissing) setDismissOpen(false); }, { busy: dismissing });
 
   const last = items.filter((deadline) => deadline.status === 'done').sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
   const next = items.find((deadline) => deadline.status === 'pending' && deadline.eventDate);
@@ -813,7 +829,7 @@ export const CaseInfoPanel: React.FC<{
 
       {archiveOpen && (
         <div className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
+          <div ref={archiveModalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="正式归档核对" className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl outline-none">
             <div className="flex items-start justify-between border-b border-slate-100 px-4 py-3">
               <div>
                 <h3 className="text-sm font-semibold text-slate-900">正式归档核对 · 只读清单与重开</h3>
@@ -902,7 +918,7 @@ export const CaseInfoPanel: React.FC<{
 
       {partyRemovalPrompt && (
         <div className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div className="w-full max-w-lg rounded-xl border border-slate-200 bg-white p-5 shadow-2xl">
+          <div ref={partyRemovalModalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="确认移除当事人" className="w-full max-w-lg rounded-xl border border-slate-200 bg-white p-5 shadow-2xl outline-none">
             <h3 className="text-sm font-semibold text-[#9f1e3a]">确认移除当事人</h3>
             <p className="mt-2 text-xs leading-6 text-slate-600">
               本次保存会从案件档案移除以下当事人，请核对姓名与影响后再二次确认：
@@ -925,7 +941,7 @@ export const CaseInfoPanel: React.FC<{
 
       {dismissOpen && dismissImpact && (
         <div className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div className="w-full max-w-lg rounded-xl border border-slate-200 bg-white p-5 shadow-2xl">
+          <div ref={dismissModalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="确认移出平台" className="w-full max-w-lg rounded-xl border border-slate-200 bg-white p-5 shadow-2xl outline-none">
             <h3 className="text-sm font-semibold text-[#9f1e3a]">
               确认移出平台
             </h3>
