@@ -92,7 +92,7 @@
   - **R3-04**：上传失败旧 Word `uploadedPageCount: 0`、`r3UploadFailedStillPageCount1Bug: false`；失败 Word 预览「编辑 Word」不可用（`r3EditWordStillEnabledOnFailedDoc: false`），「重新解析」恢复为 2 节 DOCX。
   - **R3-05**：缺快照单删补拉遇 503 时最终 toast 为 `读取暂存清单失败：暂时无法核实暂存材料关联的待办与归档操作，请稍后重试`，`r3Real503ToastOverwrittenByNotFoundMsg: false`。
   - **R3-06 / R3-07 / R3-08**：分别由 `round3Fixes.test.ts` 接线断言、Chromium 清理/疑似核查完成页实测 `suspectDoneWronglySaysJieAn: false` 与文案准确覆盖。
-- **本机 3090 重启与首页资源核对**：（待补）。
+- **本机 3090 重启与首页资源核对**：旧 v0.198 进程（PID 61748）优雅停止后，已从 main 工作树 v0.199 构建产物启动单端口服务（PID 4904）；`GET /api/health` 返回 `{"ok":true,"storageRoot":"/Volumes/external 4t/自研harness","engine":"dsh","model":"Qwen4-35B-A3B-uncensored-NVFP4"}`；首页 200 且加载 `assets/index-apvJgY1s.js`、`assets/index-B3fvl2Np.css`（均 200）；日志写入私有 `~/.litigation-harness/logs/3090-v0199.log`（`0600`，未输出启动票据）。
 
 ## 未测项与遗留风险
 
