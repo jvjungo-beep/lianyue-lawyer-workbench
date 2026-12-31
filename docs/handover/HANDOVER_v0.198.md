@@ -80,7 +80,7 @@
 - **Antigravity 原审计脚本复测**（`/tmp/r2v198-audit/verify-round2.mts`，隔离临时根/随机端口/独立 Chrome/替身）：exit 0，`pageErrors=0`，1280/1366/1440 三档无水平溢出；R2 场景全部转为 CLEAN / PROTECTED / PRESERVED / CLOSED：指导锁定字段不变 & 过期版本拒绝、损坏操作记录 503、未署名就地选律师原文保留、原生 dialog 与嵌套原件弹窗 Escape 正确、未立项 503→重读→红字消失且 Escape 正常、失败旧 Word 显示脱敏错误与「重新解析」、跨标签 pending 事件仅 1 次、移出时间显示 `2027-01-01 04:33`、审批中心打开即入焦且关闭回焦、收件箱仅剩归档结果时清空按钮禁用无死确认条。
 - **既有隔离 Chrome 回归**：`apps/server/scripts/test-workbench-ux-remediation.mts` exit 0，25 passed / 0 failed / 1 untested（A1 600 秒）。
 - **Codex 额度**：探测确认仍受限于 7:31，按用户规则切换 Antigravity neon 审计，未卡等。
-- **本机 3090 重启与核对**：见下方补记（待完成后补录 health 与首页资源）。
+- **本机 3090 重启与核对**：旧 v0.197 进程（PID 8098）优雅停止后，已从 main 工作树 v0.198 构建产物启动单端口服务（PID 61748）；`GET /api/health` 返回 `{"ok":true,"storageRoot":"/Volumes/external 4t/自研harness","engine":"dsh","model":"Qwen4-35B-A3B-uncensored-NVFP4"}`；首页 200 且加载 `assets/index-45euyHc-.js`、`assets/index-B3fvl2Np.css`（均 200）；日志写入私有 `~/.litigation-harness/logs/3090-v0198.log`（`0600`，未输出启动票据）。
 
 ## 未测项与遗留风险
 
