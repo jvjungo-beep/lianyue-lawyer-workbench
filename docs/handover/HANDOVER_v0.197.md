@@ -74,7 +74,7 @@
 - **全量测试**：`pnpm test:all` exit 0；服务端 **1141/1141**、前端 **552/552**、协作 69/69、法律 MCP 6/6、委托生成器 Python **143/143** + 执行计算 1/1、module7 `RESULT: PASS`。新增测试含 `intakeClearSnapshot` 5 项、`intakeClearRoute` 1 项、`legacyWordConversion` 1 项、`round1Fixes` 5 项。
 - **隔离 Chrome 回归**：`apps/server/scripts/test-workbench-ux-remediation.mts`（临时数据根、随机回环端口、独立 Chrome Profile、合成数据/替身、不触碰真实 3090/数据）：exit 0，**25 项通过、0 失败、1 项 A1 600 秒未测**；修复脚本 C1 的 2026-12-29 跨月硬编码（改为按当前业务日动态计算），原有 V196-1～4c/R3 等断言全部通过。
 - **Codex Round 1 审计**：`/tmp/codex-audit-round1-v0197.md`（已存档 `docs/WORKBENCH_AUDIT_RECTIFICATION_ROUND1_SPEC_v0.197.md`）；审计发现的 24 项均已整改并附验收测试；Codex 审计环境因 CLI 沙箱禁止 IPC/回环未能直接运行原版 `pnpm test:all` 与原 Chrome 脚本，该限制已在 Spec 中说明，本轮由协调者独立重跑原版全量门禁与 Chrome 脚本补齐。
-- **本机 3090 重启与核对**：见下方发布记录（若重启完成将补记 health 与首页资源）。
+- **本机 3090 启动与核对**：原 3090 未运行，已从 main 工作树 v0.197 构建产物启动单端口服务（PID 8098）；`GET /api/health` 返回 `{"ok":true,"storageRoot":"/Volumes/external 4t/自研harness","engine":"dsh","model":"Qwen4-35B-A3B-uncensored-NVFP4"}`；首页 200 且加载 `assets/index-DnyI1r6w.js`、`assets/index-CQBTdteq.css`（均 200）；日志写入私有 `~/.litigation-harness/logs/3090-v0197.log`（`0600`，未输出启动票据）。
 
 ## 未测项与遗留风险
 
