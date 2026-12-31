@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Loader2, ScanSearch, ShieldCheck, X } from 'lucide-react';
-import type { SuspectCaseAudit, SuspectCaseGroup, SuspectCaseItem } from '@litigation/shared';
+import type { BulkDismissResult, SuspectCaseAudit, SuspectCaseGroup, SuspectCaseItem } from '@litigation/shared';
 import { api } from '../api';
 import { useModalDialog } from '../useModalDialog';
 
@@ -32,7 +32,7 @@ export const SuspectDismissModal: React.FC<SuspectDismissModalProps> = ({ open, 
   const [selected, setSelected] = useState<Record<string, boolean>>({});
   const [step, setStep] = useState<'select' | 'confirm' | 'done'>('select');
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<{ dismissed: number; skipped: number } | null>(null);
+  const [result, setResult] = useState<{ dismissed: BulkDismissResult['dismissed']; skipped: BulkDismissResult['skipped'] } | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -79,9 +79,9 @@ export const SuspectDismissModal: React.FC<SuspectDismissModalProps> = ({ open, 
     setBusy(true);
     try {
       const res = await api.bulkDismissCases(selectedIds);
-      setResult({ dismissed: res.dismissed.length, skipped: res.skipped.length });
+      setResult({ dismissed: res.dismissed, skipped: res.skipped });
       setStep('done');
-      onNotify(`已移出 ${res.dismissed.length} 个疑似误扫目录：平台登记已清理，材料原件未删除、未移动；已写入跨机排除标记，可在设置中恢复登记`);
+      onNotify(`已移出 ${res.dismissed.length} 个疑似误扫目录：平台登记已清理，材料原件未删除、未移动；已写入跨机排除标记（_案件元数据.json excluded + _并非案件项目.md），可在设置中恢复登记`);
       await onDismissed(res.dismissed.length);
     } catch (err) {
       onNotify(`批量移出失败：${err instanceof Error ? err.message : String(err)}`);
@@ -216,13 +216,32 @@ export const SuspectDismissModal: React.FC<SuspectDismissModalProps> = ({ open, 
 
         {step === 'done' && (
           <>
-            <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-10 text-center">
-              <ShieldCheck className="h-10 w-10 text-emerald-500" />
-              <p className="text-sm font-semibold text-slate-800">已移出 {result?.dismissed ?? 0} 个目录</p>
-              <p className="max-w-md text-xs leading-6 text-slate-500">
+            <div className="thin-scroll flex-1 overflow-y-auto px-6 py-6 text-center">
+              <ShieldCheck className="mx-auto h-10 w-10 text-emerald-500" />
+              <p className="mt-3 text-sm font-semibold text-slate-800">已移出 {result?.dismissed.length ?? 0} 个目录</p>
+              <p className="mx-auto mt-1 max-w-md text-xs leading-6 text-slate-500">
                 平台登记与索引已清理，材料原件未删除、未移动。已写入跨机排除标记（_案件元数据.json excluded + _并非案件项目.md），这些目录已进入「已排除目录」，扫描不会再收回平台；跨机同步需由坚果云自行完成。
-                {result && result.skipped > 0 && `（${result.skipped} 个因已不存在被跳过）`}
+                {result && result.skipped.length > 0 && `（${result.skipped.length} 个被跳过）`}
               </p>
+              {result && (result.dismissed.length > 0 || result.skipped.length > 0) && (
+                <div className="mx-auto mt-4 max-w-2xl space-y-1.5 text-left text-[11px]">
+                  {result.dismissed.map((item) => {
+                    const originalRoot = audit?.items.find((entry) => entry.caseId === item.caseId)?.rootPath;
+                    const renamed = originalRoot && originalRoot !== item.rootPath;
+                    return (
+                      <div key={item.caseId} className="rounded border border-slate-200 bg-slate-50 px-3 py-2 text-slate-700">
+                        <div>已移出 · {item.caseName}（清理 {item.documentCount} 份材料索引）· 已写入跨机排除标记</div>
+                        {renamed && <div className="mt-0.5 break-all font-mono text-[10px] text-amber-700">目录已去除「结案」标记并重命名：{originalRoot} → {item.rootPath}</div>}
+                      </div>
+                    );
+                  })}
+                  {result.skipped.map((item) => (
+                    <div key={item.caseId} className="rounded border border-amber-200 bg-amber-50 px-3 py-2 text-amber-800">
+                      已跳过 · {audit?.items.find((entry) => entry.caseId === item.caseId)?.name || item.caseId}：{item.reason}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
             <div className="flex shrink-0 justify-center border-t border-slate-100 px-4 py-3">
               <button type="button" onClick={onClose} className="rounded-md border border-slate-200 bg-white px-4 py-1.5 text-[11px] text-slate-600 hover:bg-slate-50 cursor-pointer">完成</button>

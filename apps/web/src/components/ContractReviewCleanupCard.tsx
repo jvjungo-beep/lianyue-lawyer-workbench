@@ -5,9 +5,10 @@ import { api } from '../api';
 
 interface ContractReviewCleanupCardProps {
   onNotify: (message: string) => void;
+  onCasesChanged?: () => unknown | Promise<unknown>;
 }
 
-export const ContractReviewCleanupCard: React.FC<ContractReviewCleanupCardProps> = ({ onNotify }) => {
+export const ContractReviewCleanupCard: React.FC<ContractReviewCleanupCardProps> = ({ onNotify, onCasesChanged }) => {
   const [busy, setBusy] = useState<'check' | 'cleanup' | null>(null);
   const [candidates, setCandidates] = useState<ContractReviewCandidate[] | null>(null);
   const [result, setResult] = useState<ContractReviewCleanupResult | null>(null);
@@ -33,14 +34,24 @@ export const ContractReviewCleanupCard: React.FC<ContractReviewCleanupCardProps>
     if (!window.confirm(
       `将把 ${candidates.length} 个“合同审查/修改”案件移出平台：\n` +
       '清理平台登记、材料索引、待办与开庭节点、办案会话；保留历史工作日志；\n' +
-      '不会删除、移动或改写任何案卷文件夹与文件。继续？'
+      '材料原件未删除、未移动；会在目录写入跨机排除标记（_案件元数据.json excluded + _并非案件项目.md），可在「已排除目录」中恢复登记。继续？'
     )) return;
     setBusy('cleanup');
     try {
       const response = await api.cleanupContractReviewCases({ dryRun: false, confirmed: true });
       setResult(response);
       setCandidates(null);
-      onNotify(`已移出 ${response.dismissed.length} 个合同审查案件${response.failed.length ? `，失败 ${response.failed.length} 个` : ''}`);
+      let refreshError = '';
+      if (response.dismissed.length > 0) {
+        try {
+          await onCasesChanged?.();
+        } catch (error) {
+          refreshError = error instanceof Error ? error.message : String(error);
+        }
+      }
+      onNotify(refreshError
+        ? `已移出 ${response.dismissed.length} 个合同审查案件${response.failed.length ? `，失败 ${response.failed.length} 个` : ''}；但案件列表刷新失败（${refreshError}），请手动刷新核对，勿重复清理`
+        : `已移出 ${response.dismissed.length} 个合同审查案件${response.failed.length ? `，失败 ${response.failed.length} 个` : ''}`);
     } catch (error) {
       onNotify(`清理失败：${error instanceof Error ? error.message : String(error)}`);
     } finally {
@@ -57,7 +68,7 @@ export const ContractReviewCleanupCard: React.FC<ContractReviewCleanupCardProps>
           扫描规则已不会再把这类目录登记为独立案件；这里用于清理历史上已经单独登记的案件。
         </p>
         <p className="mt-1 text-amber-700">
-          “移出平台”会清理登记、材料索引、待办与开庭节点、办案会话，保留历史工作日志；不会删除、移动或改写任何案卷文件。
+          “移出平台”会清理登记、材料索引、待办与开庭节点、办案会话，保留历史工作日志；材料原件不删除、不移动，会在目录写入跨机排除标记（_案件元数据.json excluded + _并非案件项目.md），可在「已排除目录」中恢复登记。
         </p>
       </div>
 

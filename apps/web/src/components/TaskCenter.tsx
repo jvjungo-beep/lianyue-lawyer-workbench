@@ -39,6 +39,7 @@ export const TaskCenter: React.FC<{
   const visibleTasks = store.getBucketItems(bucket).filter(task => !caseId || task.caseId === caseId);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [expandedTaskSummaryId, setExpandedTaskSummaryId] = useState<string | null>(null);
   const caseMap = useMemo(() => new Map(cases.map((c) => [c.id, c.name])), [cases]);
   const caseIds = useMemo(() => new Set(cases.map((c) => c.id)), [cases]);
   useEffect(() => {
@@ -222,9 +223,15 @@ export const TaskCenter: React.FC<{
                 const threadId = task.threadId || '未记录';
                 return (
                   <div key={task.id} className="px-4 py-3.5">
-                    <button type="button" disabled={legacy} onClick={() => void openTask(task)} className="w-full cursor-pointer text-left disabled:cursor-default disabled:opacity-80">
+                    <div className="w-full text-left">
                       <div className="flex items-center justify-between gap-3">
-                        <span className="truncate text-xs font-medium text-slate-800">{task.title}</span>
+                        {legacy ? (
+                          <span className="min-w-0 flex-1 truncate text-xs font-medium text-slate-800" title={task.title}>{task.title}</span>
+                        ) : (
+                          <button type="button" onClick={() => void openTask(task)} className="min-w-0 flex-1 cursor-pointer truncate text-left text-xs font-medium text-slate-800" title={task.title}>
+                            {task.title}
+                          </button>
+                        )}
                         <span className={`shrink-0 text-[11px] ${task.status === 'failed' ? 'text-rose-600' : task.status === 'done' ? 'text-emerald-700' : 'text-amber-700'}`}>
                           {taskStatusLabel(task.status, { staleRunning: Boolean(read?.error) })}
                         </span>
@@ -232,15 +239,32 @@ export const TaskCenter: React.FC<{
                       <div className="mt-1 truncate text-[11px] text-slate-500">
                         {caseMap.get(task.caseId) || task.caseId} · {task.originTab === 'logs' ? '日志' : task.originTab === 'todos' ? '待办' : task.originTab === 'assistant' ? '办案' : (legacy ? '历史/外部通道' : '来源未知')} · {task.modelLabel || '模型未记录'} · 任务 {task.taskId || task.id} · 线程 {threadId}
                       </div>
-                      {(task.outputSummary || task.errorMessage) && <div className="mt-1 line-clamp-2 text-xs leading-5 text-slate-600">{task.errorMessage || task.outputSummary}</div>}
-                      <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[10px] text-slate-400">
+                      {(() => {
+                        const summary = task.errorMessage || task.outputSummary || '';
+                        if (!summary) return null;
+                        const expandable = summary.length > 80 || summary.includes('\n');
+                        const expanded = expandedTaskSummaryId === task.id;
+                        return (
+                          <div className="mt-1">
+                            <div className={`whitespace-pre-wrap break-words text-xs leading-5 text-slate-600 ${expanded ? '' : 'line-clamp-2'}`} title={summary}>{summary}</div>
+                            {expandable && (
+                              <button
+                                type="button"
+                                onClick={() => setExpandedTaskSummaryId((current) => current === task.id ? null : task.id)}
+                                className="mt-0.5 text-[11px] font-medium text-[#9f1e3a] hover:underline cursor-pointer"
+                              >{expanded ? '收起' : '展开全文'}</button>
+                            )}
+                          </div>
+                        );
+                      })()}
+                      <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[11px] text-slate-500">
                         <span title={task.createdAt}>创建 {formatTaskDateTime(task.createdAt)}</span>
                         <span>事件序号 {task.eventSeq ?? '未知'}</span>
                         <span title={task.progressUpdatedAt || task.updatedAt}>进度更新 {formatTaskDateTime(task.progressUpdatedAt || task.updatedAt)}</span>
                         {task.approvalId && <span>审批 {task.approvalId}</span>}
                         <span>产物 {task.artifactIds?.length ?? 0} 份{task.artifactIds?.length ? `（${task.artifactIds.slice(0, 3).join('、')}${task.artifactIds.length > 3 ? '…' : ''}）` : ''}</span>
                       </div>
-                    </button>
+                    </div>
                     {(legacy || (!legacy && !caseVisible) || (!legacy && task.status === 'done' && task.assistantMessageId && task.revision) || task.approvalIds?.length || task.approvalId || (!legacy && task.allowedActions?.includes('cancel')) || (!legacy && exactTask(task))) ? (
                       <div className="mt-2 flex flex-wrap items-center gap-2">
                         {legacy && <span className="rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] text-amber-800">旧任务缺定位，仅只读</span>}

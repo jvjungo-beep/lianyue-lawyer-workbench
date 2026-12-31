@@ -171,7 +171,7 @@ export const TeamCollabSettings: React.FC<TeamCollabSettingsProps> = ({ onNotify
               className="field-control mt-1 w-full px-2.5 py-1.5 font-mono text-[11px]"
             />
             <p className="mt-1 text-[10px] text-slate-400">
-              已同步采用 <code className="font-mono">pro6000d</code> 同事 Key 列表的 SHA-256 哈希；在「模型与密钥」填入律所 Key 时也会自动完成此处绑定。密钥仅写入本机私有文件 <code className="font-mono">~/.litigation-harness/team-collab/remote.json</code>（权限 0600），严禁放入坚果云或浏览器缓存。
+              已同步采用 <code className="font-mono">pro6000d</code> 同事 Key 列表的 SHA-256 哈希；在「模型与密钥」保存律所 Key 不会自动修改此处绑定，需在此处手动填写并保存。密钥仅写入本机私有文件 <code className="font-mono">~/.litigation-harness/team-collab/remote.json</code>（权限 0600），严禁放入坚果云或浏览器缓存。
             </p>
           </label>
 
