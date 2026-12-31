@@ -1,4 +1,5 @@
-import { flushProtectedDrafts } from './useProtectedDraft';
+import { flushProtectedDrafts, hasDirtyProtectedDrafts } from './useProtectedDraft';
+import { registerWorkAuthorDirtyGuard } from './workAuthor';
 
 export interface LeaveGuardRegistration {
   editorId: string;
@@ -40,6 +41,7 @@ export function createLeaveGuard() {
 }
 
 export const leaveGuard = createLeaveGuard();
+registerWorkAuthorDirtyGuard(() => leaveGuard.hasDirtyEditor() || hasDirtyProtectedDrafts());
 
 function choose(target: LeaveGuardRegistration): Promise<Strategy> {
   return new Promise(resolve => {

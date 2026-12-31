@@ -2,6 +2,7 @@
  * 对话输入草稿：按 用户 + 案件 + 会话 + 编辑实例 隔离保存在本机私有存储。
  * 每次输入递增 draftRevision；只有收到持久化回执才视为已存本机；旧结果只能标记捕获版本已提交。
  */
+import { readWorkAuthor } from './workAuthor';
 export interface CommandDraft {
   draftId: string;
   ownerKey: string;
@@ -106,15 +107,8 @@ export function clearCommandDraftIfRevision(key: string, expectedRevision: numbe
 
 export function commandDraftOwnerKey(): string {
   if (typeof window === 'undefined') return 'unattributed';
-  try {
-    const raw = window.localStorage.getItem('litigation.work-author.v1');
-    if (raw) {
-      const parsed = JSON.parse(raw) as { id?: unknown };
-      if (typeof parsed.id === 'string' && parsed.id.trim()) return parsed.id;
-    }
-  } catch {
-    // ignore
-  }
+  const active = readWorkAuthor();
+  if (active?.id && active.id.trim()) return active.id;
   // 未署名使用独立空间，不自动归给下一位登录者。
   return 'unattributed';
 }

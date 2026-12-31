@@ -196,7 +196,9 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     return () => { cancelled = true; };
   }, [doc?.id, isDocx, isText, viewMode]);
 
-  // Render DOCX with lazy docx-preview, ZIP validation and nested-run normalization
+  // Render DOCX with lazy docx-preview, ZIP validation and nested-run normalization.
+  // Render into an effect-owned child so cleanup can never wipe React-managed nodes
+  // when the preview branch switches to the text editor.
   useEffect(() => {
     if (!doc || !isDocx || viewMode !== 'native') {
       setDocxRendering(false);
@@ -208,7 +210,9 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     const fetchController = new AbortController();
     setRenderError(null);
     setDocxRendering(true);
-    container.replaceChildren();
+    const renderTarget = document.createElement('div');
+    renderTarget.className = 'docx-render-target';
+    container.replaceChildren(renderTarget);
     let sourceBlob: Blob | null = null;
 
     void (async () => {
@@ -222,7 +226,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
         await validateDocxPreviewBlob(sourceBlob);
         const renderBlob = await normalizeDocxNestedPageBreakRuns(sourceBlob);
         if (cancelled) return;
-        await renderAsync(renderBlob, container, undefined, {
+        await renderAsync(renderBlob, renderTarget, undefined, {
           className: 'docx-preview-document',
           inWrapper: true,
           ignoreWidth: false,
@@ -251,18 +255,20 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     return () => {
       cancelled = true;
       fetchController.abort();
-      container.replaceChildren();
+      if (renderTarget.parentNode === container) container.removeChild(renderTarget);
     };
   }, [doc?.id, doc?.updatedAt, isDocx, viewMode]);
 
-  // Scroll DOCX preview to the requested page section when clicking citation or paging
+  // Scroll DOCX preview to the requested page section when clicking citation or paging.
+  // docx-preview emits <section class="docx-preview-document">; only map page numbers
+  // when the rendered section count actually matches the indexed page count.
   useEffect(() => {
     if (!isDocx || viewMode !== 'native' || !docxContainerRef.current) return;
-    const sections = docxContainerRef.current.querySelectorAll<HTMLElement>('section.docx');
+    const sections = docxContainerRef.current.querySelectorAll<HTMLElement>('section.docx-preview-document, section.docx');
     if (!sections.length) return;
-    const idx = Math.max(0, Math.min(targetPage - 1, sections.length - 1));
-    sections[idx]?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }, [isDocx, viewMode, targetPage, highlightToken, docxRenderVersion]);
+    if (targetPage < 1 || targetPage > sections.length) return;
+    sections[targetPage - 1]?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [isDocx, viewMode, targetPage, highlightToken, docxRenderVersion, pages.length, doc?.id]);
 
   // Load PDF document once per doc
   useEffect(() => {
@@ -312,7 +318,13 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       ? `文档结构位置 ${targetPage}（非纸张页码）`
       : currentPage?.locatorType === 'image'
         ? '图片原件'
-        : `真实页码 ${targetPage} / ${totalPages}`;
+        : currentPage?.locatorType === 'physical_page'
+          ? `真实页码 ${targetPage} / ${totalPages}`
+          : doc?.parseStatus === 'failed'
+            ? '页码未核实（解析失败）'
+            : loadingPages
+              ? '正在读取页码…'
+              : '页码未核实';
 
   const handleOpenLocalWord = async () => {
     if (!doc) return;
@@ -583,7 +595,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
             <SuperDocEditor key={doc.id} doc={doc} onSaved={onReparseDone} onNotify={onNotify} onDirtyChange={setOfficeDirty} />
           </React.Suspense>
         ) : viewMode === 'word' ? (
-          <div className="max-w-3xl mx-auto rounded-lg bg-white border border-slate-200 p-4 space-y-3 shadow-xs">
+          <div key="doc-word-editor" className="max-w-3xl mx-auto rounded-lg bg-white border border-slate-200 p-4 space-y-3 shadow-xs">
             <div className="flex items-center justify-between text-xs">
               <span className="font-semibold text-slate-800">{isText ? '编辑纯文本' : '编辑 Word 正文'}</span>
               <span className="text-[11px] text-slate-400">保存前自动备份原件</span>
@@ -638,18 +650,32 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
         ) : viewMode === 'native' ? (
           <>
             {(docxRendering || pdfRendering) && (
-              <div role="status" className="mb-3 flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">
+              <div key="native-loading" role="status" className="mb-3 flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">
                 <Loader2 className="h-4 w-4 animate-spin" />正在生成{isPdf ? 'PDF' : 'Word'}预览，请稍候…
               </div>
             )}
             {renderError && (
-              <div className="mb-3 p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
+              <div key="native-render-error" className="mb-3 p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
                 {renderError}
+              </div>
+            )}
+            {doc.parseStatus === 'failed' && !renderError && (
+              <div key="native-parse-failed" className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
+                <span>{doc.parseError || '本地解析未完成，页码未核实。'}</span>
+                <button
+                  type="button"
+                  disabled={reparsing}
+                  onClick={() => void handleForceReparse(false)}
+                  className="rounded border border-rose-300 bg-white px-2 py-1 text-rose-800 hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
+                >
+                  {reparsing ? '正在重新解析…' : '重新解析'}
+                </button>
               </div>
             )}
 
             {isDocx && (
               <div
+                key="docx-preview-host"
                 ref={docxContainerRef}
                 className={`word-preview-host min-h-[300px] ${flashActive ? 'cite-highlight-flash rounded-lg' : ''}`}
               />
@@ -687,13 +713,14 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
 
             {!isDocx && !isPdf && !isImage && (
               <div
+                key="native-text-fallback"
                 className={`max-w-xl mx-auto rounded-lg bg-white border border-slate-200 shadow-sm p-6 space-y-3 ${
                   flashActive ? 'cite-highlight-flash' : ''
                 }`}
               >
                 <div className="flex items-center justify-between text-[11px] text-slate-400 border-b border-slate-100 pb-2">
                   <span>原名：{doc.originalFileName}</span>
-                  <span>第 {targetPage} / {totalPages} 页</span>
+                  <span>{locatorLabel}</span>
                 </div>
                 {loadingPages ? (
                   <div className="flex items-center gap-2 text-xs text-slate-500 py-8 justify-center">

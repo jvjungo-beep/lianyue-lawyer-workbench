@@ -21,7 +21,26 @@ function mimeForExtension(ext: string): string {
   return 'application/octet-stream';
 }
 
+const registeringInFlight = new Map<string, Promise<{ document: CaseDocument; pages: DocumentPage[] }>>();
+
 export async function registerCaseFile(caseId: string, relPath: string, options: { previewOnly?: boolean } = {}): Promise<{ document: CaseDocument; pages: DocumentPage[] }> {
+  const documentUse = options.previewOnly ? 'preview' : 'register';
+  const row = getCaseRow(caseId);
+  if (!row) throw new Error('案件不存在');
+  const source = readSafeCaseFile(row.rootPath, relPath);
+  const key = `${caseId}\u0000${relPath}\u0000${source.sourceSha}\u0000${documentUse}`;
+  const inFlight = registeringInFlight.get(key);
+  if (inFlight) return inFlight;
+  const task = registerCaseFileInner(caseId, relPath, options);
+  registeringInFlight.set(key, task);
+  try {
+    return await task;
+  } finally {
+    if (registeringInFlight.get(key) === task) registeringInFlight.delete(key);
+  }
+}
+
+async function registerCaseFileInner(caseId: string, relPath: string, options: { previewOnly?: boolean } = {}): Promise<{ document: CaseDocument; pages: DocumentPage[] }> {
   // 预览与登记都只做本地解析；previewOnly 不再是被忽略的参数，而是显式文档用途。
   const documentUse = options.previewOnly ? 'preview' : 'register';
   const row = getCaseRow(caseId);
@@ -31,7 +50,10 @@ export async function registerCaseFile(caseId: string, relPath: string, options:
   const stat = source.stat;
   const sha256 = source.sourceSha;
   const registered = getDocumentAtPath(caseId, relPath, sha256);
-  if (registered?.sha256 === sha256) return { document: registered, pages: getDocumentPages(registered.id) };
+  // 只复用成功的索引；此前失败的登记允许显式重新解析，不能把失败当缓存直接返回 200。
+  if (registered?.sha256 === sha256 && registered.parseStatus !== 'failed') {
+    return { document: registered, pages: getDocumentPages(registered.id) };
+  }
 
   const ext = path.extname(relPath).toLowerCase();
   const now = new Date().toISOString();

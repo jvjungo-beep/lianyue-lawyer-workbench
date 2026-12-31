@@ -1,13 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import type { LawyerProfile } from '@litigation/shared';
 import { api } from '../api';
-import { useWorkAuthor, writeWorkAuthor } from '../workAuthor';
+import { useWorkAuthor } from '../workAuthor';
+import { requestWorkAuthorChange } from '../workAuthorSwitch';
 
 export function WorkAuthorSettings({ onNotify }: { onNotify: (message: string) => void }) {
   const author = useWorkAuthor();
   const [lawyers, setLawyers] = useState<LawyerProfile[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [pendingSelection, setPendingSelection] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -22,6 +24,20 @@ export function WorkAuthorSettings({ onNotify }: { onNotify: (message: string) =
   }, []);
 
   const selected = lawyers.find((lawyer) => lawyer.id === author?.id) || null;
+  const selectValue = pendingSelection ?? selected?.id ?? '';
+
+  const switchAuthor = async (next: { id: string; name: string } | null, pending: string | null) => {
+    setPendingSelection(pending);
+    try {
+      const switched = await requestWorkAuthorChange(next, onNotify);
+      setPendingSelection(null);
+      return switched;
+    } catch (err) {
+      setPendingSelection(null);
+      onNotify(`切换署名失败：${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    }
+  };
 
   return (
     <section className="max-w-xl rounded-lg border border-slate-200 bg-white p-4 space-y-3">
@@ -32,13 +48,14 @@ export function WorkAuthorSettings({ onNotify }: { onNotify: (message: string) =
       <label className="block text-xs font-medium text-slate-700">我是
         <select
           aria-label="我的工作署名"
-          value={selected?.id || ''}
-          disabled={loading || !lawyers.length}
+          value={selectValue}
+          disabled={loading || !lawyers.length || pendingSelection !== null}
           onChange={(event) => {
             const lawyer = lawyers.find((item) => item.id === event.target.value);
             if (!lawyer) return;
-            writeWorkAuthor({ id: lawyer.id, name: lawyer.name });
-            onNotify(`后续工作日志将以「${lawyer.name}」署名`);
+            void switchAuthor({ id: lawyer.id, name: lawyer.name }, lawyer.id).then((switched) => {
+              if (switched) onNotify(`后续工作日志将以「${lawyer.name}」署名`);
+            });
           }}
           className="select-control mt-1.5 w-full px-3 py-2 text-xs"
         >
@@ -53,7 +70,18 @@ export function WorkAuthorSettings({ onNotify }: { onNotify: (message: string) =
       {selected && (
         <div className="flex items-center justify-between rounded-md bg-slate-50 px-3 py-2 text-xs">
           <span className="text-slate-600">当前本机署名：<strong className="font-medium text-slate-900">{selected.name}</strong></span>
-          <button type="button" onClick={() => { writeWorkAuthor(null); onNotify('已清除本机工作日志署名'); }} className="text-slate-400 hover:text-[#a61e3c] cursor-pointer">清除</button>
+          <button
+            type="button"
+            disabled={pendingSelection !== null}
+            onClick={() => {
+              void switchAuthor(null, '').then((switched) => {
+                if (switched) onNotify('已清除本机工作日志署名');
+              });
+            }}
+            className="text-slate-400 hover:text-[#a61e3c] cursor-pointer disabled:opacity-50"
+          >
+            清除
+          </button>
         </div>
       )}
     </section>

@@ -28,13 +28,14 @@ import { readCaseLogCount } from './caseLogTeam';
 import { ThreadMessageCoordinator } from './chatThreadLifecycle';
 import { leaveGuard, protectDirtyPreview as requestPreviewLeave } from './leaveGuard';
 import { flushProtectedDrafts } from './useProtectedDraft';
-import { useWorkAuthor } from './workAuthor';
+import { AUTHOR_CHANGE_PENDING_EVENT, useWorkAuthor } from './workAuthor';
 import { useTaskRun, notifyTaskChange } from './useTaskRun';
 import { beginRead, failRead, succeedRead, createConversationReads, conversationIssue, readConversation, exactTask, taskAnchor } from './caseConversationLoad';
 import { createTaskStore, type WorkbenchTaskStore } from './taskStore';
 import { resolveLastThread, clearLastThread, readLastThread, rememberLastThread } from './lastThread';
 import { commandDraftOwnerKey } from './commandDraft';
 import type { CommandOptions } from './components/CaseCommandBar';
+import type { BulkCaseViewSnapshot } from './bulkCaseActions';
 import { createCaseCommandController } from './caseCommandController';
 import type { CommandPrefillRequest } from './commandPrefill';
 import { LedgerOnboarding } from './components/LedgerOnboarding';
@@ -171,6 +172,7 @@ const Workbench: React.FC = () => {
   const [ledgerStatus, setLedgerStatus] = useState<LedgerStatus | null>(null);
   const [cases, setCases] = useState<CaseSummary[]>([]);
   const [dashboardRefreshKey, setDashboardRefreshKey] = useState(0);
+  const [bulkCaseSnapshot, setBulkCaseSnapshot] = useState<BulkCaseViewSnapshot | null>(null);
   const [caseDeadlineRefreshKey, setCaseDeadlineRefreshKey] = useState(0);
   const [currentCaseId, setCurrentCaseId] = useState<string | null>(null);
   const [currentProfile, setCurrentProfile] = useState<CaseProfile | null>(null);
@@ -190,7 +192,7 @@ const Workbench: React.FC = () => {
   const [skills, setSkills] = useState<SkillInfo[]>([]);
   const [preparing, setPreparing] = useState<{ operationId: string; threadId: string; label: string }>();
   const taskStoreRef = useRef<WorkbenchTaskStore | null>(null);
-  if (!taskStoreRef.current) taskStoreRef.current = createTaskStore({ loadOverview: (bucket, cursor) => api.getTaskOverview(bucket, cursor) });
+  if (!taskStoreRef.current) taskStoreRef.current = createTaskStore({ loadOverview: (bucket, cursor, limit) => api.getTaskOverview(bucket, cursor, limit) });
   const commandControllerRef = useRef<ReturnType<typeof createCaseCommandController> | null>(null);
   if (!commandControllerRef.current) commandControllerRef.current = createCaseCommandController();
 
@@ -252,29 +254,51 @@ const Workbench: React.FC = () => {
 
   // Files dropped into the dialog are references only: they never touch the
   // case folder, the parser or the ledger until the lawyer sends a command.
-  const [externalRefs, setExternalRefs] = useState<ExternalFileRef[]>([]);
-  const externalRefsRef = useRef<ExternalFileRef[]>([]);
-  const setExternalRefsSynced = (next: ExternalFileRef[]) => {
-    externalRefsRef.current = next;
-    setExternalRefs(next);
+  // 引用只在当前窗口内存中按 署名 + 案件 + 频道 + 线程 隔离保存，绝不写入草稿或共享盘。
+  const [externalRefsByThread, setExternalRefsByThread] = useState<Record<string, ExternalFileRef[]>>({});
+  const externalRefsByThreadRef = useRef<Record<string, ExternalFileRef[]>>({});
+  const externalRefsScopeKey = (scopeCaseId: string, scopeThreadId: string) =>
+    JSON.stringify([ownerKey, scopeCaseId, 'assistant', scopeThreadId]);
+  const activeExternalRefsKey = currentCaseId ? externalRefsScopeKey(currentCaseId, activeThreadId) : '';
+  const externalRefs = activeExternalRefsKey ? (externalRefsByThread[activeExternalRefsKey] || []) : [];
+  const updateExternalRefsForKey = (scopeKey: string, updater: (refs: ExternalFileRef[]) => ExternalFileRef[]) => {
+    const current = externalRefsByThreadRef.current[scopeKey] || [];
+    const next = updater(current);
+    if (next === current) return;
+    const nextMap = { ...externalRefsByThreadRef.current };
+    if (next.length === 0) delete nextMap[scopeKey];
+    else nextMap[scopeKey] = next;
+    externalRefsByThreadRef.current = nextMap;
+    setExternalRefsByThread(nextMap);
   };
   const addExternalRefs = (files: File[], transfer: DataTransfer) => {
+    if (!currentCaseId) return;
     const incoming = resolveDroppedFileRefs(files, transfer);
     if (!incoming.length) return;
-    const merged = [
-      ...externalRefsRef.current,
-      ...incoming.filter((ref) => !externalRefsRef.current.some((existing) => sameExternalRef(existing, ref)))
-    ];
-    setExternalRefsSynced(merged);
+    const scopeKey = externalRefsScopeKey(currentCaseId, activeThreadId);
+    updateExternalRefsForKey(scopeKey, (current) => {
+      const added = incoming.filter((ref) => !current.some((existing) => sameExternalRef(existing, ref)));
+      return added.length ? [...current, ...added] : current;
+    });
     notify(`已引用 ${incoming.length} 个外部文件（未加入案卷、未解析）`);
   };
   const removeExternalRef = (id: string) => {
-    setExternalRefsSynced(externalRefsRef.current.filter((ref) => ref.id !== id));
+    if (!activeExternalRefsKey) return;
+    updateExternalRefsForKey(activeExternalRefsKey, (current) => {
+      const remaining = current.filter((ref) => ref.id !== id);
+      return remaining.length === current.length ? current : remaining;
+    });
   };
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
   }, []);
+
+  useEffect(() => {
+    const onPendingAuthorChange = () => notify('检测到其他窗口切换了工作署名；当前页面仍有未保存内容，已暂停切换。请先保存或放弃修改后再切换署名。');
+    window.addEventListener(AUTHOR_CHANGE_PENDING_EVENT, onPendingAuthorChange);
+    return () => window.removeEventListener(AUTHOR_CHANGE_PENDING_EVENT, onPendingAuthorChange);
+  }, [notify]);
 
   const persistPanelPrefs = useCallback((updater: (prev: PanelPrefs) => PanelPrefs) => {
     setPanelPrefs((prev) => {
@@ -496,8 +520,6 @@ const Workbench: React.FC = () => {
     setReviewOperation({ status: 'idle' });
     setUploading(false);
     setUploadStatusText('');
-    externalRefsRef.current = [];
-    setExternalRefs([]);
     return token;
   }, []);
 
@@ -1081,6 +1103,7 @@ const Workbench: React.FC = () => {
     if (!req) return;
     const caseId = currentCaseId;
     if ((await flushProtectedDrafts()) === false || !req.isCurrent()) { notify('当前草稿尚未保存'); return; }
+    const previousThreadId = activeThreadId;
     viewEpoch.current++;
     setPreparing(undefined);
     setFocusTaskId(undefined);
@@ -1091,7 +1114,17 @@ const Workbench: React.FC = () => {
     const operation = (async () => {
       try {
         const loaded = await refreshThreadMessages(request);
-        if (!req.isCurrent() || !loaded) return;
+        if (!req.isCurrent()) return;
+        if (!loaded) {
+          // 切换失败保留原会话与原线程引用：回到原线程并重新读取原消息。
+          threadMessagesRef.current.select(caseId, previousThreadId);
+          setActiveThread(previousThreadId);
+          setMessages([]);
+          const restored = threadMessagesRef.current.current(caseId, previousThreadId);
+          if (restored) await refreshThreadMessages({ ...req, selection: restored });
+          if (req.isCurrent()) notify('切换对话失败，已保留原对话；请稍后重试');
+          return;
+        }
         setActiveThread(selection.threadId);
         rememberLastThread({ ownerKey: commandDraftOwnerKey(), caseId: req.token.caseId, channel: 'assistant', threadId: selection.threadId });
         setPreviousThread(null);
@@ -1395,7 +1428,12 @@ const Workbench: React.FC = () => {
         setPreparing(prev => prev?.operationId === operationId ? undefined : prev);
         setPreviousThread(null);
         const sent = new Set(options.externalReferences?.map(r => r.id));
-        setExternalRefsSynced(externalRefsRef.current.filter(ref => !sent.has(ref.id)));
+        if (sent.size > 0) {
+          updateExternalRefsForKey(externalRefsScopeKey(caseId, commandThreadId), (refs) => {
+            const remaining = refs.filter(ref => !sent.has(ref.id));
+            return remaining.length === refs.length ? refs : remaining;
+          });
+        }
         const read = threadRequest(caseId, commandThreadId);
         if (read) void refreshThreadMessages(read);
       };
@@ -1559,6 +1597,8 @@ const Workbench: React.FC = () => {
           onBulkDismiss={(caseIds) => api.bulkDismissCases(caseIds)}
           onBulkClose={(caseIds) => api.bulkCloseCases(caseIds)}
           onCasesChanged={refreshCasesList}
+          bulkCaseSnapshot={bulkCaseSnapshot}
+          onBulkCaseSnapshotChange={setBulkCaseSnapshot}
           onOpenIntakeItem={(focusIntakeId) => openGlobalIntake({ mode: 'auto', focusIntakeId })}
           onOpenUniversalIntake={(request) => {
             if (request.kind === 'court-sms') {
@@ -1923,7 +1963,7 @@ const Workbench: React.FC = () => {
                     if (!(await protectDirtyPreview())) return;
                     const result = await api.dismissCase(caseId, { confirmed: true });
                     if (!req.isCurrent()) return;
-                    notify(`已从平台移出「${result.caseName}」：清理 ${result.documentCount} 份材料索引，电脑上的文件夹与文件未做任何改动`);
+                    notify(`已从平台移出「${result.caseName}」：清理 ${result.documentCount} 份材料索引，材料原件未删除、未移动；已写入跨机排除标记，可在设置中恢复登记`);
                     setCurrentProfile(null);
                     setCurrentCaseId(null);
                     setCurrentRootPath('');

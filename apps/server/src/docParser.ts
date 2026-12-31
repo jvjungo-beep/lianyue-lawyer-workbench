@@ -130,9 +130,19 @@ async function extractNativePdfPages(pdfBuffer: Buffer): Promise<{ pages: Docume
   }
 }
 
+export class LegacyWordConversionError extends Error {
+  readonly code = 'LEGACY_WORD_CONVERSION_FAILED';
+  readonly statusCode = 422;
+  readonly retryable = true;
+  constructor(message = '旧版 Word 文件转换失败，请确认文件未损坏并重试，或改用 WPS / Word 另存为 .docx') {
+    super(message);
+    this.name = 'LegacyWordConversionError';
+  }
+}
+
 async function convertViaLibreOffice(inputAbsPath: string, outFormat: 'docx' | 'pdf', outDir: string): Promise<string> {
   if (!runtimeConfig.libreOfficeBin) {
-    throw new Error('未检测到 LibreOffice，无法转换旧版 .doc/.wps 文件');
+    throw new LegacyWordConversionError('未检测到 LibreOffice，无法转换旧版 Word 文件，请安装后重试或改用 WPS / Word 另存为 .docx');
   }
   // 先清理上次超时/异常中断遗留的孤儿 soffice，避免单实例启动器被占住后误报「bootstrap.ini 已损坏」。
   await cleanupOrphanedLibreOfficeProcesses().catch(() => undefined);
@@ -155,13 +165,20 @@ async function convertViaLibreOffice(inputAbsPath: string, outFormat: 'docx' | '
           setTimeout(() => {
             void cleanupOrphanedLibreOfficeProcesses().catch(() => undefined);
           }, 500);
-          reject(err);
+          const failure = err as NodeJS.ErrnoException & { killed?: boolean; signal?: string | null };
+          if (failure.code === 'ENOENT') {
+            reject(new LegacyWordConversionError('未检测到 LibreOffice，无法转换旧版 Word 文件，请安装后重试或改用 WPS / Word 另存为 .docx'));
+          } else if (failure.killed || failure.code === 'ETIMEDOUT' || failure.signal === 'SIGTERM') {
+            reject(new LegacyWordConversionError('旧版 Word 文件转换超时，请稍后重试或改用 WPS / Word 另存为 .docx'));
+          } else {
+            reject(new LegacyWordConversionError());
+          }
           return;
         }
         const base = path.basename(inputAbsPath, path.extname(inputAbsPath));
         const expected = path.join(outDir, `${base}.${outFormat}`);
         if (!fs.existsSync(expected)) {
-          reject(new Error(`LibreOffice 转换后未找到输出文件 ${expected}`));
+          reject(new LegacyWordConversionError('旧版 Word 文件转换未生成可读取文档，请重试或改用 WPS / Word 另存为 .docx'));
           return;
         }
         resolve(expected);

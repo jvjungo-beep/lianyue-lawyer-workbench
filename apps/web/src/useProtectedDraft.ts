@@ -13,6 +13,10 @@ export async function flushProtectedDrafts(): Promise<boolean> {
   return targets.every(d => !d.getState().dirty);
 }
 
+export function hasDirtyProtectedDrafts(): boolean {
+  return [...activeDrafts].some(d => d.getState().dirty);
+}
+
 export function useProtectedDraft(input: {
   kind: string;
   subjectKey: string;

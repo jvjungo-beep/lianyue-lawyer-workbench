@@ -7,6 +7,12 @@ export interface WorkAuthor {
 
 const STORAGE_KEY = 'litigation.work-author.v1';
 const CHANGE_EVENT = 'litigation:work-author-changed';
+export const AUTHOR_CHANGE_PENDING_EVENT = 'litigation:work-author-change-pending';
+
+let cachedWindow: Window | undefined;
+let cachedAuthor: WorkAuthor | null | undefined;
+let pendingExternalAuthor: WorkAuthor | null | undefined;
+const authorDirtyGuards = new Set<() => boolean>();
 
 export function parseWorkAuthor(raw: string | null): WorkAuthor | null {
   if (!raw) return null;
@@ -19,27 +25,137 @@ export function parseWorkAuthor(raw: string | null): WorkAuthor | null {
   }
 }
 
+/** 由离开守卫/输入草稿注册：存在未保存内容时，跨标签切换必须暂停。 */
+export function registerWorkAuthorDirtyGuard(guard: () => boolean): () => void {
+  authorDirtyGuards.add(guard);
+  return () => { authorDirtyGuards.delete(guard); };
+}
+
+export function hasPendingExternalWorkAuthor(): boolean {
+  return pendingExternalAuthor !== undefined;
+}
+
+function currentWindow(): Window | undefined {
+  return typeof window === 'undefined' ? undefined : window;
+}
+
+function syncWindowCache(): Window | undefined {
+  const win = currentWindow();
+  if (win !== cachedWindow) {
+    cachedWindow = win;
+    cachedAuthor = undefined;
+    pendingExternalAuthor = undefined;
+  }
+  return win;
+}
+
+function sameAuthor(left: WorkAuthor | null, right: WorkAuthor | null): boolean {
+  return (left?.id || '') === (right?.id || '') && (left?.name || '') === (right?.name || '');
+}
+
+function dispatchChange(win: Window | undefined, eventName = CHANGE_EVENT): void {
+  if (win && typeof win.dispatchEvent === 'function' && typeof CustomEvent !== 'undefined') {
+    win.dispatchEvent(new CustomEvent(eventName));
+  }
+}
+
+/**
+ * 当前标签页生效的工作署名。
+ * 同标签受控切换后立即生效；其他标签写入 localStorage 时，只有在没有未保存内容时才应用，
+ * 否则保持旧身份，避免旧编辑器以新署名补写旧稿。
+ */
 export function readWorkAuthor(): WorkAuthor | null {
-  if (typeof window === 'undefined') return null;
-  return parseWorkAuthor(window.localStorage.getItem(STORAGE_KEY));
+  const win = syncWindowCache();
+  if (cachedAuthor !== undefined) return cachedAuthor;
+  if (!win) return null;
+  try {
+    cachedAuthor = parseWorkAuthor(win.localStorage.getItem(STORAGE_KEY));
+  } catch {
+    cachedAuthor = null;
+  }
+  return cachedAuthor;
 }
 
 export function writeWorkAuthor(author: WorkAuthor | null): void {
-  if (author) window.localStorage.setItem(STORAGE_KEY, JSON.stringify(author));
-  else window.localStorage.removeItem(STORAGE_KEY);
-  window.dispatchEvent(new CustomEvent(CHANGE_EVENT));
+  const win = syncWindowCache();
+  if (win) {
+    if (author) win.localStorage.setItem(STORAGE_KEY, JSON.stringify(author));
+    else win.localStorage.removeItem(STORAGE_KEY);
+  }
+  cachedAuthor = author;
+  pendingExternalAuthor = undefined;
+  dispatchChange(win);
+}
+
+function applyExternalWorkAuthor(next: WorkAuthor | null): boolean {
+  const win = syncWindowCache();
+  const current = readWorkAuthor();
+  if (sameAuthor(current, next)) {
+    pendingExternalAuthor = undefined;
+    return true;
+  }
+  const hasDirty = [...authorDirtyGuards].some((guard) => {
+    try { return guard(); } catch { return true; }
+  });
+  if (hasDirty) {
+    pendingExternalAuthor = next;
+    dispatchChange(win, AUTHOR_CHANGE_PENDING_EVENT);
+    return false;
+  }
+  cachedAuthor = next;
+  pendingExternalAuthor = undefined;
+  dispatchChange(win);
+  return true;
 }
 
 export function useWorkAuthor(): WorkAuthor | null {
   const [author, setAuthor] = useState<WorkAuthor | null>(() => readWorkAuthor());
   useEffect(() => {
-    const update = () => setAuthor(readWorkAuthor());
+    const update = () => {
+      // 同标签显式派发 CHANGE_EVENT（旧脚本/受控写入）以当前 localStorage 为准同步；
+      // 跨标签 storage 事件仍走 applyExternalWorkAuthor 的脏编辑器保护。
+      const win = syncWindowCache();
+      try {
+        cachedAuthor = win ? parseWorkAuthor(win.localStorage.getItem(STORAGE_KEY)) : null;
+      } catch {
+        cachedAuthor = null;
+      }
+      pendingExternalAuthor = undefined;
+      setAuthor(cachedAuthor);
+    };
+    const onStorage = (event: StorageEvent) => {
+      const win = currentWindow();
+      if (!win) return;
+      if (event.storageArea && event.storageArea !== win.localStorage) return;
+      if (event.key !== null && event.key !== STORAGE_KEY) return;
+      let next: WorkAuthor | null;
+      if (event.key === null) {
+        try {
+          next = parseWorkAuthor(win.localStorage.getItem(STORAGE_KEY));
+        } catch {
+          next = null;
+        }
+      } else {
+        next = parseWorkAuthor(event.newValue);
+      }
+      applyExternalWorkAuthor(next);
+    };
     window.addEventListener(CHANGE_EVENT, update);
-    window.addEventListener('storage', update);
+    window.addEventListener('storage', onStorage);
     return () => {
       window.removeEventListener(CHANGE_EVENT, update);
-      window.removeEventListener('storage', update);
+      window.removeEventListener('storage', onStorage);
     };
   }, []);
   return author;
 }
+
+/** 仅测试使用：清除内存中的活动身份缓存。 */
+export function resetWorkAuthorCacheForTests(): void {
+  cachedWindow = undefined;
+  cachedAuthor = undefined;
+  pendingExternalAuthor = undefined;
+  authorDirtyGuards.clear();
+}
+
+export { STORAGE_KEY as WORK_AUTHOR_STORAGE_KEY };

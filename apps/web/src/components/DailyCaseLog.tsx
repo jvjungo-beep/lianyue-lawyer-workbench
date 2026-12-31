@@ -5,7 +5,8 @@ import { api, ApiError } from '../api';
 import { caseLogDraftId, collabDraftOwnerKey, collabScopeForStatus, isCommittedOperation, newLogOperationId, reuseLogOperation, shouldDiscardSubmittedDraft, type LogOperationInput } from '../caseLogRecovery';
 import { SearchableCaseSelect } from './SearchableCaseSelect';
 import { UnassignedLogHistoryPanel } from './UnassignedLogHistoryPanel';
-import { useWorkAuthor, writeWorkAuthor } from '../workAuthor';
+import { registerWorkAuthorDirtyGuard, useWorkAuthor } from '../workAuthor';
+import { registerAuthorChangeFlush, requestWorkAuthorChange } from '../workAuthorSwitch';
 import type { LawyerProfile } from '@litigation/shared';
 import { removePendingDailyCaseLogItem } from '../dailyCaseLogPending';
 import { classifyUniversalInput, routeUniversalInput, type UniversalIntakeRequest } from '../universalInput';
@@ -26,6 +27,15 @@ function simpleTextDigest(text: string): string {
     hash = ((hash << 5) + hash + text.charCodeAt(index)) >>> 0;
   }
   return hash.toString(16);
+}
+
+function formatArchivedTime(value?: string): string {
+  if (!value) return '时间未知';
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return '时间未知';
+  return new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hour12: false
+  }).format(date);
 }
 
 const STAGED_TEXT_MARKER_KEY = 'litigation.stagedTextDigests.v1';
@@ -111,8 +121,9 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
       setAuthorLoading(false);
     }
   };
-  const chooseAuthor = (lawyer: LawyerProfile) => {
-    writeWorkAuthor({ id: lawyer.id, name: lawyer.name });
+  const chooseAuthor = async (lawyer: LawyerProfile) => {
+    const switched = await requestWorkAuthorChange({ id: lawyer.id, name: lawyer.name }, (message) => setError(message));
+    if (!switched) return;
     setAuthorPanelOpen(false);
     setAuthorPanelError('');
     setMessage(`已就地为后续工作日志署名「${lawyer.name}」；当前原文保持不变，可继续记录。`);
@@ -128,7 +139,8 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
       setAuthorLawyers((current) => [...current, lawyer]);
       setNewAuthorName('');
       setNewAuthorPhone('');
-      writeWorkAuthor({ id: lawyer.id, name: lawyer.name });
+      const switched = await requestWorkAuthorChange({ id: lawyer.id, name: lawyer.name }, (message) => setAuthorPanelError(message));
+      if (!switched) return;
       setAuthorPanelOpen(false);
       setMessage(`已新增并选择署名律师「${lawyer.name}」；当前原文保持不变，可继续记录。`);
     } catch (err) {
@@ -322,6 +334,22 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
     // persistDailyDraft 读取最新 ref；只由输入和身份变化触发防抖，暂存/转交期间停止自动保存。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [text, recordDate, author?.id, ownerKey, scope, stagingIntake, switchingIdentity]);
+
+  useEffect(() => registerWorkAuthorDirtyGuard(() => Boolean(latestEditor.current.text.trim())), []);
+
+  useEffect(() => registerAuthorChangeFlush(async () => {
+    const snapshot = latestEditor.current;
+    if (!snapshot.text.trim() || !author?.id) return true;
+    try {
+      const saved = await persistDailyDraft(snapshot);
+      return Boolean(saved);
+    } catch (err) {
+      setDraftError(`切换署名前旧身份草稿保存失败：${err instanceof Error ? err.message : String(err)}；原文仍保留在输入框。`);
+      return false;
+    }
+    // persistDailyDraft 读取最新 ref；只在身份/范围变化时重新登记，避免每次输入重复注册。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), [author?.id, ownerKey, scope, draftId, switchingIdentity]);
 
   useEffect(() => () => {
     const frozen = editorContextRef.current;
@@ -721,7 +749,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
       {authorLoading && <p className="mt-2 text-slate-500">正在读取律师名册…</p>}
       <div className="mt-2 flex flex-wrap gap-1.5">
         {authorLawyers.map((lawyer) => (
-          <button key={lawyer.id} type="button" onClick={() => chooseAuthor(lawyer)} className={`rounded border px-2 py-1 cursor-pointer ${author?.id === lawyer.id ? 'border-[#a61e3c] bg-white text-[#9f1e3a]' : 'border-slate-300 bg-white text-slate-700'}`}>
+          <button key={lawyer.id} type="button" onClick={() => void chooseAuthor(lawyer)} className={`rounded border px-2 py-1 cursor-pointer ${author?.id === lawyer.id ? 'border-[#a61e3c] bg-white text-[#9f1e3a]' : 'border-slate-300 bg-white text-slate-700'}`}>
             {lawyer.name} · {lawyer.title} · #{lawyer.id.slice(-6)}
           </button>
         ))}
@@ -947,7 +975,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
                     <span className="truncate text-slate-500">{entry.content}</span>
                   </div>
                   <span className="shrink-0 text-[11.5px] text-slate-400 tabular-nums">
-                    {entry.createdAt.slice(11, 16)} · 已归档
+                    {formatArchivedTime(entry.createdAt)} · 已归档
                   </span>
                 </div>
               ))}
