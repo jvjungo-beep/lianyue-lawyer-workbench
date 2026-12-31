@@ -804,7 +804,7 @@ function mapDocRow(r: Record<string, unknown>): CaseDocument {
     mimeType: String(r.mime_type),
     sizeBytes: Number(r.size_bytes),
     sha256: String(r.sha256),
-    pageCount: Number(r.page_count || 1),
+    pageCount: r.page_count === null || r.page_count === undefined ? 1 : Number(r.page_count),
     parseStatus: String(r.parse_status) as CaseDocument['parseStatus'],
     parseMethod: (r.parse_method ? String(r.parse_method) : undefined) as CaseDocument['parseMethod'],
     parseError: r.parse_error ? String(r.parse_error) : undefined,

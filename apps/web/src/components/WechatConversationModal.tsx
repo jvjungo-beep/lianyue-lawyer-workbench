@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { MessageCircle, RefreshCw, Search, X } from 'lucide-react';
 import type { WechatConversationEntry, WechatConversationPage } from '@litigation/shared';
 import { api } from '../api';
+import { useModalDialog } from '../useModalDialog';
 
 const statusLabels: Record<WechatConversationEntry['status'], string> = {
   received: '已收到，等待处理', processing: '处理中', processed: '处理结束', unsupported: '非文本消息',
@@ -21,13 +22,7 @@ export function WechatConversationModal({ onClose }: { onClose: () => void }) {
   const [browsingHistory, setBrowsingHistory] = useState(false);
   const olderRequest = useRef<AbortController | null>(null);
 
-  useEffect(() => {
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', closeOnEscape);
-    return () => window.removeEventListener('keydown', closeOnEscape);
-  }, [onClose]);
+  const dialogRef = useModalDialog(true, onClose);
   useEffect(() => () => olderRequest.current?.abort(), []);
 
   useEffect(() => {
@@ -87,7 +82,7 @@ export function WechatConversationModal({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="modal-backdrop fixed inset-0 z-[70] flex items-center justify-center p-4">
-      <section role="dialog" aria-modal="true" aria-labelledby="wechat-history-title"
+      <section ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="wechat-history-title"
         className="flex h-[85vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
         <header className="flex shrink-0 items-start justify-between gap-4 border-b border-slate-200 px-5 py-4">
           <div className="flex items-start gap-3">

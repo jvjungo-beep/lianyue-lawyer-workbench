@@ -4,6 +4,7 @@ import type { CaseSummary, StandaloneTodoDocument, StandaloneTodoRecord } from '
 import { api } from '../api';
 import { getMainCaseListEligibleCases } from '../mainCaseList';
 import { SearchableCaseSelect } from './SearchableCaseSelect';
+import { useModalDialog } from '../useModalDialog';
 
 interface Props {
   todo: StandaloneTodoRecord;
@@ -26,13 +27,7 @@ export function StandaloneTodoDocumentModal({ todo, cases, onClose, onOpenIntake
   const eligibleCases = useMemo(() => getMainCaseListEligibleCases(cases), [cases]);
   const originalUrl = `/api/standalone-todos/${encodeURIComponent(todo.id)}/original`;
 
-  useEffect(() => {
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !busy) onClose();
-    };
-    window.addEventListener('keydown', closeOnEscape);
-    return () => window.removeEventListener('keydown', closeOnEscape);
-  }, [busy, onClose]);
+  const dialogRef = useModalDialog(true, onClose, { busy });
 
   useEffect(() => {
     const controller = new AbortController();
@@ -80,7 +75,7 @@ export function StandaloneTodoDocumentModal({ todo, cases, onClose, onOpenIntake
   const match = eligibleCases.find(item => item.id === document?.matchedCaseId);
   return (
     <div className="modal-backdrop fixed inset-0 z-[70] flex items-center justify-center p-4">
-      <section role="dialog" aria-modal="true" aria-label="未立项待办原件" className="flex h-[88vh] w-full max-w-[1240px] flex-col overflow-hidden rounded-xl bg-white shadow-2xl">
+      <section ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="未立项待办原件" className="flex h-[88vh] w-full max-w-[1240px] flex-col overflow-hidden rounded-xl bg-white shadow-2xl outline-none">
         <header className="flex shrink-0 items-start justify-between gap-4 border-b border-slate-200 px-5 py-3.5">
           <div className="flex items-start gap-3">
             <FileText className="mt-1 h-5 w-5 shrink-0 text-[#a61e3c]" />

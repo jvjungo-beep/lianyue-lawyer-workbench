@@ -4,6 +4,11 @@ import type {
   WorkLogProfileStatus, WorkLogV2ClientLog, WorkLogV2Draft
 } from '@litigation/shared';
 import { api } from '../api';
+import { businessDateOf } from '../scheduleProjection';
+
+function businessTodayDate(): string {
+  return businessDateOf(new Date().toISOString()) || new Date().toISOString().slice(0, 10);
+}
 import {
   applyOperationErrorV2, buildThreeWayComparison, classifyWorkLogReceiptV2, createPersonalLogState,
   mapDraftToView, normalizeLogV2ConflictCurrent, resolveThreeWayChoice, shouldDiscardPersonalDraftV2, switchPersonalProfile,
@@ -57,7 +62,7 @@ export function PersonalLogV2Panel({
   const [outbox, setOutbox] = useState<WorkLogOutboxRecordV2[]>([]);
   const [audience, setAudience] = useState<PersonalLogAudienceChoice>('personal');
   const [clientVisible, setClientVisible] = useState(false);
-  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(() => businessTodayDate());
   const [content, setContent] = useState('');
   const [editing, setEditing] = useState<{ logId: string; revision: number; date: string; content: string; clientVisible: boolean } | null>(null);
   const [comparison, setComparison] = useState<ThreeWayComparison | null>(null);
@@ -119,7 +124,7 @@ export function PersonalLogV2Panel({
 
   const resetDraftInputs = () => {
     setContent('');
-    setDate(new Date().toISOString().slice(0, 10));
+    setDate(businessTodayDate());
     setClientVisible(false);
     setEditing(null);
     setComparison(null);

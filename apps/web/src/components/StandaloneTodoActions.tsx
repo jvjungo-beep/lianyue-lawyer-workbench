@@ -32,6 +32,7 @@ export const StandaloneTodoActions: React.FC<{
   useEffect(() => { setEventDate(todo.eventDate); }, [todo.id]);
   useEffect(() => { if (!editing) setEventDate(todo.eventDate); }, [todo.eventDate, editing]);
   useEffect(() => { onBusyChange?.(busy); }, [busy, onBusyChange]);
+  useEffect(() => () => { onBusyChange?.(false); }, [onBusyChange]);
 
   const refreshList = async () => {
     const result = await (onRefresh || onChanged)();
@@ -42,9 +43,11 @@ export const StandaloneTodoActions: React.FC<{
     if (lock.current) return;
     lock.current = true;
     setBusy(true);
+    onError?.('');
     try {
       await refreshList();
       setRefreshBlocked(false);
+      onError?.('');
       onNotify?.('已重读清单，请按最新内容核对后再操作。');
     } catch (error) {
       onError?.(`清单重读失败：${error instanceof Error ? error.message : String(error)}；仍冻结重复操作。`);

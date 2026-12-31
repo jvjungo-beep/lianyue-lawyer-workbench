@@ -77,6 +77,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   const [pdfRenderVersion, setPdfRenderVersion] = useState<number>(0);
   const [docxRenderVersion, setDocxRenderVersion] = useState<number>(0);
   const [renderError, setRenderError] = useState<string | null>(null);
+  const [docxLocatorNotice, setDocxLocatorNotice] = useState('');
   const [docxRendering, setDocxRendering] = useState(false);
   const [pdfRendering, setPdfRendering] = useState(false);
   const [flashActive, setFlashActive] = useState(false);
@@ -168,6 +169,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     setOfficeDirty(false);
     setSourceSha('');
     setWordNotice('');
+    setDocxLocatorNotice('');
   }, [doc?.id]);
 
   useEffect(() => {
@@ -204,6 +206,12 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       setDocxRendering(false);
       return;
     }
+    if (doc.parseStatus === 'failed') {
+      // 已知解析失败的 Word 不再白打 /docx-preview 覆盖真实错误；等待用户重新解析后由 doc 更新触发渲染。
+      setDocxRendering(false);
+      setRenderError(null);
+      return;
+    }
     const container = docxContainerRef.current;
     if (!container) return;
     let cancelled = false;
@@ -214,6 +222,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     renderTarget.className = 'docx-render-target';
     container.replaceChildren(renderTarget);
     let sourceBlob: Blob | null = null;
+    let serverErrorMessage = '';
 
     void (async () => {
       try {
@@ -221,7 +230,16 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           fetch(api.documentDocxPreviewUrl(doc.id), { signal: fetchController.signal }),
           import('docx-preview')
         ]);
-        if (!response.ok) throw new Error('无法加载 Word 预览内容');
+        if (!response.ok) {
+          try {
+            const body = await response.json() as { message?: unknown; error?: unknown };
+            const message = typeof body?.message === 'string' && body.message.trim()
+              ? body.message.trim()
+              : typeof body?.error === 'string' ? body.error.trim() : '';
+            if (message) serverErrorMessage = message;
+          } catch { /* 非 JSON 错误响应使用通用提示 */ }
+          throw new Error(serverErrorMessage || '无法加载 Word 预览内容');
+        }
         sourceBlob = await response.blob();
         await validateDocxPreviewBlob(sourceBlob);
         const renderBlob = await normalizeDocxNestedPageBreakRuns(sourceBlob);
@@ -243,9 +261,9 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
             prefixHex: bytesToHex(prefix),
             error: error instanceof Error ? error.message : String(error)
           });
-          setRenderError(isInvalidDocxBlobError(error)
+          setRenderError(serverErrorMessage || (isInvalidDocxBlobError(error)
             ? '文档格式无效或文件尚未写入完成，请重试或改用 WPS／Word 打开。'
-            : '当前文档暂不支持快速预览，请改用轻量编辑或 WPS／Word 打开。');
+            : '当前文档暂不支持快速预览，请改用轻量编辑或 WPS／Word 打开。'));
         }
       } finally {
         if (!cancelled) setDocxRendering(false);
@@ -257,16 +275,27 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       fetchController.abort();
       if (renderTarget.parentNode === container) container.removeChild(renderTarget);
     };
-  }, [doc?.id, doc?.updatedAt, isDocx, viewMode]);
+  }, [doc?.id, doc?.updatedAt, doc?.parseStatus, isDocx, viewMode]);
 
   // Scroll DOCX preview to the requested page section when clicking citation or paging.
   // docx-preview emits <section class="docx-preview-document">; only map page numbers
   // when the rendered section count actually matches the indexed page count.
   useEffect(() => {
-    if (!isDocx || viewMode !== 'native' || !docxContainerRef.current) return;
+    if (!isDocx || viewMode !== 'native' || !docxContainerRef.current) {
+      setDocxLocatorNotice('');
+      return;
+    }
     const sections = docxContainerRef.current.querySelectorAll<HTMLElement>('section.docx-preview-document, section.docx');
     if (!sections.length) return;
-    if (targetPage < 1 || targetPage > sections.length) return;
+    const pageCountMismatch = pages.length > 1 && sections.length !== pages.length;
+    const outOfRange = targetPage < 1 || targetPage > sections.length;
+    if (outOfRange || pageCountMismatch) {
+      setDocxLocatorNotice(outOfRange
+        ? `当前 Word 预览仅包含 ${sections.length} 个结构分节，无法精确对应第 ${targetPage} 页${pages.length > 0 ? `（文本索引共 ${pages.length} 页）` : ''}；请滚动核对或使用 WPS／Word 查看打印分页。`
+        : `当前 Word 预览包含 ${sections.length} 个结构分节，与文本索引的 ${pages.length} 页分页不一致，无法精确定位到第 ${targetPage} 页；请滚动核对或使用 WPS／Word 查看打印分页。`);
+      return;
+    }
+    setDocxLocatorNotice('');
     sections[targetPage - 1]?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }, [isDocx, viewMode, targetPage, highlightToken, docxRenderVersion, pages.length, doc?.id]);
 
@@ -654,12 +683,17 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                 <Loader2 className="h-4 w-4 animate-spin" />正在生成{isPdf ? 'PDF' : 'Word'}预览，请稍候…
               </div>
             )}
-            {renderError && (
+            {renderError && doc.parseStatus !== 'failed' && (
               <div key="native-render-error" className="mb-3 p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
                 {renderError}
               </div>
             )}
-            {doc.parseStatus === 'failed' && !renderError && (
+            {docxLocatorNotice && (
+              <div key="docx-locator-notice" role="status" className="mb-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-900">
+                {docxLocatorNotice}
+              </div>
+            )}
+            {doc.parseStatus === 'failed' && (
               <div key="native-parse-failed" className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
                 <span>{doc.parseError || '本地解析未完成，页码未核实。'}</span>
                 <button

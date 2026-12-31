@@ -31,6 +31,8 @@ export function useModalDialog<T extends HTMLElement = HTMLDivElement>(open: boo
       : undefined;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
+      // 原生顶层 <dialog> 由浏览器自行处理 Escape（如离开守卫确认框），不能被 React 弹窗层抢先消费。
+      if (typeof document !== 'undefined' && document.querySelector('dialog[open]')) return;
       if (modalStack[modalStack.length - 1] !== id) return;
       if (busyRef.current) {
         event.preventDefault();
@@ -40,11 +42,11 @@ export function useModalDialog<T extends HTMLElement = HTMLDivElement>(open: boo
       event.stopPropagation();
       closeRef.current();
     };
-    if (typeof window !== 'undefined') window.addEventListener('keydown', onKeyDown, true);
+    if (typeof window !== 'undefined') window.addEventListener('keydown', onKeyDown, false);
     return () => {
       if (typeof window !== 'undefined') {
         if (focusTimer !== undefined) window.clearTimeout(focusTimer);
-        window.removeEventListener('keydown', onKeyDown, true);
+        window.removeEventListener('keydown', onKeyDown, false);
       }
       const index = modalStack.lastIndexOf(id);
       if (index >= 0) modalStack.splice(index, 1);

@@ -18,6 +18,7 @@ import { api as workbench, templateCenter as api, draftingApi } from '../../api'
 import type { Item } from '../../api/templateCenter';
 import { docTypeOf, fieldsFor, readDraftInputs, styleKind, templateLimitIssue } from '../../templateCenter';
 import { LetterWorkspace } from './LetterWorkspace';
+import { businessDateOf } from '../../scheduleProjection';
 import './templates.css';
 const WordCopy = React.lazy(() => import('./WordCopy'));
 const message = (e: unknown) => (e instanceof Error ? e.message : '请检查本机目录和模板');
@@ -367,7 +368,7 @@ export function Fill({
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
       anchor.href = url;
-      anchor.download = `模板填写版本备份-${new Date().toISOString().slice(0, 10)}.json`;
+      anchor.download = `模板填写版本备份-${businessDateOf(new Date().toISOString()) || new Date().toISOString().slice(0, 10)}.json`;
       anchor.click();
       setTimeout(() => URL.revokeObjectURL(url), 30000);
       return true;

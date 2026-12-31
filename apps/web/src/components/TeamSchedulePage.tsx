@@ -50,7 +50,7 @@ import {
 } from '../teamTodo';
 import { isTeamTodoConflictError } from '../teamTodoApi';
 import { buildScheduleMonthCells } from '../scheduleCalendar';
-import { projectSchedule, splitCellEntries, type ScheduleEntry } from '../scheduleProjection';
+import { businessDateOf, projectSchedule, splitCellEntries, type ScheduleEntry } from '../scheduleProjection';
 import { StandaloneTodoActions } from './StandaloneTodoActions';
 import { useModalDialog } from '../useModalDialog';
 import { canAssertScheduleEmpty, deriveScheduleSources, filterDashboardDeadlinesForSources, scheduleEmptyMessage, scheduleSourceNotice, type ScheduleSourceKey, type ScheduleSources } from '../scheduleSources';
@@ -82,6 +82,8 @@ interface TeamSchedulePageProps {
     overview: TeamTodoOverview | null,
     meta?: { updatedAt?: string; error?: string; errorStatus?: number }
   ) => void;
+  /** 父级（TeamTodoPanel 等外部改动）刷新信号：只触发本页单点重读团队概览。 */
+  refreshKey?: number;
   /** SSR/测试可注入权威快照；浏览器挂载后仍重新读取。 */
   initialTeamOverview?: TeamTodoOverview;
   initialErrorChannels?: TeamScheduleErrorChannels;
@@ -123,6 +125,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
   onOpenTeamTodosModal,
   onRefreshDashboard,
   onTeamOverviewChange,
+  refreshKey,
   initialTeamOverview,
   initialErrorChannels,
   initialFailedEvents
@@ -138,6 +141,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
   const [standaloneActionBusy, setStandaloneActionBusy] = useState(false);
   const actionDialogRef = useModalDialog(Boolean(actionStandaloneId), () => {
     if (standaloneActionBusy) return;
+    setStandaloneActionBusy(false);
     setActionStandaloneId(null);
     setStandaloneDetailError('');
   }, { busy: standaloneActionBusy });
@@ -239,6 +243,12 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
       overviewGuard.current.invalidateReads();
     };
   }, [loadTeamOverview]);
+  const externalRefreshRef = useRef(refreshKey);
+  useEffect(() => {
+    if (refreshKey === undefined || externalRefreshRef.current === refreshKey) return;
+    externalRefreshRef.current = refreshKey;
+    void loadTeamOverview({ preserveConflicts: true });
+  }, [refreshKey, loadTeamOverview]);
 
   const refreshAll = useCallback(async (options?: { preserveConflicts?: boolean }): Promise<boolean> => {
     const [dashboard, team] = await Promise.allSettled([
@@ -348,6 +358,9 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
   const actionStandalone = actionStandaloneId
     ? standaloneTodos.find((todo) => todo.id === actionStandaloneId) || null
     : null;
+  useEffect(() => {
+    if (!actionStandaloneId || !actionStandalone) setStandaloneActionBusy(false);
+  }, [actionStandaloneId, actionStandalone]);
   const emptyMessage = (entries: ScheduleEntry[]) => {
     const keys: ScheduleSourceKey[] | undefined = typeFilter === 'team'
       ? ['team']
@@ -611,7 +624,9 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
   const todoDueLabel = (todo: TeamTodoItem): string => {
     const entry = scheduleProjection.entries.find((item) => item.source === 'team' && item.rawId === todo.todoId);
     if (entry?.date) return entry.time ? `${entry.date} ${entry.time}` : entry.date;
-    return todo.dueAt || todo.createdAt.slice(5, 10);
+    if (todo.dueAt) return todo.dueAt;
+    const created = businessDateOf(todo.createdAt);
+    return created ? created.slice(5) : '日期待核实';
   };
 
   const openScheduleEntry = (entry: ScheduleEntry) => {
@@ -1379,7 +1394,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
           <div ref={actionDialogRef} tabIndex={-1} className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-xl outline-none">
             {actionStandalone ? (
               <>
-                <div className="mb-3 flex items-center justify-between"><div><h2 className="text-sm font-semibold">{actionStandalone.title}</h2><p className="mt-1 text-xs text-slate-500">未立项 · {actionStandalone.eventDate} {actionStandalone.eventTime || '时间待定'}</p></div><button type="button" aria-label="关闭未立项详情" onClick={() => { setActionStandaloneId(null); setStandaloneDetailError(''); }} className="cursor-pointer p-1 text-slate-400"><X className="h-4 w-4" /></button></div>
+                <div className="mb-3 flex items-center justify-between"><div><h2 className="text-sm font-semibold">{actionStandalone.title}</h2><p className="mt-1 text-xs text-slate-500">未立项 · {actionStandalone.eventDate} {actionStandalone.eventTime || '时间待定'}</p></div><button type="button" aria-label="关闭未立项详情" disabled={standaloneActionBusy} onClick={() => { setStandaloneActionBusy(false); setActionStandaloneId(null); setStandaloneDetailError(''); }} className="cursor-pointer p-1 text-slate-400 disabled:opacity-50"><X className="h-4 w-4" /></button></div>
                 {standaloneDetailError && <p role="alert" className="mb-3 rounded-md bg-rose-50 p-2.5 text-xs leading-5 text-rose-700">{standaloneDetailError}</p>}
                 <StandaloneTodoActions
                   todo={actionStandalone}
@@ -1401,7 +1416,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                 {standaloneDetailError && <p role="alert" className="mt-2 rounded-md bg-rose-50 p-2.5 text-xs leading-5 text-rose-700">{standaloneDetailError}</p>}
                 <div className="mt-3 flex justify-end gap-2">
                   <button type="button" onClick={() => { setActionStandaloneId(null); setStandaloneDetailError(''); }} className="btn-secondary px-3 py-1.5 text-xs cursor-pointer">关闭</button>
-                  <button type="button" onClick={() => void refreshAllStrict({ preserveConflicts: true }).catch((error) => setStandaloneDetailError(error instanceof Error ? error.message : String(error)))} className="brand-primary px-3 py-1.5 text-xs font-medium text-white cursor-pointer">重读清单</button>
+                  <button type="button" onClick={() => { setStandaloneDetailError(''); void refreshAllStrict({ preserveConflicts: true }).catch((error) => setStandaloneDetailError(error instanceof Error ? error.message : String(error))); }} className="brand-primary px-3 py-1.5 text-xs font-medium text-white cursor-pointer">重读清单</button>
                 </div>
               </>
             )}

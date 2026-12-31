@@ -192,6 +192,8 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   const [todoDocument, setTodoDocument] = useState<StandaloneTodoRecord>();
   const [wechatHistoryOpen, setWechatHistoryOpen] = useState(false);
   const [scheduleDetailOpen, setScheduleDetailOpen] = useState(false);
+  const scheduleDetailRef = useRef(false);
+  scheduleDetailRef.current = scheduleDetailOpen;
   const [calendarMonthAnchor, setCalendarMonthAnchor] = useState<Date | null>(() => {
     // 以业务时区当前月初始化：即使首屏 dashboard 读取失败，迷你月历仍应显示。
     const iso = businessDateOf(new Date().toISOString());
@@ -225,6 +227,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   const [miniStandaloneBusy, setMiniStandaloneBusy] = useState(false);
   const miniDialogRef = useModalDialog(Boolean(miniStandaloneId), () => {
     if (miniStandaloneBusy) return;
+    setMiniStandaloneBusy(false);
     setMiniStandaloneId(null);
     setMiniStandaloneError('');
   }, { busy: miniStandaloneBusy });
@@ -316,7 +319,8 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
     setOperationError(message);
   };
   useEffect(() => {
-    void load();
+    // 排期页打开时由子页单点重读团队概览，父级只刷新看板，避免重复请求团队接口。
+    void load({ includeTeam: !scheduleDetailRef.current });
     return () => { dashboardReadSeq.current += 1; };
   }, [dashboardRefreshKey]);
 
@@ -437,6 +441,9 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   const miniStandalone = miniStandaloneId
     ? standaloneTodos.find((todo) => todo.id === miniStandaloneId) || null
     : null;
+  useEffect(() => {
+    if (!miniStandaloneId || !miniStandalone) setMiniStandaloneBusy(false);
+  }, [miniStandaloneId, miniStandalone]);
   const schedule = useMemo(() => projectSchedule({
     deadlines: scheduleDeadlines,
     teamTodos: sources.team.state === 'forbidden' ? [] : teamOverview?.activeItems || [],
@@ -513,6 +520,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
           onOpenTeamTodosModal={() => onOpenTeamTodos?.()}
           onRefreshDashboard={async () => await load({ includeTeam: false })}
           onTeamOverviewChange={handleTeamOverviewChange}
+          refreshKey={dashboardRefreshKey}
         />
         {todoDocument && (
           <StandaloneTodoDocumentModal
@@ -857,9 +865,10 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                 <>
                   <h2 className="text-sm font-semibold">未立项事项已变化</h2>
                   <p role="alert" className="mt-2 rounded-md bg-amber-50 p-2.5 text-xs leading-5 text-amber-900">该未立项事项已不存在、已办结或当前无权查看；请重读清单核对。</p>
+                  {miniStandaloneError && <p role="alert" className="mt-2 rounded-md bg-rose-50 p-2.5 text-xs leading-5 text-rose-700">{miniStandaloneError}</p>}
                   <div className="mt-3 flex justify-end gap-2">
                     <button type="button" onClick={() => { setMiniStandaloneId(null); setMiniStandaloneError(''); }} className="btn-secondary px-3 py-1.5 text-xs cursor-pointer">关闭</button>
-                    <button type="button" onClick={() => void load().then((ok) => { if (!ok) setMiniStandaloneError('看板列表刷新失败，请稍后重试'); }).catch(() => setMiniStandaloneError('看板列表刷新失败，请稍后重试'))} className="brand-primary px-3 py-1.5 text-xs font-medium text-white cursor-pointer">重读清单</button>
+                    <button type="button" onClick={() => { setMiniStandaloneError(''); void load().then((ok) => { if (!ok) setMiniStandaloneError('看板列表刷新失败，请稍后重试'); }).catch(() => setMiniStandaloneError('看板列表刷新失败，请稍后重试')); }} className="brand-primary px-3 py-1.5 text-xs font-medium text-white cursor-pointer">重读清单</button>
                   </div>
                 </>
               )}

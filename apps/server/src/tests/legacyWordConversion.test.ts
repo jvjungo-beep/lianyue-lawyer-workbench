@@ -15,6 +15,7 @@ const { runtimeConfig } = await import('../config.js');
 const { closeDb } = await import('../db.js');
 const { closeAllCaseWatchers, createNewCase } = await import('../caseManager.js');
 const { registerCaseFile } = await import('../wordEditor.js');
+const { getDb } = await import('../db.js');
 
 after(async () => {
   await closeAllCaseWatchers();
@@ -49,6 +50,10 @@ test('R1-12 旧 Word 转换失败错误已脱敏，重复登记会重试而不�
     await assert.rejects(registerCaseFile(created.profile.caseId, relPath, { previewOnly: true }), sanitized);
     // 第二次登记不能把上一次 failed 的索引记录直接当成功返回，必须再次尝试并给出同样可理解的失败。
     await assert.rejects(registerCaseFile(created.profile.caseId, relPath, { previewOnly: true }), sanitized);
+    const failedRow = getDb().prepare('SELECT page_count, parse_status FROM documents WHERE case_id=? AND rel_path=?')
+      .get(created.profile.caseId, relPath) as { page_count?: number; parse_status?: string } | undefined;
+    assert.equal(failedRow?.parse_status, 'failed');
+    assert.equal(failedRow?.page_count, 0, '失败登记不得保留诱导性的 pageCount=1');
   } finally {
     runtimeConfig.libreOfficeBin = previousBin;
     runtimeConfig.caseStorageRoot = previousRoot;

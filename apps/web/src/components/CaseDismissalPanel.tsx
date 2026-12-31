@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { FolderMinus, Loader2, RotateCcw, Trash2 } from 'lucide-react';
 import type { CaseDismissal } from '@litigation/shared';
 import { api } from '../api';
+import { formatBusinessDateTime } from '../taskDisplay';
 
 interface CaseDismissalPanelProps {
   onNotify: (message: string) => void;
@@ -126,7 +127,7 @@ export const CaseDismissalPanel: React.FC<CaseDismissalPanelProps> = ({ onNotify
                   <div className="truncate text-xs font-medium text-slate-800">{item.caseName}</div>
                   <div className="mt-0.5 break-all font-mono text-[10px] leading-4 text-slate-400">{item.rootPath}</div>
                   <div className="mt-1 text-[10px] text-slate-400">
-                    移出时间 {item.dismissedAt.slice(0, 16).replace('T', ' ')} · 清理 {item.documentCount} 份材料索引 · {item.source === 'bulk' ? '批量移出' : '手动移出'}
+                    移出时间 {formatBusinessDateTime(item.dismissedAt)} · 清理 {item.documentCount} 份材料索引 · {item.source === 'bulk' ? '批量移出' : '手动移出'}
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">

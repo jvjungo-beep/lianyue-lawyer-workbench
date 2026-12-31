@@ -69,7 +69,7 @@ async function registerCaseFileInner(caseId: string, relPath: string, options: {
     mimeType: mimeForExtension(ext),
     sizeBytes: stat.size,
     sha256,
-    pageCount: 1,
+    pageCount: 0,
     parseStatus: 'parsing',
     parseError: undefined,
     isArchived: registered?.isArchived ?? !relPath.startsWith('06_'),
@@ -95,7 +95,7 @@ async function registerCaseFileInner(caseId: string, relPath: string, options: {
     return { document: updated, pages: parsed.pages };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    const failed: CaseDocument = { ...doc, parseStatus: 'failed', parseError: message, needsReview: true, updatedAt: new Date().toISOString() };
+    const failed: CaseDocument = { ...doc, pageCount: 0, parseStatus: 'failed', parseError: message, needsReview: true, updatedAt: new Date().toISOString() };
     upsertDocument(failed);
     throw error;
   }

@@ -26,6 +26,7 @@ import {
   type ScannedCaseItem
 } from '@litigation/shared';
 import { api } from '../api';
+import { businessDateOf } from '../scheduleProjection';
 import { syncRootExclusionApi } from '../syncRootExclusionApi';
 import { FolderPickerDialog } from './FolderPickerDialog';
 
@@ -607,7 +608,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `本地案件AI盘点报告_${new Date().toISOString().slice(0, 10)}.md`;
+    a.download = `本地案件AI盘点报告_${businessDateOf(new Date().toISOString()) || new Date().toISOString().slice(0, 10)}.md`;
     a.click();
     URL.revokeObjectURL(url);
   };
