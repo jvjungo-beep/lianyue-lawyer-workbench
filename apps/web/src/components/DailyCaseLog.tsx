@@ -101,6 +101,9 @@ interface DailyCaseLogProps {
   variant?: 'default' | 'hero';
 }
 
+
+/** R3-01：未署名交接冲突尚未处理时切换署名，先在内存中保留新稿；切回原律师时恢复冲突提示，两份原文均不丢失。 */
+const pendingAuthorHandoffConflicts = new Map<string, { text: string; date: string }>();
 export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedIntake, variant = 'default' }: DailyCaseLogProps) {
   const isHero = variant === 'hero';
   const author = useWorkAuthor();
@@ -118,6 +121,15 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
   const [dailyDraft, setDailyDraft] = useState<LocalLogDraft | null>(null);
   const [switchingIdentity, setSwitchingIdentity] = useState(false);
   const [oldDraftRecovery, setOldDraftRecovery] = useState<{ text: string; date: string } | null>(null);
+  const [handoffConflict, setHandoffConflict] = useState<{
+    draft: LocalLogDraft;
+    handoffText: string;
+    handoffDate: string;
+  } | null>(null);
+  const handoffConflictRef = useRef(false);
+  const handedOffUnassignedRef = useRef(false);
+  const unassignedHandoffActiveRef = useRef(false);
+  const draftLoadFailedRef = useRef(false);
   const [collabStatus, setCollabStatus] = useState<CollabSyncStatus>({ mode: 'local', configured: true, degraded: false, stale: false, pendingCount: 0, conflictCount: 0 });
   const [pendingOperationId, setPendingOperationId] = useState('');
   const [pendingState, setPendingState] = useState<CollabOperationState>('unknown');
@@ -154,11 +166,30 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
       setAuthorLoading(false);
     }
   };
+  const prepareUnassignedHandoff = async (lawyerId: string) => {
+    stageUnassignedDraftHandoff(lawyerId, text, recordDate);
+    handedOffUnassignedRef.current = true;
+    const stale = draftRef.current;
+    if (stale && stale.ownerKey === 'local:default') {
+      try {
+        await api.discardLogDraft(stale.draftId, {
+          ownerKey: stale.ownerKey,
+          expectedVersion: stale.version,
+          operationId: `unassigned-handoff:${lawyerId}:${stale.draftId}:${stale.version}`
+        });
+        draftRef.current = null;
+        setDailyDraft(null);
+      } catch {
+        // 交接继续进行；新身份不会读取 local:default 槽位，下次自动保存或手动清理可消除残留。
+      }
+    }
+  };
   const chooseAuthor = async (lawyer: LawyerProfile) => {
-    if (!author && text.trim()) stageUnassignedDraftHandoff(lawyer.id, text, recordDate);
+    if (!author && text.trim()) await prepareUnassignedHandoff(lawyer.id);
     const switched = await requestWorkAuthorChange({ id: lawyer.id, name: lawyer.name }, (message) => setError(message));
     if (!switched) {
       clearStagedUnassignedDraftHandoff(lawyer.id);
+      handedOffUnassignedRef.current = false;
       return;
     }
     setAuthorPanelOpen(false);
@@ -176,10 +207,11 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
       setAuthorLawyers((current) => [...current, lawyer]);
       setNewAuthorName('');
       setNewAuthorPhone('');
-      if (!author && text.trim()) stageUnassignedDraftHandoff(lawyer.id, text, recordDate);
+      if (!author && text.trim()) await prepareUnassignedHandoff(lawyer.id);
       const switched = await requestWorkAuthorChange({ id: lawyer.id, name: lawyer.name }, (message) => setAuthorPanelError(message));
       if (!switched) {
         clearStagedUnassignedDraftHandoff(lawyer.id);
+        handedOffUnassignedRef.current = false;
         return;
       }
       setAuthorPanelOpen(false);
@@ -246,6 +278,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
 
   async function persistDailyDraft(snapshot = latestEditor.current): Promise<LocalLogDraft | null> {
     if (!ownerKey || !snapshot.text.trim() || switchingIdentity) return draftRef.current;
+    if (handoffConflictRef.current || draftLoadFailedRef.current) return null;
     const operationDraftKey = `${ownerKey}:${scope}:${draftId}`;
     const callIdentityKey = `${author?.id || ''}:${ownerKey}:${scope}`;
     if (editorContextRef.current.identityKey && editorContextRef.current.identityKey !== callIdentityKey) return null;
@@ -299,7 +332,8 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
       const changedIdentity = Boolean(previous.identityKey) && previous.identityKey !== nextKey;
       setSwitchingIdentity(true);
       if (changedIdentity) {
-        if (previous.text.trim() && previous.ownerKey) {
+        const sameAuthorHandoff = previous.authorId === (author?.id || '') && (handoffConflictRef.current || unassignedHandoffActiveRef.current);
+        if (previous.text.trim() && previous.ownerKey && !sameAuthorHandoff) {
           const oldDraftId = caseLogDraftId(previous.ownerKey, null);
           try {
             await api.saveLogDraft(oldDraftId, {
@@ -318,8 +352,12 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
         }
       }
       if (!active || seq !== identityLoadSeq.current) return;
+      const preClearText = latestEditor.current.text;
+      const preClearDate = latestEditor.current.date;
       draftRef.current = null;
       setDailyDraft(null);
+      handoffConflictRef.current = false;
+      setHandoffConflict(null);
       setText('');
       setRecordDate(localDateString());
       setDraftError('');
@@ -336,9 +374,56 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
         if (!active || seq !== identityLoadSeq.current) return;
         const restored = drafts.find((draft) => draft.caseId === null && !draft.logId && draft.scope === scope);
         const usable = restored && !readStagedDigests().includes(simpleTextDigest(restored.content)) ? restored : null;
-        const currentText = latestEditor.current.text;
+        const liveText = latestEditor.current.text.trim() ? latestEditor.current.text : preClearText;
+        const liveDate = latestEditor.current.text.trim() ? latestEditor.current.date : preClearDate;
+        const currentText = liveText;
+        const currentDate = liveDate;
+        draftLoadFailedRef.current = false;
+        const pendingConflict = author?.id ? pendingAuthorHandoffConflicts.get(author.id) : undefined;
+        const conflictSourceText = unassignedHandoffActiveRef.current
+          ? currentText
+          : (pendingConflict?.text || '');
+        const conflictSourceDate = unassignedHandoffActiveRef.current
+          ? currentDate
+          : (pendingConflict?.date || currentDate);
+        if (
+          (unassignedHandoffActiveRef.current || Boolean(pendingConflict)) &&
+          usable &&
+          usable.content.trim() &&
+          conflictSourceText.trim() &&
+          usable.content.trim() !== conflictSourceText.trim()
+        ) {
+          if (author?.id) pendingAuthorHandoffConflicts.delete(author.id);
+          // R3-01：目标律师已有不同的服务端草稿时绝不自动覆写；保留新稿在输入框，暂停自动保存并展示三选一。
+          handoffConflictRef.current = true;
+          setHandoffConflict({ draft: usable, handoffText: conflictSourceText, handoffDate: conflictSourceDate || localDateString() });
+          draftRef.current = null;
+          setDailyDraft(null);
+          setText(conflictSourceText);
+          setRecordDate(conflictSourceDate || localDateString());
+          setMessage('检测到该律师已有未发草稿，已暂停自动保存；请选择合并、覆盖或保留原稿。');
+          editorContextRef.current = {
+            identityKey: nextKey, authorId: author?.id || '', ownerKey, scope,
+            draftId: caseLogDraftId(ownerKey, null), text: conflictSourceText, date: conflictSourceDate || localDateString(), draft: null
+          };
+          return;
+        }
+        if (pendingConflict && author?.id) {
+          pendingAuthorHandoffConflicts.delete(author.id);
+          draftRef.current = usable;
+          setDailyDraft(usable);
+          const restoredText = pendingConflict.text;
+          const restoredDate = pendingConflict.date || localDateString();
+          setText(restoredText);
+          setRecordDate(restoredDate);
+          editorContextRef.current = {
+            identityKey: nextKey, authorId: author?.id || '', ownerKey, scope,
+            draftId: caseLogDraftId(ownerKey, null), text: restoredText, date: restoredDate, draft: usable
+          };
+          return;
+        }
         const nextText = currentText.trim() ? currentText : (usable?.content || '');
-        const nextDate = currentText.trim() ? latestEditor.current.date : (usable?.date || localDateString());
+        const nextDate = currentText.trim() ? (currentDate || localDateString()) : (usable?.date || localDateString());
         draftRef.current = usable;
         setDailyDraft(usable);
         setText(nextText);
@@ -347,12 +432,18 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
           identityKey: nextKey, authorId: author?.id || '', ownerKey, scope,
           draftId: caseLogDraftId(ownerKey, null), text: nextText, date: nextDate, draft: usable
         };
+        if (unassignedHandoffActiveRef.current) unassignedHandoffActiveRef.current = false;
       } catch (err) {
         if (active && seq === identityLoadSeq.current) {
+          const preservedText = latestEditor.current.text.trim() ? latestEditor.current.text : preClearText;
+          const preservedDate = latestEditor.current.text.trim() ? latestEditor.current.date : preClearDate;
+          if (unassignedHandoffActiveRef.current) draftLoadFailedRef.current = true;
           setDraftError(`本机草稿读取失败：${err instanceof Error ? err.message : String(err)}`);
+          setText(preservedText);
+          setRecordDate(preservedDate || localDateString());
           editorContextRef.current = {
             identityKey: nextKey, authorId: author?.id || '', ownerKey, scope,
-            draftId: caseLogDraftId(ownerKey, null), text: '', date: localDateString(), draft: null
+            draftId: caseLogDraftId(ownerKey, null), text: preservedText, date: preservedDate || localDateString(), draft: null
           };
         }
       } finally {
@@ -371,29 +462,64 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
     handoffConsumedRef.current = true;
     const handoff = consumeUnassignedDraftHandoff(author.id);
     if (!handoff) return;
+    unassignedHandoffActiveRef.current = true;
     latestEditor.current = { text: handoff.text, date: handoff.date };
     editorContextRef.current = { ...editorContextRef.current, text: handoff.text, date: handoff.date };
     setText(handoff.text);
     setRecordDate(handoff.date);
     setMessage('已保留未署名时输入的原文；请核对后记录。');
   }, [author?.id]);
+  const resolveHandoffConflict = (mode: 'merge' | 'overwrite' | 'restore') => {
+    const conflict = handoffConflict;
+    if (!conflict) return;
+    const usable = conflict.draft;
+    const currentNewText = latestEditor.current.text.trim() ? latestEditor.current.text : conflict.handoffText;
+    handoffConflictRef.current = false;
+    unassignedHandoffActiveRef.current = false;
+    draftLoadFailedRef.current = false;
+    setHandoffConflict(null);
+    if (mode === 'restore') {
+      draftRef.current = usable;
+      setDailyDraft(usable);
+      const restoredDate = usable.date || localDateString();
+      setText(usable.content);
+      setRecordDate(restoredDate);
+      editorContextRef.current = { ...editorContextRef.current, text: usable.content, date: restoredDate, draft: usable };
+      setMessage('已保留该律师原有草稿；未署名新稿未写入。');
+      return;
+    }
+    const nextText = mode === 'merge'
+      ? [usable.content.trimEnd(), currentNewText.trim()].filter(Boolean).join('\n\n')
+      : currentNewText;
+    const nextDate = conflict.handoffDate || localDateString();
+    draftRef.current = usable;
+    setDailyDraft(usable);
+    setText(nextText);
+    setRecordDate(nextDate);
+    editorContextRef.current = { ...editorContextRef.current, text: nextText, date: nextDate, draft: usable };
+    setMessage(mode === 'merge' ? '已合并原有草稿与未署名原文；将按现有草稿版本保存，请核对。' : '已采用未署名原文；将按现有草稿版本覆盖保存，请核对。');
+  };
 
   useEffect(() => {
-    if (!text.trim() || stagingIntake || switchingIdentity || handedOffCourtSmsRef.current === text) return;
+    if (!text.trim() || stagingIntake || switchingIdentity || handoffConflict || draftLoadFailedRef.current || handedOffCourtSmsRef.current === text) return;
     const timer = window.setTimeout(() => {
-      // 2 秒内已转交法院短信、正在切换署名或正在提交业务动作时取消本次自动存草稿。
-      if (handedOffCourtSmsRef.current || actionLockRef.current || switchingIdentity) return;
+      // 2 秒内已转交法院短信、正在切换署名、存在交接冲突或正在提交业务动作时取消本次自动存草稿。
+      if (handedOffCourtSmsRef.current || actionLockRef.current || switchingIdentity || handoffConflictRef.current || draftLoadFailedRef.current) return;
       void persistDailyDraft().then(() => setDraftError('')).catch((err) => setDraftError(`本机草稿保存失败：${err instanceof Error ? err.message : String(err)}`));
     }, 2000);
     return () => window.clearTimeout(timer);
     // persistDailyDraft 读取最新 ref；只由输入和身份变化触发防抖，暂存/转交期间停止自动保存。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [text, recordDate, author?.id, ownerKey, scope, stagingIntake, switchingIdentity]);
+  }, [text, recordDate, author?.id, ownerKey, scope, stagingIntake, switchingIdentity, handoffConflict]);
 
   useEffect(() => registerWorkAuthorDirtyGuard(() => Boolean(latestEditor.current.text.trim())), []);
 
   useEffect(() => registerAuthorChangeFlush(async () => {
     const snapshot = latestEditor.current;
+    if (handoffConflictRef.current) {
+      if (author?.id) pendingAuthorHandoffConflicts.set(author.id, { text: snapshot.text, date: snapshot.date });
+      return true;
+    }
     if (!snapshot.text.trim()) return true;
     if (!author?.id) {
       if (hasStagedUnassignedDraftHandoff()) return true;
@@ -421,6 +547,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
   }), [author?.id, ownerKey, scope, draftId, switchingIdentity]);
 
   useEffect(() => () => {
+    if (handedOffUnassignedRef.current || hasStagedUnassignedDraftHandoff() || handoffConflictRef.current || draftLoadFailedRef.current) return;
     const frozen = editorContextRef.current;
     if (!frozen.text.trim() || !frozen.ownerKey) return;
     void api.saveLogDraft(caseLogDraftId(frozen.ownerKey, null), {
@@ -535,6 +662,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
   async function record(event: React.FormEvent) {
     event.preventDefault();
     const raw = text;
+    if (handoffConflictRef.current) { setError('请先处理未署名原文与当前律师已有草稿的冲突。'); return; }
     if (!raw.trim() || working || stagingIntake || switchingIdentity || actionLockRef.current) return;
     actionLockRef.current = true;
     try {
@@ -839,6 +967,28 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
     {draftError && <span role="alert" className="text-rose-700">{draftError}</span>}
   </div>;
 
+  const handoffConflictPanel = handoffConflict ? (
+    <div role="alert" data-testid="daily-handoff-conflict" className="mb-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-[11px] text-amber-950 space-y-2">
+      <div className="font-semibold">该律师已有未发出的工作日志草稿，已暂停自动保存，避免覆盖原稿。</div>
+      <div className="grid gap-2 md:grid-cols-2">
+        <div>
+          <div className="font-medium text-slate-700">律师原有草稿（v{handoffConflict.draft.version}）</div>
+          <pre className="mt-1 max-h-28 overflow-auto whitespace-pre-wrap break-all rounded bg-white p-1.5 text-slate-700">{handoffConflict.draft.content}</pre>
+        </div>
+        <div>
+          <div className="font-medium text-slate-700">未署名时输入的新稿</div>
+          <pre className="mt-1 max-h-28 overflow-auto whitespace-pre-wrap break-all rounded bg-white p-1.5 text-slate-700">{handoffConflict.handoffText}</pre>
+        </div>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" onClick={() => resolveHandoffConflict('merge')} className="rounded bg-[#b42343] px-2.5 py-1 font-medium text-white cursor-pointer">合并两份内容</button>
+        <button type="button" onClick={() => resolveHandoffConflict('overwrite')} className="rounded border border-amber-300 bg-white px-2.5 py-1 text-amber-900 cursor-pointer">使用未署名原文覆盖</button>
+        <button type="button" onClick={() => resolveHandoffConflict('restore')} className="rounded border border-slate-300 bg-white px-2.5 py-1 text-slate-700 cursor-pointer">保留律师原稿</button>
+      </div>
+      <div className="text-[10.5px] text-amber-800">选择前不会自动保存，也不会改写服务端原有草稿。</div>
+    </div>
+  ) : null;
+
   if (isHero) {
     const previewLogs = sortedLogs.slice(0, 2);
     return (
@@ -863,6 +1013,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
           </div>
 
           <form onSubmit={(event) => void record(event)} className="flex flex-none flex-col rounded-xl border border-[#e2c5ce] bg-[#fafbfc] px-4 py-3.5 transition-colors focus-within:bg-white">
+            {handoffConflictPanel}
             <textarea
               aria-label="工作日志、法院短信或材料原文"
               value={text}
@@ -904,7 +1055,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
                 )}
                 <button
                   type="submit"
-                  disabled={working || stagingIntake || switchingIdentity || !text.trim() || currentOperationPending || (!author && !detectedCourtSms) || (detectedCourtSms && !onOpenIntake)}
+                  disabled={working || stagingIntake || switchingIdentity || Boolean(handoffConflict) || !text.trim() || currentOperationPending || (!author && !detectedCourtSms) || (detectedCourtSms && !onOpenIntake)}
                   className="brand-primary flex h-9 cursor-pointer items-center gap-1.5 rounded-lg px-4 text-[13px] font-semibold text-white shadow-[0_3px_10px_rgba(180,35,67,0.22)] disabled:opacity-50"
                 >
                   <Send className="h-3.5 w-3.5" />
@@ -1063,9 +1214,10 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
         <button type="button" onClick={() => openUnassignedHistory()} className="rounded border border-[#e3bac4] bg-[#fdf5f7] px-2 py-0.5 text-[11px] text-[#9f1e3a] cursor-pointer">未委托日志历史／已删</button>
       </div>
       <form onSubmit={(event) => void record(event)} className="mt-3 space-y-2">
+        {handoffConflictPanel}
         <textarea aria-label="今天做了什么" value={text} disabled={working || switchingIdentity} onChange={(event) => setText(event.target.value)} rows={3} maxLength={20000} placeholder="今天做了什么？一段话可以记录多个案件，写上案名、案号或双方当事人更容易归类。" className="field-control w-full px-3 py-2 text-xs" />
         <div className="flex flex-wrap items-center gap-3">
-          <button type="submit" disabled={working || stagingIntake || switchingIdentity || !text.trim() || !author || currentOperationPending} className="brand-primary cursor-pointer px-3 py-1.5 text-xs text-white disabled:opacity-50">{working ? '处理中…' : currentOperationPending ? '待核实' : '识别并记录'}</button>
+          <button type="submit" disabled={working || stagingIntake || switchingIdentity || Boolean(handoffConflict) || !text.trim() || !author || currentOperationPending} className="brand-primary cursor-pointer px-3 py-1.5 text-xs text-white disabled:opacity-50">{working ? '处理中…' : currentOperationPending ? '待核实' : '识别并记录'}</button>
           {(onOpenIntake || onOpenStagedIntake) && (
             <button
               type="button"
