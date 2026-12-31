@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useModalDialog } from '../useModalDialog';
 import {
   ArrowRight,
   CheckCircle2,
@@ -262,7 +263,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
       // 快照读取失败不影响当前列表；后续单条清理会主动重读快照后进入二次确认。
     }
   }, []);
-  const ensureStagedSnapshot = useCallback(async (): Promise<IntakeStagingSnapshot | null> => {
+  const ensureStagedSnapshot = useCallback(async (): Promise<{ ok: true; snapshot: IntakeStagingSnapshot | null } | { ok: false }> => {
     try {
       const res = await api.listStagedIntake();
       const snapshot = res.snapshot ?? null;
@@ -271,25 +272,14 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
         const visible = new Set(res.items.map((item) => item.intakeId));
         return prev.filter((item) => item.status === 'error' || visible.has(item.intakeId)).map((item) => res.items.find((next) => next.intakeId === item.intakeId) || item);
       });
-      return snapshot;
+      return { ok: true, snapshot };
     } catch (error) {
       onNotify(`读取暂存清单失败：${error instanceof Error ? error.message : String(error)}`);
-      return null;
+      return { ok: false };
     }
   }, [onNotify]);
 
-  useEffect(() => {
-    if (!open) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        if (busy) return;
-        event.preventDefault();
-        requestClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, busy, requestClose]);
+  const intakeDialogRef = useModalDialog<HTMLDivElement>(open, requestClose, { busy });
 
   const applyCaseFolderSuggestions = (caseId: string, dirs: string[]) => {
     setOverrides((prev) => {
@@ -1138,7 +1128,10 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
             openConfirm(stagedSnapshot);
             return;
           }
-          void ensureStagedSnapshot().then(openConfirm);
+          void ensureStagedSnapshot().then((result) => {
+            if (!result.ok) return;
+            openConfirm(result.snapshot);
+          });
         }}
         title="移除此条"
         aria-label={`移除 ${it.originalFileName}`}
@@ -1159,7 +1152,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
         if (event.target === event.currentTarget) requestClose();
       }}
     >
-      <div role="dialog" aria-modal="true" aria-label="收件窗口" className="modal-panel flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl bg-white">
+      <div ref={intakeDialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="收件窗口" className="modal-panel flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl bg-white outline-none">
         {/* Header */}
         <div className="modal-header flex items-center justify-between gap-3 border-b border-[#e2e7ee] px-5 py-4">
           <div className="flex items-center gap-2.5">

@@ -346,7 +346,7 @@ export function registerIntakeRoutes(app: FastifyInstance): void {
         mimeType: MIME_BY_EXT[ext] || file.mimetype,
         sizeBytes: file.buffer.length,
         sha256,
-        pageCount: 1,
+        pageCount: 0,
         parseStatus: 'parsing',
         isArchived: false,
         needsReview: true,
@@ -404,6 +404,7 @@ export function registerIntakeRoutes(app: FastifyInstance): void {
         const errMsg = err instanceof Error ? err.message : String(err);
         upsertDocument({
           ...initialDoc,
+          pageCount: 0,
           parseStatus: 'failed',
           parseError: errMsg,
           needsReview: true,

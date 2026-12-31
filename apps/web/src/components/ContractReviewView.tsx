@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useModalDialog } from '../useModalDialog';
 import {
   AlertTriangle,
   ArrowRight,
@@ -91,6 +92,7 @@ const TempProjectConvertModal: React.FC<TransferModalProps> = ({ review, cases, 
   const [loadingDetail, setLoadingDetail] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const dialogRef = useModalDialog<HTMLDivElement>(true, onClose, { busy });
 
   const loadDetail = useCallback(async () => {
     setLoadingDetail(true);
@@ -191,7 +193,7 @@ const TempProjectConvertModal: React.FC<TransferModalProps> = ({ review, cases, 
   const locked = Boolean(conversionPlan);
   const previewFiles = conversionPlan?.files || [];
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4" role="dialog" aria-modal="true" aria-label="临时项目转正确认">
+    <div ref={dialogRef} tabIndex={-1} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4 outline-none" role="dialog" aria-modal="true" aria-label="临时项目转正确认">
       <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
         <div className="flex shrink-0 items-start justify-between gap-3 border-b border-slate-100 px-4 py-3">
           <div>
@@ -393,7 +395,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
   const [reportPartView, setReportPartView] = useState<ContractReviewReportPartView | null>(null);
   const [reportPartBusy, setReportPartBusy] = useState(false);
   const [reportPartError, setReportPartError] = useState('');
-  const [fullReportData, setFullReportData] = useState<Record<string, unknown> | null>(null);
+  const [fullReportData, setFullReportData] = useState<{ data: Record<string, unknown>; sha256?: string } | null>(null);
   const [fullReportLoading, setFullReportLoading] = useState(false);
   const [fullReportError, setFullReportError] = useState('');
   const [supplementTarget, setSupplementTarget] = useState<ContractReviewRecord | null>(null);
@@ -538,7 +540,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
     setFullReportError('');
     try {
       const result = await api.getReportData(id);
-      setFullReportData(result.data);
+      setFullReportData({ data: result.data, sha256: result.sha256 });
     } catch (err) {
       setFullReportError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1010,7 +1012,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
       )}
 
       {fullReportData && selected && (
-        <InternalReportView review={selected} data={fullReportData} onClose={() => setFullReportData(null)} />
+        <InternalReportView review={selected} data={fullReportData.data} reportSha256={fullReportData.sha256} onClose={() => setFullReportData(null)} />
       )}
 
       {convertTarget && (

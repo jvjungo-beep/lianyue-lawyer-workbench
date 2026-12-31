@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useModalDialog } from '../useModalDialog';
 import { AlertCircle, ArrowRight, ChevronDown, ChevronRight, FileWarning, Inbox, Loader2, RefreshCw, X } from 'lucide-react';
 import type { CaseDocument, CaseSummary, CaseWorkStatus } from '@litigation/shared';
 import { api } from '../api';
@@ -110,6 +111,7 @@ export const PendingReviewModal: React.FC<{
   onEnterCase: (caseId: string, docId?: string) => void;
 }> = ({ open, cases, onClose, listDocuments = api.listDocuments, onEnterCase }) => {
   const [expandedCaseId, setExpandedCaseId] = useState<string | null>(null);
+  const dialogRef = useModalDialog<HTMLDivElement>(open, onClose);
   const queue = getPendingReviewCases(cases);
 
   useEffect(() => {
@@ -119,7 +121,7 @@ export const PendingReviewModal: React.FC<{
   if (!open) return null;
   return (
     <div className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div role="dialog" aria-modal="true" aria-labelledby="pending-review-title" className="flex h-[80vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-[#f7f8fa] shadow-2xl">
+      <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="pending-review-title" className="flex h-[80vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-[#f7f8fa] shadow-2xl outline-none">
         <div className="flex shrink-0 items-center justify-between border-b border-slate-100 bg-white px-4 py-3">
           <div>
             <h2 id="pending-review-title" className="flex items-center gap-2 text-sm font-semibold text-slate-900"><Inbox className="h-4 w-4 text-[#a61e3c]" />案卷待复核</h2>

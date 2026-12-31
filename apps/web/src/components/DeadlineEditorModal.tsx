@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useModalDialog } from '../useModalDialog';
 import { Loader2, Save, X } from 'lucide-react';
 import type { DeadlineEditInput, DeadlineRecord } from '@litigation/shared';
 import { api } from '../api';
@@ -48,6 +49,8 @@ export function buildDeadlineEditPayload(deadline: DeadlineRecord, form: {
 }
 
 export const DeadlineEditorModal: React.FC<DeadlineEditorModalProps> = ({ deadline, focusDate = false, onClose, onSaved, onRefresh, onNotify }) => {
+  const [saving, setSaving] = useState(false);
+  const dialogRef = useModalDialog<HTMLDivElement>(true, onClose, { busy: saving });
   const initialForm = {
     title: deadline.title, eventType: deadline.eventType, eventDate: deadline.eventDate,
     eventTime: deadline.eventTime || '', place: deadline.place || '', owner: deadline.owner || '',
@@ -62,7 +65,6 @@ export const DeadlineEditorModal: React.FC<DeadlineEditorModalProps> = ({ deadli
   });
   const [form, setForm] = useState(initialForm);
   const restoredRef = useRef(false);
-  const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<ReturnType<typeof mutationFailure>>();
   const blocked = saving || failure?.refresh;
 
@@ -101,7 +103,7 @@ export const DeadlineEditorModal: React.FC<DeadlineEditorModalProps> = ({ deadli
   };
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/30 p-4" role="dialog" aria-modal="true" aria-label="修改待办事项">
+    <div ref={dialogRef} tabIndex={-1} className="fixed inset-0 z-[70] flex items-center justify-center bg-black/30 p-4 outline-none" role="dialog" aria-modal="true" aria-label="修改待办事项">
       <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
           <div>

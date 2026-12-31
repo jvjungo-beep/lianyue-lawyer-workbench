@@ -16,6 +16,7 @@ import {
   X
 } from 'lucide-react';
 import type { CaseSummary, CollabSyncStatus } from '@litigation/shared';
+import { useModalDialog } from '../useModalDialog';
 import {
   ACTING_COMPLETE_CONFIRM_MESSAGE,
   applyTeamTodoMutation,
@@ -130,6 +131,9 @@ export const TeamTodoPanel: React.FC<TeamTodoPanelProps> = ({
   const [comment, setComment] = useState('');
   const [reassignee, setReassignee] = useState('');
   const [switchingOperator, setSwitchingOperator] = useState(false);
+  const panelModalRef = useModalDialog<HTMLElement>(open, onClose);
+  const detailModalRef = useModalDialog<HTMLElement>(Boolean(open && selectedTodoId), () => setSelectedTodoId(null), { busy: Boolean(selectedTodoId && busyIds.has(selectedTodoId)) });
+  const formModalRef = useModalDialog<HTMLFormElement>(Boolean(open && formAssignee !== null), () => { if (!creating) setFormAssignee(null); }, { busy: creating, skipAutoFocus: true });
 
   const load = useCallback(async (options?: { preserveConflicts?: boolean }) => {
     const token = overviewGuard.current.beginRead();
@@ -457,7 +461,7 @@ export const TeamTodoPanel: React.FC<TeamTodoPanelProps> = ({
 
   return (
     <div className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4">
-      <section role="dialog" aria-modal="true" aria-labelledby="team-todo-title" className="relative flex h-[92vh] w-full max-w-[1500px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-[#f7f8fa] shadow-2xl">
+      <section ref={panelModalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="team-todo-title" className="relative flex h-[92vh] w-full max-w-[1500px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-[#f7f8fa] shadow-2xl outline-none">
         <header className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3">
           <div className="min-w-0">
             <h2 id="team-todo-title" className="flex items-center gap-2 text-sm font-semibold text-slate-900"><ClipboardList className="h-4 w-4 text-[#a61e3c]" />团队任务<span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-normal text-slate-500">共享目录团队任务 · 与本案文件夹分开</span></h2>
@@ -564,7 +568,7 @@ export const TeamTodoPanel: React.FC<TeamTodoPanelProps> = ({
 
         {formAssignee !== null && (
           <div className="absolute inset-0 z-20 flex items-center justify-center bg-slate-900/30 p-4">
-            <form onSubmit={(event) => void createTodo(event)} className="w-full max-w-lg rounded-xl border border-slate-200 bg-white shadow-2xl">
+            <form ref={formModalRef} tabIndex={-1} onSubmit={(event) => void createTodo(event)} className="w-full max-w-lg rounded-xl border border-slate-200 bg-white shadow-2xl outline-none">
               <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3"><div><h3 className="text-sm font-semibold text-slate-900">新增任务</h3><p className="mt-0.5 text-[11px] text-slate-500">负责人：{teamTodoMemberName(members, formAssignee)} · 派活人：{teamTodoMemberName(members, currentRecorder)}</p></div><button type="button" disabled={creating} onClick={() => setFormAssignee(null)} aria-label="关闭新增任务表单" className="cursor-pointer p-1 text-slate-400 disabled:opacity-40"><X className="h-4 w-4" /></button></div>
               <div className="space-y-3 p-4">
                 <label className="block text-xs font-medium text-slate-700">任务内容<textarea autoFocus required maxLength={TEAM_TODO_CONTENT_MAX_LENGTH} rows={6} value={formContent} disabled={creating} onChange={(event) => setFormContent(event.target.value)} placeholder="只写清楚要做什么；负责人无需重复填写" className="field-control mt-1.5 w-full px-3 py-2 text-xs font-normal" /></label>
@@ -578,7 +582,7 @@ export const TeamTodoPanel: React.FC<TeamTodoPanelProps> = ({
 
         {selectedTodo && (
           <div className="absolute inset-0 z-10 flex justify-end bg-slate-900/20">
-            <aside className="thin-scroll h-full w-full max-w-xl overflow-y-auto border-l border-slate-200 bg-white shadow-2xl" aria-label="团队任务详情">
+            <aside ref={detailModalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="团队任务详情" className="thin-scroll h-full w-full max-w-xl overflow-y-auto border-l border-slate-200 bg-white shadow-2xl outline-none">
               <div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-white px-4 py-3"><div><h3 className="text-sm font-semibold text-slate-900">任务详情与时间线</h3><p className="mt-0.5 text-[11px] text-slate-500">编号：<span className="font-mono">{selectedTodo.todoId}</span></p></div><button type="button" onClick={() => setSelectedTodoId(null)} aria-label="关闭任务详情" className="cursor-pointer rounded p-1 text-slate-400 hover:bg-slate-100"><X className="h-4 w-4" /></button></div>
               <div className="space-y-4 p-4">
                 <section className="rounded-lg border border-slate-200 bg-slate-50 p-4"><div className="flex items-center justify-between gap-2"><span className="rounded bg-slate-200 px-2 py-0.5 text-[10px] text-slate-700">{getTeamTodoTakeoverBadgeLabel(selectedTodo, localConflictIds)}</span>{busyIds.has(selectedTodo.todoId) && <Loader2 className="h-4 w-4 animate-spin text-slate-400" />}</div><p className="mt-3 whitespace-pre-wrap break-words text-sm leading-6 text-slate-900">{selectedTodo.content}</p><dl className="mt-3 grid grid-cols-2 gap-2 text-[11px] text-slate-600"><div><dt className="text-slate-400">负责人</dt><dd className="mt-0.5">{teamTodoMemberName(members, selectedTodo.assignee)}</dd></div><div><dt className="text-slate-400">派活人</dt><dd className="mt-0.5">{teamTodoMemberName(members, selectedTodo.recordedBy)}</dd></div><div><dt className="text-slate-400">日期</dt><dd className="mt-0.5">{selectedTodo.dueAt || '未设置'}</dd></div><div><dt className="text-slate-400">案件</dt><dd className="mt-0.5 break-all">{selectedTodo.caseNameSnapshot || selectedTodo.caseId || '未关联'}</dd></div><div><dt className="text-slate-400">来源</dt><dd className="mt-0.5">{getTeamTodoSourceLabel(selectedTodo)}</dd></div><div><dt className="text-slate-400">最近更新</dt><dd className="mt-0.5">{formatTime(getTeamTodoUpdatedAt(selectedTodo))}</dd></div></dl>

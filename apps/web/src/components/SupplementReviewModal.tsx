@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useModalDialog } from '../useModalDialog';
 import type { ContractReviewRecord } from '@litigation/shared';
 import { api } from '../api';
 import type { ContractReviewSupplementAnswer, ContractReviewSupplementPreview } from '../api/contractReview';
@@ -27,6 +28,7 @@ export const SupplementReviewModal: React.FC<SupplementReviewModalProps> = ({ re
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState('');
+  const dialogRef = useModalDialog<HTMLDivElement>(true, onClose, { busy: busy || confirming });
 
   useEffect(() => {
     let cancelled = false;
@@ -78,7 +80,7 @@ export const SupplementReviewModal: React.FC<SupplementReviewModalProps> = ({ re
   const outcomeText = previewOutcome === 'revisions_emitted' ? '将生成修订版 + 清洁版 DOCX' : previewOutcome === 'no_revisions' ? '无修订结论（仅新底稿，不生成 DOCX）' : previewOutcome;
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/40 p-4" role="dialog" aria-modal="true" aria-label="补参数重审">
+    <div ref={dialogRef} tabIndex={-1} className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/40 p-4 outline-none" role="dialog" aria-modal="true" aria-label="补参数重审">
       <div className="mx-auto w-full max-w-3xl rounded-xl bg-white shadow-2xl" data-testid="supplement-review-modal">
         <div className="sticky top-0 flex items-start justify-between gap-3 rounded-t-xl border-b border-slate-200 bg-white px-5 py-3">
           <div>

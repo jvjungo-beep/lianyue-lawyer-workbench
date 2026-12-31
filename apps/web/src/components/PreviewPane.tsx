@@ -122,9 +122,17 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
 
   const ext = (doc?.ext || '').toLowerCase();
   const isDocx = ['.docx', '.doc', '.wps', '.rtf'].includes(ext);
+  const wordEditBlocked = Boolean(doc && isDocx && doc.parseStatus === 'failed');
   const isText = ['.md', '.txt'].includes(ext);
   const isPdf = ext === '.pdf';
   const isImage = ['.png', '.jpg', '.jpeg', '.webp'].includes(ext);
+
+  useEffect(() => {
+    if (!wordEditBlocked || viewMode === 'native') return;
+    setOfficeDirty(false);
+    setViewMode('native');
+    setOpenAction('preview');
+  }, [wordEditBlocked, viewMode]);
 
   // Trigger brief flash highlight when user clicks a citation badge
   useEffect(() => {
@@ -367,6 +375,11 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
 
   const handleViewModeChange = async (mode: 'native' | 'word' | 'office') => {
     if (mode === viewMode) return;
+    if (mode !== 'native' && wordEditBlocked) {
+      onNotify('文档解析失败，请先重新解析或用本地 WPS / Word 打开');
+      setOpenAction('preview');
+      return;
+    }
     if (!(await protectDirtyPreview(onNotify))) return;
     setSourceSha('');
     if (viewMode === 'office') setOfficeDirty(false);
@@ -376,6 +389,11 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
 
   const handleOpenAction = async (action: 'preview' | 'editor' | 'office' | 'local' | 'folder') => {
     if (action === 'folder' || action === 'local') setOpenAction(action);
+    if ((action === 'office' || action === 'editor') && wordEditBlocked) {
+      onNotify('文档解析失败，请先重新解析或用本地 WPS / Word 打开');
+      setOpenAction('preview');
+      return;
+    }
     if (action === 'office') {
       await handleViewModeChange('office');
     } else if (action === 'editor') {
@@ -539,8 +557,8 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
               title="选择文件打开方式"
             >
               <option value="preview">在右侧预览区打开</option>
-              {isDocx && <option value="office">轻量 Word 格式微调</option>}
-              {isDocx && <option value="editor">正文级编辑</option>}
+              {isDocx && <option value="office" disabled={wordEditBlocked}>轻量 Word 格式微调</option>}
+              {isDocx && <option value="editor" disabled={wordEditBlocked}>正文级编辑</option>}
               {isText && <option value="editor">编辑纯文本</option>}
               <option value="local">{isDocx ? '用 WPS / Word 打开' : '用默认应用打开'}</option>
               <option value="folder">在文件夹中打开</option>
@@ -590,7 +608,9 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
               {isDocx && (
                 <button
                   onClick={() => void handleViewModeChange('office')}
-                  className={`shrink-0 whitespace-nowrap rounded border px-2 py-0.5 cursor-pointer ${
+                  disabled={wordEditBlocked}
+                  title={wordEditBlocked ? '文档解析失败，请先重新解析或用本地 WPS / Word 打开' : undefined}
+                  className={`shrink-0 whitespace-nowrap rounded border px-2 py-0.5 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${
                     viewMode === 'office'
                       ? 'border-[#e2bdc8] bg-[#f9edf0] font-medium text-[#9f1e3a]'
                       : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'

@@ -6,6 +6,7 @@ import { ApprovalTargetReview } from './ApprovalTargetReview';
 
 import { approvalAction, approvalFocusFromEvent } from '../approvalReview';
 import { useWorkAuthor } from '../workAuthor';
+import { useModalDialog } from '../useModalDialog';
 import { isWorkbenchSessionRequiredError } from '../workbenchSessionNotice';
 import { WorkbenchSessionCard } from './WorkbenchSessionCard';
 
@@ -145,18 +146,11 @@ function Center() {
     }
   }, [open]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
-      const target = event.target as HTMLElement | null;
-      // 内部对象核对框优先自行消费 Escape（取消核对），不连带关闭整个审批中心。
-      if (target?.closest?.('[role="alertdialog"][aria-label="核对审批对象"]')) return;
-      setOpen(false);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open]);
+  const approvalDialogRef = useModalDialog<HTMLDivElement>(open, () => setOpen(false), {
+    skipAutoFocus: true,
+    skipRestoreFocus: true,
+    shouldIgnoreEscape: (event) => Boolean((event.target as HTMLElement | null)?.closest?.('[role="alertdialog"][aria-label="核对审批对象"]'))
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -213,7 +207,9 @@ function Center() {
 
       {open && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4"
+          ref={approvalDialogRef}
+          tabIndex={-1}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4 outline-none"
           role="dialog"
           aria-modal="true"
           aria-label="Agent 高危操作审批中心"

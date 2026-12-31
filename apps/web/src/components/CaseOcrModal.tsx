@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useModalDialog } from '../useModalDialog';
 import { CheckCircle2, FileText, FolderOpen, Loader2, Play, RefreshCw, Sparkles, X, XCircle } from 'lucide-react';
 import type { CaseOcrStatusSummary } from '@litigation/shared';
 import { api } from '../api';
@@ -34,6 +35,7 @@ export const CaseOcrModal: React.FC<CaseOcrModalProps> = ({
   const [statusText, setStatusText] = useState('');
   const [progressDetail, setProgressDetail] = useState('');
   const [error, setError] = useState('');
+  const dialogRef = useModalDialog<HTMLDivElement>(true, onClose, { busy: running });
   const statusRequest = useRef(0);
   const runInFlight = useRef(false);
 
@@ -118,7 +120,7 @@ export const CaseOcrModal: React.FC<CaseOcrModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[1px]">
-      <div role="dialog" aria-modal="true" aria-labelledby="case-ocr-title" className="flex max-h-[86vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-[#dce1e8] bg-white shadow-2xl">
+      <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="case-ocr-title" className="flex max-h-[86vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-[#dce1e8] bg-white shadow-2xl outline-none">
         <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
           <div className="min-w-0">
             <h2 id="case-ocr-title" className="flex items-center gap-2 text-sm font-semibold text-[#17243a]">

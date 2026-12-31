@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useModalDialog } from '../useModalDialog';
 import { AlertTriangle, Check, History, Loader2, RotateCcw, Trash2, X } from 'lucide-react';
 import type {
   CaseLogEntry,
@@ -56,6 +57,7 @@ export function CaseLogHistory({ caseId, log, scope, deletedVersion, onClose, on
   const [previewing, setPreviewing] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [pendingOperationId, setPendingOperationId] = useState('');
+  const dialogRef = useModalDialog<HTMLElement>(true, onClose, { busy: restoring || Boolean(pendingOperationId) || previewing });
   const [completed, setCompleted] = useState<{ revision?: number; operationId: string } | null>(null);
   const operationId = useRef('');
   const confirmationId = useRef('');
@@ -219,7 +221,7 @@ export function CaseLogHistory({ caseId, log, scope, deletedVersion, onClose, on
   const selectedSource = versions.find((item) => item.revision === sourceRevision);
   const latest = deletedVersion || newestLogVersion(versions);
 
-  return <section role="dialog" aria-modal="true" aria-label="日志版本历史" className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/35 p-5">
+  return <section ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="日志版本历史" className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/35 p-5 outline-none">
     <div className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-[#f8fafc] shadow-2xl">
       <header className="flex shrink-0 items-center justify-between border-b border-slate-200 bg-white px-4 py-3">
         <div><h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900"><History className="h-4 w-4 text-[#a61e3c]" />版本历史</h3><p className="mt-0.5 text-[11px] text-slate-500">{log.caseName || '本案'} · 日志 {log.id} · {scope === 'team' ? '团队中央版本' : '仅本机'}</p></div>
@@ -298,6 +300,7 @@ interface DeletedCaseLogsProps {
 }
 
 export function DeletedCaseLogs({ caseId, scope, onClose, onRestore }: DeletedCaseLogsProps) {
+  const dialogRef = useModalDialog<HTMLElement>(true, onClose);
   const [logs, setLogs] = useState<CaseLogVersion[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -313,7 +316,7 @@ export function DeletedCaseLogs({ caseId, scope, onClose, onRestore }: DeletedCa
     }
   }, [caseId, scope]);
   useEffect(() => { void load(); }, [load]);
-  return <section role="dialog" aria-modal="true" aria-label="已删除日志" className="fixed inset-0 z-[65] flex items-center justify-center bg-slate-900/35 p-5">
+  return <section ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="已删除日志" className="fixed inset-0 z-[65] flex items-center justify-center bg-slate-900/35 p-5 outline-none">
     <div className="flex max-h-[80vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
       <header className="flex items-center justify-between border-b border-slate-200 px-4 py-3"><div><h3 className="flex items-center gap-2 text-sm font-semibold"><Trash2 className="h-4 w-4 text-rose-700" />已删除</h3><p className="text-[11px] text-slate-500">删除标记不会抹除历史；恢复前必须逐条核对并二次确认。</p></div><button type="button" aria-label="关闭已删除日志" onClick={onClose} className="rounded p-1.5 text-slate-400 hover:bg-slate-100 cursor-pointer"><X className="h-4 w-4" /></button></header>
       <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-4 thin-scroll">

@@ -510,7 +510,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
               <>
                 <AutoReconcileCard onNotify={onNotify} onCasesChanged={onCasesChanged} />
                 <WechatAssistantCard onNotify={onNotify} />
-                <CrossMachineSyncCard onNotify={onNotify} />
+                <CrossMachineSyncCard onNotify={onNotify} onCasesChanged={onCasesChanged} />
                 <ContractReviewCleanupCard onNotify={onNotify} onCasesChanged={onCasesChanged} />
                 <section className="rounded-lg border border-slate-200 bg-stone-50 p-4 space-y-3 text-[11px] text-slate-600">
                   <h4 className="font-semibold text-slate-900 text-xs">本机存储与办公组件</h4>

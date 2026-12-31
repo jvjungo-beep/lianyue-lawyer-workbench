@@ -5,13 +5,14 @@ import { api } from '../api';
 
 interface CrossMachineSyncCardProps {
   onNotify: (message: string) => void;
+  onCasesChanged?: () => unknown | Promise<unknown>;
 }
 
 function issueText(issue: { caseId?: string; rootPath?: string; message: string }): string {
   return [issue.caseId, issue.rootPath, issue.message].filter(Boolean).join('｜');
 }
 
-export const CrossMachineSyncCard: React.FC<CrossMachineSyncCardProps> = ({ onNotify }) => {
+export const CrossMachineSyncCard: React.FC<CrossMachineSyncCardProps> = ({ onNotify, onCasesChanged }) => {
   const [busy, setBusy] = useState<'export-check' | 'export' | 'rebuild-check' | 'rebuild' | null>(null);
   const [exportResult, setExportResult] = useState<PortableMetadataExportResult | null>(null);
   const [rebuildResult, setRebuildResult] = useState<PortableMetadataRebuildResult | null>(null);
@@ -42,9 +43,18 @@ export const CrossMachineSyncCard: React.FC<CrossMachineSyncCardProps> = ({ onNo
     try {
       const result = await api.rebuildCaseMetadata({ dryRun });
       setRebuildResult(result);
+      const changed = result.created + result.bound + result.pathUpdated > 0;
+      let refreshNote = '';
+      if (!dryRun && changed) {
+        try {
+          await onCasesChanged?.();
+        } catch (error) {
+          refreshNote = `；但案件列表刷新失败：${error instanceof Error ? error.message : String(error)}，请稍后手动刷新核对`;
+        }
+      }
       onNotify(dryRun
         ? `检查完成：发现 ${result.metadataFiles} 份元数据，预计新建 ${result.created}、重定位 ${result.pathUpdated}`
-        : `重建完成：新建 ${result.created}、绑定 ${result.bound}、重定位 ${result.pathUpdated}`);
+        : `重建完成：新建 ${result.created}、绑定 ${result.bound}、重定位 ${result.pathUpdated}${refreshNote}`);
     } catch (error) {
       onNotify(`重建索引失败：${error instanceof Error ? error.message : String(error)}`);
     } finally {

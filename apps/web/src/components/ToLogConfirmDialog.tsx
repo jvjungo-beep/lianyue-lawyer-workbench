@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useModalDialog } from '../useModalDialog';
 import type { CaseLogEntry, ConvertDeadlineToLogResult, DeadlineRecord } from '@litigation/shared';
 import { api } from '../api';
 import { toScheduleIsoDate } from '../scheduleCalendar';
@@ -62,6 +63,7 @@ export const ToLogConfirmDialog: React.FC<ToLogConfirmDialogProps> = ({
   const [result, setResult] = useState<ConvertDeadlineToLogResult | null>(null);
   const [lookup, setLookup] = useState<ToLogLookupView | null>(null);
   const [pending, setPending] = useState<ToLogPendingRecord | null>(() => readToLogPending(ownerKey, caseId, deadline.id));
+  const dialogRef = useModalDialog<HTMLDivElement>(true, onClose, { busy });
   const requestIdentity = useRef<{ key: string; operationId: string } | null>(null);
   const subjectKey = draftSubjectKey({ caseId, deadlineId: deadline.id, formKind: 'to-log', authorId: ownerKey });
   const toLogDraft = useProtectedDraft({
@@ -313,7 +315,7 @@ export const ToLogConfirmDialog: React.FC<ToLogConfirmDialogProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4" role="dialog" aria-label="记为日志确认">
+    <div ref={dialogRef} tabIndex={-1} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4 outline-none" role="dialog" aria-modal="true" aria-label="记为日志确认">
       <div className="w-full max-w-lg rounded-xl border border-slate-200 bg-white p-5 text-xs shadow-xl space-y-3">
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-semibold text-[#17243a]">{intent === 'new' ? '另记一条' : '记为日志'}</h3>

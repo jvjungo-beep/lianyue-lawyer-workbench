@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useModalDialog } from '../useModalDialog';
 import {
   CheckCircle2,
   Cloud,
@@ -84,6 +85,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
   const [maxDepth, setMaxDepth] = useState(5);
   const [scanning, setScanning] = useState(false);
   const [candidateAction, setCandidateAction] = useState<'register' | 'ignore' | null>(null);
+  const dialogRef = useModalDialog<HTMLDivElement>(open, onClose, { busy: Boolean(candidateAction) });
   const [registrationFeedback, setRegistrationFeedback] = useState('');
   const [registrationErrors, setRegistrationErrors] = useState<Record<string, string>>({});
   const [boardRefreshed, setBoardRefreshed] = useState(false);
@@ -618,10 +620,12 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
   return (
     <div className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4">
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="local-scan-heading"
-        className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-[#dce1e8] bg-white shadow-2xl"
+        className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-[#dce1e8] bg-white shadow-2xl outline-none"
       >
         {/* Header */}
         <div className="flex shrink-0 items-center justify-between border-b border-[#e5e8ed] px-6 py-4">

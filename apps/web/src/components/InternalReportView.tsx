@@ -1,4 +1,5 @@
 import React from 'react';
+import { useModalDialog } from '../useModalDialog';
 import type { ContractReviewRecord } from '@litigation/shared';
 import { ContractReviewEdit, reviewActionLabel } from './ContractReviewEdit';
 
@@ -66,6 +67,7 @@ const SubTitle: React.FC<{ children: React.ReactNode }> = ({ children }) => (
 
 /** 人类可读内部审查报告全文（只读；数据来自已脱敏的审查底稿 data）。 */
 export const InternalReportView: React.FC<InternalReportViewProps> = ({ review, data, reportSha256, onClose }) => {
+  const dialogRef = useModalDialog<HTMLDivElement>(true, onClose);
   const cu = rec(data.contract_understanding);
   const reviewer = rec(data.reviewer);
   const gateProfile = rec(data.gate_profile);
@@ -82,7 +84,7 @@ export const InternalReportView: React.FC<InternalReportViewProps> = ({ review, 
   const activeGates = arr(gateProfile.active_gates).map(rec);
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/40 p-4" role="dialog" aria-modal="true" aria-label="内部审查报告全文">
+    <div ref={dialogRef} tabIndex={-1} className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/40 p-4 outline-none" role="dialog" aria-modal="true" aria-label="内部审查报告全文">
       <div className="mx-auto w-full max-w-4xl rounded-xl bg-white shadow-2xl" data-testid="internal-report-view">
         <div className="sticky top-0 flex items-start justify-between gap-3 rounded-t-xl border-b border-slate-200 bg-white px-5 py-3">
           <div>
