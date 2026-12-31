@@ -259,9 +259,24 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
       const res = await api.listStagedIntake();
       if (res.snapshot) setStagedSnapshot(res.snapshot);
     } catch {
-      // 快照读取失败不影响当前列表；后续清理会要求重新核对。
+      // 快照读取失败不影响当前列表；后续单条清理会主动重读快照后进入二次确认。
     }
   }, []);
+  const ensureStagedSnapshot = useCallback(async (): Promise<IntakeStagingSnapshot | null> => {
+    try {
+      const res = await api.listStagedIntake();
+      const snapshot = res.snapshot ?? null;
+      setStagedSnapshot(snapshot);
+      if (res.items) setStagedItems((prev) => {
+        const visible = new Set(res.items.map((item) => item.intakeId));
+        return prev.filter((item) => item.status === 'error' || visible.has(item.intakeId)).map((item) => res.items.find((next) => next.intakeId === item.intakeId) || item);
+      });
+      return snapshot;
+    } catch (error) {
+      onNotify(`读取暂存清单失败：${error instanceof Error ? error.message : String(error)}`);
+      return null;
+    }
+  }, [onNotify]);
 
   useEffect(() => {
     if (!open) return;
@@ -817,6 +832,9 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
 
   const handleRequestClear = async () => {
     if (busy) return;
+    setConfirmDiscard(null);
+    setConfirmClearPending(false);
+    setConfirmRemovePendingId(null);
     try {
       const res = await api.listStagedIntake();
       setStagedSnapshot(res.snapshot ?? null);
@@ -825,7 +843,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
       const snapshotItems = res.snapshot?.items || [];
       const blocked = snapshotItems.filter((item) => item.blocked);
       const clearable = snapshotItems.filter((item) => !item.blocked);
-      if (snapshotItems.length === 0 && pendingFiles.length === 0 && !commitSummary) return;
+      if (snapshotItems.length === 0 && pendingFiles.length === 0) return;
       setConfirmClearScope({
         snapshotToken: res.snapshot?.token || '',
         items: snapshotItems.map((item) => ({ intakeId: item.intakeId, version: item.version })),
@@ -1105,12 +1123,22 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
       <button
         type="button"
         onClick={() => {
-          const governance = governanceById.get(it.intakeId);
-          if (!stagedSnapshot || !governance) {
-            onNotify('暂存清单尚未刷新完成，请稍后重试');
+          const openConfirm = (snapshot: IntakeStagingSnapshot | null) => {
+            const governance = snapshot?.items.find((item) => item.intakeId === it.intakeId);
+            if (!governance) {
+              onNotify('暂存清单已更新，该材料可能已不在暂存区，请核对列表后重试');
+              return;
+            }
+            setConfirmClearScope(null);
+            setConfirmClearPending(false);
+            setConfirmRemovePendingId(null);
+            setConfirmDiscard({ intakeId: it.intakeId, version: governance.version });
+          };
+          if (stagedSnapshot?.items.some((item) => item.intakeId === it.intakeId)) {
+            openConfirm(stagedSnapshot);
             return;
           }
-          setConfirmDiscard({ intakeId: it.intakeId, version: governance.version });
+          void ensureStagedSnapshot().then(openConfirm);
         }}
         title="移除此条"
         aria-label={`移除 ${it.originalFileName}`}
@@ -1149,7 +1177,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
             <button
               type="button"
               onClick={() => void handleRequestClear()}
-              disabled={busy || (!stagedItems.length && !pendingFiles.length && !commitSummary)}
+              disabled={busy || (!stagedItems.length && !pendingFiles.length)}
               className="flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1.5 text-[11px] text-slate-500 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-40 cursor-pointer"
             >
               {clearing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
@@ -1323,7 +1351,12 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                   ) : (
                     <button
                       type="button"
-                      onClick={() => setConfirmClearPending(true)}
+                      onClick={() => {
+                        setConfirmClearScope(null);
+                        setConfirmDiscard(null);
+                        setConfirmRemovePendingId(null);
+                        setConfirmClearPending(true);
+                      }}
                       disabled={busy}
                       className="text-[11px] text-slate-500 hover:text-rose-600 cursor-pointer disabled:opacity-40"
                     >
@@ -1375,8 +1408,10 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                         title="移出待分析（需二次确认）"
                         aria-label={`移出 ${f.name}`}
                         onClick={() => {
-                          setConfirmRemovePendingId(entry.id);
+                          setConfirmClearScope(null);
+                          setConfirmDiscard(null);
                           setConfirmClearPending(false);
+                          setConfirmRemovePendingId(entry.id);
                         }}
                         className="p-0.5 text-slate-400 hover:text-rose-600 rounded cursor-pointer shrink-0"
                       >
@@ -1461,9 +1496,12 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
           {/* Commit Result Summary */}
           {commitSummary && (
             <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4 space-y-2.5 text-xs">
-              <div className="font-semibold text-emerald-900 flex items-center gap-1.5">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                <span>归档结果 · 成功 {commitSummary.filter((item) => item.ok).length} 份，失败 {commitSummary.filter((item) => !item.ok).length} 份</span>
+              <div className="flex items-center justify-between gap-2">
+                <div className="font-semibold text-emerald-900 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                  <span>归档结果 · 成功 {commitSummary.filter((item) => item.ok).length} 份，失败 {commitSummary.filter((item) => !item.ok).length} 份</span>
+                </div>
+                <button type="button" onClick={() => setCommitSummary(null)} className="shrink-0 rounded border border-emerald-200 bg-white px-2 py-0.5 text-[11px] text-emerald-800 hover:bg-emerald-50 cursor-pointer">收起结果</button>
               </div>
               <div className="space-y-1.5">
                 {commitSummary.map((r) => (

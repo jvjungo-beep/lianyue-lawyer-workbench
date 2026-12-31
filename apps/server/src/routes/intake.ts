@@ -9,6 +9,9 @@ import {
   type CaseDocument,
   type ChatMessageRecord,
   type IntakeCommitStep,
+  type IntakeGuidanceField,
+  type IntakeGuidanceItemScope,
+  type IntakeGuidanceRequest,
   type WechatChannelConfig,
   type WechatDeliveryExecuteResponse,
   type WechatDeliveryKind,
@@ -582,18 +585,26 @@ export function registerIntakeRoutes(app: FastifyInstance): void {
 
 
   // Global Cross-Case Intake: Upload -> Parse -> Match Case Number & Parties -> Commit to Target Cases
-  app.get('/api/intake/staged', async () => {
-    const items = listStagedIntakeItems();
-    const ids = new Set(items.map((item) => item.intakeId));
-    const todoAddedIds = new Set<string>();
-    if (ids.size > 0) {
-      for (const todo of listStandaloneTodos('all')) {
-        if (todo.source === 'intake' && todo.sourceIntakeId && ids.has(todo.sourceIntakeId)) {
-          todoAddedIds.add(todo.sourceIntakeId);
+  app.get('/api/intake/staged', async (_req, reply) => {
+    try {
+      const items = listStagedIntakeItems();
+      const ids = new Set(items.map((item) => item.intakeId));
+      const todoAddedIds = new Set<string>();
+      if (ids.size > 0) {
+        for (const todo of listStandaloneTodos('all')) {
+          if (todo.source === 'intake' && todo.sourceIntakeId && ids.has(todo.sourceIntakeId)) {
+            todoAddedIds.add(todo.sourceIntakeId);
+          }
         }
       }
+      return { items, todoAddedIds: [...todoAddedIds], snapshot: getIntakeStagingSnapshot() };
+    } catch (error) {
+      const typed = error as Error & { statusCode?: number; code?: string };
+      return reply.code(typed.statusCode || 500).send({
+        error: typed.message,
+        ...(typed.code ? { code: typed.code } : {})
+      });
     }
-    return { items, todoAddedIds: [...todoAddedIds], snapshot: getIntakeStagingSnapshot() };
   });
 
   app.get<{ Params: { intakeId: string } }>('/api/intake/:intakeId/raw', async (req, reply) => {
@@ -747,15 +758,19 @@ export function registerIntakeRoutes(app: FastifyInstance): void {
   );
 
   app.post('/api/intake/guidance', async (req, reply) => {
-    const body = (req.body || {}) as { message?: string; history?: unknown; intakeIds?: unknown };
+    const body = (req.body || {}) as Partial<IntakeGuidanceRequest> & { message?: string; history?: unknown; intakeIds?: unknown };
     if (!body.message || !String(body.message).trim()) {
       return reply.code(400).send({ error: '请输入对收件箱 AI 的指导内容' });
     }
-    return applyIntakeGuidance({
+    const payload: IntakeGuidanceRequest = {
       message: String(body.message),
-      history: Array.isArray(body.history) ? body.history : [],
-      intakeIds: Array.isArray(body.intakeIds) ? body.intakeIds.map(String) : []
-    });
+      history: (Array.isArray(body.history) ? body.history : []) as IntakeGuidanceRequest['history'],
+      intakeIds: Array.isArray(body.intakeIds) ? body.intakeIds.map(String) : [],
+      ...(Array.isArray(body.allowedFields) ? { allowedFields: body.allowedFields as IntakeGuidanceField[] } : {}),
+      ...(Array.isArray(body.lockedFields) ? { lockedFields: body.lockedFields as IntakeGuidanceField[] } : {}),
+      ...(Array.isArray(body.items) ? { items: body.items as IntakeGuidanceItemScope[] } : {})
+    };
+    return applyIntakeGuidance(payload);
   });
 
   app.post('/api/intake/sms', async (req, reply) => {

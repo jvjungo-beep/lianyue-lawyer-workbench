@@ -15,6 +15,7 @@ runtimeConfig.caseStorageRoot = root;
 const { createApp } = await import('../index.js');
 const { closeAllCaseWatchers } = await import('../caseManager.js');
 const { createStandaloneTodo } = await import('../standaloneTodoService.js');
+const { getDb } = await import('../db.js');
 
 const app = await createApp();
 after(async () => {
@@ -115,4 +116,47 @@ test('R1-01/02 路由：旧式清空拒绝、快照变化 409、关联待办保�
   assert.equal(body.preserved[0].intakeId, a);
   assert.equal((await app.inject({ method: 'GET', url: `/api/intake/${encodeURIComponent(a)}/raw`, headers })).statusCode, 200);
   assert.equal(todo.sourceIntakeId, a);
+});
+
+
+test('R2-02 损坏的 intake_commit_operations 记录使暂存查询与删除 fail-closed 503', async () => {
+  const stage = async (text: string, operationId: string) => {
+    const res = await app.inject({ method: 'POST', url: '/api/intake/stage', headers, payload: { text, operationId } });
+    assert.equal(res.statusCode, 200, res.body);
+    return res.json().intakeId as string;
+  };
+  const id = await stage('损坏操作记录关联材料', 'route-corrupt-op');
+  getDb().prepare(`INSERT INTO intake_commit_operations(operation_id, record_json, updated_at) VALUES (?,?,?)`).run(
+    'intake-commit:corrupt-r2', '{BROKEN_JSON', new Date().toISOString()
+  );
+  try {
+    const staged = await app.inject({ method: 'GET', url: '/api/intake/staged', headers });
+    assert.equal(staged.statusCode, 503, staged.body);
+    assert.equal(staged.json().code, 'INTAKE_DEPENDENCY_UNAVAILABLE');
+
+    const discard = await app.inject({
+      method: 'DELETE',
+      url: `/api/intake/${encodeURIComponent(id)}?confirmed=true`,
+      headers,
+      payload: { expectedVersion: 'any-version' }
+    });
+    assert.equal(discard.statusCode, 503, discard.body);
+    assert.equal(discard.json().code, 'INTAKE_DEPENDENCY_UNAVAILABLE');
+    assert.equal((await app.inject({ method: 'GET', url: `/api/intake/${encodeURIComponent(id)}/raw`, headers })).statusCode, 200, '损坏记录下不得删除原件');
+
+    const clear = await app.inject({
+      method: 'DELETE',
+      url: '/api/intake?confirmed=true',
+      headers,
+      payload: { snapshotToken: 'any-token', items: [{ intakeId: id, version: 'any-version' }] }
+    });
+    assert.equal(clear.statusCode, 503, clear.body);
+    assert.equal(clear.json().code, 'INTAKE_DEPENDENCY_UNAVAILABLE');
+    assert.equal((await app.inject({ method: 'GET', url: `/api/intake/${encodeURIComponent(id)}/raw`, headers })).statusCode, 200);
+  } finally {
+    getDb().prepare('DELETE FROM intake_commit_operations WHERE operation_id=?').run('intake-commit:corrupt-r2');
+  }
+  // 清理损坏记录后立即恢复正常查询。
+  const recovered = await app.inject({ method: 'GET', url: '/api/intake/staged', headers });
+  assert.equal(recovered.statusCode, 200, recovered.body);
 });

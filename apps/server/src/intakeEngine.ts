@@ -1942,7 +1942,11 @@ function loadIntakeDependencyIndex(): Map<string, IntakeDependencyInfo> {
   let pendingOperations: ReturnType<typeof listPendingIntakeCommitOperations>;
   try {
     todos = listStandaloneTodos('all');
-    pendingOperations = listPendingIntakeCommitOperations();
+    const diagnostics = listPendingIntakeCommitOperationsWithDiagnostics();
+    if (diagnostics.readStatus !== 'ready' || diagnostics.unreadableCount > 0) {
+      throw new Error('归档操作记录存在不可读项');
+    }
+    pendingOperations = diagnostics.operations;
   } catch {
     throw Object.assign(new Error('暂时无法核实暂存材料关联的待办与归档操作，请稍后重试'), {
       statusCode: 503,
