@@ -49,13 +49,14 @@ export async function runStandaloneTodoActionAndRefresh(input: {
   todo: StandaloneTodoRecord;
   eventDate?: string;
   confirmed?: boolean;
-}, deps: StandaloneTodoActionDeps, refresh: () => void | Promise<void>): Promise<{
+}, deps: StandaloneTodoActionDeps, refresh: () => unknown | Promise<unknown>): Promise<{
   todo: StandaloneTodoRecord;
   refreshError?: unknown;
 }> {
   const todo = await runStandaloneTodoAction(input, deps);
   try {
-    await refresh();
+    const refreshed = await refresh();
+    if (refreshed === false) return { todo, refreshError: new Error('列表刷新失败') };
     return { todo };
   } catch (refreshError) {
     return { todo, refreshError };

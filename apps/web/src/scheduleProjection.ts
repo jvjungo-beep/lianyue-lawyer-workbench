@@ -405,3 +405,9 @@ export function scheduleKindOfDeadline(item: DeadlineRecord): ScheduleKind {
 export function isHearingEntry(entry: ScheduleEntry): boolean {
   return entry.kind === 'hearing' || (entry.deadline ? isHearingScheduleItem(entry.deadline) : false);
 }
+
+
+/** 日程摘要的来源标签：未立项条目仅显示一次来源，避免「未立项 未立项」。 */
+export function scheduleEntrySourceText(entry: ScheduleEntry): string {
+  return entry.kind === 'standalone_todo' ? entry.caseName : `${entry.caseName} ${entry.kindLabel}`;
+}

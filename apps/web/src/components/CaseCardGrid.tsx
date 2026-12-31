@@ -15,7 +15,7 @@ import {
 import type { MainCaseListStatus } from '../mainCaseList';
 import { api } from '../api';
 import { pruneSelectedIds, selectFilteredIds, toggleSelectedId } from '../bulkCaseActions';
-import type { BulkUpdateCaseWorkStatusResult } from '../bulkCaseActions';
+import type { BulkCaseViewSnapshot, BulkUpdateCaseWorkStatusResult } from '../bulkCaseActions';
 import { BulkCaseActionModal } from './BulkCaseActionModal';
 import { CaseReconcilePanel } from './CaseReconcilePanel';
 import type { BulkCaseAction, BulkCaseActionResult } from './BulkCaseActionModal';
@@ -32,6 +32,9 @@ export interface CaseCardGridProps {
   onBulkDismiss?: (caseIds: string[]) => Promise<BulkDismissResult>;
   onBulkClose?: (caseIds: string[]) => Promise<BulkUpdateCaseWorkStatusResult>;
   onCasesChanged?: () => unknown | Promise<unknown>;
+  /** 查看案件前暂存在当前 App 实例的批量选择；返回时按当前可见集合裁剪恢复。 */
+  initialBulkSnapshot?: BulkCaseViewSnapshot | null;
+  onBulkSnapshotChange?: (snapshot: BulkCaseViewSnapshot) => void;
   onReconcileCases: () => Promise<{
     checkedCount: number;
     removed: Array<{ id: string; name: string; rootPath: string }>;
@@ -113,12 +116,14 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
   onBulkDismiss,
   onBulkClose,
   onCasesChanged,
+  initialBulkSnapshot,
+  onBulkSnapshotChange,
   onReconcileCases
 }) => {
-  const [search, setSearch] = useState('');
-  const [status, setStatus] = useState<MainCaseListStatus>('active');
-  const [category, setCategory] = useState<'all' | CaseBusinessCategory>('all');
-  const [attorneyQuery, setAttorneyQuery] = useState('');
+  const [search, setSearch] = useState(initialBulkSnapshot?.search ?? '');
+  const [status, setStatus] = useState<MainCaseListStatus>(initialBulkSnapshot?.status ?? 'active');
+  const [category, setCategory] = useState<'all' | CaseBusinessCategory>(initialBulkSnapshot?.category ?? 'all');
+  const [attorneyQuery, setAttorneyQuery] = useState(initialBulkSnapshot?.attorneyQuery ?? '');
   const [attorneyMenuOpen, setAttorneyMenuOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
@@ -130,11 +135,12 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
     checkedAt: string;
     autoPendingReview?: AutoReconcilePendingItem[];
   } | null>(null);
-  const [manageMode, setManageMode] = useState(false);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [manageMode, setManageMode] = useState(Boolean(initialBulkSnapshot?.manageMode));
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set(initialBulkSnapshot?.selectedIds ?? []));
   const [bulkAction, setBulkAction] = useState<BulkCaseAction | null>(null);
   const [bulkActionCases, setBulkActionCases] = useState<CaseSummary[]>([]);
   const attorneyBlurTimer = useRef<number | null>(null);
+  const skipFilterClearRef = useRef(Boolean(initialBulkSnapshot && initialBulkSnapshot.selectedIds.length > 0));
 
   const listableCases = useMemo(() => getMainCaseListEligibleCases(cases), [cases]);
 
@@ -170,10 +176,36 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
   const categorySummary = useMemo(() => summarizeCaseCategories(categoryCountCases), [categoryCountCases]);
 
   useEffect(() => {
+    if (skipFilterClearRef.current) {
+      skipFilterClearRef.current = false;
+      return;
+    }
     setSelectedIds(new Set());
     setBulkAction(null);
     setBulkActionCases([]);
   }, [search, status, category, attorneyQuery]);
+
+  useEffect(() => {
+    if (!initialBulkSnapshot) return;
+    const visibleIds = new Set(filtered.map((item) => item.id));
+    setSelectedIds((current) => {
+      const next = pruneSelectedIds(current, visibleIds);
+      return next.size === current.size ? current : next;
+    });
+    // 仅在返回列表挂载时按当前可见集合裁剪恢复一次。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    onBulkSnapshotChange?.({
+      manageMode,
+      selectedIds: Array.from(selectedIds),
+      search,
+      status,
+      category,
+      attorneyQuery
+    });
+  }, [manageMode, selectedIds, search, status, category, attorneyQuery, onBulkSnapshotChange]);
 
   useEffect(() => {
     const availableIds = new Set(listableCases.map((item) => item.id));

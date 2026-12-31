@@ -1,11 +1,11 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ClipboardList, FilePenLine, FileSpreadsheet, FolderSync, Loader2, MessageCircle, RefreshCw, ScanSearch } from 'lucide-react';
 import type { BulkDismissResult, CaseLogEntry, CaseSummary, DashboardData, DeadlineRecord, StandaloneTodoRecord, TeamTodoOverview } from '@litigation/shared';
 import { ApiError, api } from '../api';
 import { contractReviewFileError } from '../contractReviewEntry';
 import { getOverduePendingItems, getPendingReviewCases, isHearingScheduleItem } from '../dashboardReview';
 import { filterMainCaseListByStatus } from '../mainCaseList';
-import type { BulkUpdateCaseWorkStatusResult } from '../bulkCaseActions';
+import type { BulkCaseViewSnapshot, BulkUpdateCaseWorkStatusResult } from '../bulkCaseActions';
 import { BusinessControlSyncModal } from './BusinessControlSyncModal';
 import { CaseCardGrid } from './CaseCardGrid';
 import { DailyCaseLog } from './DailyCaseLog';
@@ -18,9 +18,10 @@ import { DashboardMiniCalendar } from './DashboardMiniCalendar';
 import { ToLogConfirmDialog } from './ToLogConfirmDialog';
 import { useWorkAuthor } from '../workAuthor';
 import { getDashboardScheduleItems } from '../scheduleCalendar';
-import { businessDateOf, getSameDayGroups, getTimeOverlapGroups, projectSchedule, type ScheduleEntry } from '../scheduleProjection';
+import { businessDateOf, getSameDayGroups, getTimeOverlapGroups, projectSchedule, scheduleEntrySourceText, type ScheduleEntry } from '../scheduleProjection';
 import { deriveScheduleSources, filterDashboardDeadlinesForSources, scheduleSourceNotice } from '../scheduleSources';
 import { StandaloneTodoActions } from './StandaloneTodoActions';
+import { useModalDialog } from '../useModalDialog';
 
 import type { LegacyCaseWorkspaceTab } from '../caseWorkspace';
 import type { UniversalIntakeRequest } from '../universalInput';
@@ -50,6 +51,8 @@ interface TodayDashboardProps {
   onOpenCaseFactWorkbench?: () => void;
   /** 例如“5 项进行中 · 1 项待核对”，由外层读取真实 overview 后提供。 */
   teamTodoSummary?: string;
+  bulkCaseSnapshot?: BulkCaseViewSnapshot | null;
+  onBulkCaseSnapshotChange?: (snapshot: BulkCaseViewSnapshot) => void;
   onNotify?: (message: string) => void;
   onReconcileCases: () => Promise<{
     checkedCount: number;
@@ -167,6 +170,8 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   onOpenSyncManager,
   onOpenCaseFactWorkbench,
   teamTodoSummary,
+  bulkCaseSnapshot,
+  onBulkCaseSnapshotChange,
   onNotify,
   onReconcileCases
 }) => {
@@ -215,20 +220,28 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   const [logLoadingId, setLogLoadingId] = useState<string | null>(null);
   const [convertedDeadlineIds, setConvertedDeadlineIds] = useState<Set<string>>(new Set());
   const logRequestSeq = useRef(0);
-  const [miniStandalone, setMiniStandalone] = useState<StandaloneTodoRecord | null>(null);
+  const [miniStandaloneId, setMiniStandaloneId] = useState<string | null>(null);
+  const [miniStandaloneError, setMiniStandaloneError] = useState('');
+  const [miniStandaloneBusy, setMiniStandaloneBusy] = useState(false);
+  const miniDialogRef = useModalDialog(Boolean(miniStandaloneId), () => {
+    if (miniStandaloneBusy) return;
+    setMiniStandaloneId(null);
+    setMiniStandaloneError('');
+  }, { busy: miniStandaloneBusy });
   const [operationError, setOperationError] = useState('');
   const [operationMessage, setOperationMessage] = useState('');
   const caseMap = useMemo(() => new Map(cases.map((item) => [item.id, item.name])), [cases]);
   const pendingReviewCases = useMemo(() => getPendingReviewCases(cases), [cases]);
   const activeCaseCount = useMemo(() => filterMainCaseListByStatus(cases, 'active').length, [cases]);
 
-  const load = async (): Promise<boolean> => {
+  const load = async (options: { includeTeam?: boolean } = {}): Promise<boolean> => {
+    const includeTeam = options.includeTeam !== false;
     const requestSeq = ++dashboardReadSeq.current;
     setLoading(true);
-    setTeamLoading(true);
+    if (includeTeam) setTeamLoading(true);
     const [dashboardResult, teamResult] = await Promise.allSettled([
       api.getDashboard(),
-      api.getTeamTodoOverview()
+      includeTeam ? api.getTeamTodoOverview() : Promise.resolve(null)
     ]);
     if (requestSeq !== dashboardReadSeq.current) return false;
     if (dashboardResult.status === 'fulfilled') {
@@ -246,28 +259,54 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
       setDashboardErrorStatus(status);
       setError(reason instanceof Error ? reason.message : String(reason));
     }
-    if (teamResult.status === 'fulfilled') {
-      setTeamOverview(teamResult.value);
-      setTeamUpdatedAt(new Date().toISOString());
-      setTeamError('');
-      setTeamErrorStatus(undefined);
-    } else {
-      const reason = teamResult.reason;
-      const status = reason instanceof ApiError ? reason.status : undefined;
-      if (status === 401 || status === 403) {
-        setTeamOverview(null);
-        setTeamUpdatedAt('');
+    if (includeTeam) {
+      if (teamResult.status === 'fulfilled' && teamResult.value) {
+        setTeamOverview(teamResult.value);
+        setTeamUpdatedAt(new Date().toISOString());
+        setTeamError('');
+        setTeamErrorStatus(undefined);
+      } else if (teamResult.status === 'rejected') {
+        const reason = teamResult.reason;
+        const status = reason instanceof ApiError ? reason.status : undefined;
+        if (status === 401 || status === 403) {
+          setTeamOverview(null);
+          setTeamUpdatedAt('');
+        }
+        setTeamErrorStatus(status);
+        setTeamError(reason instanceof Error ? reason.message : String(reason));
       }
-      setTeamErrorStatus(status);
-      setTeamError(reason instanceof Error ? reason.message : String(reason));
     }
     setLoading(false);
-    setTeamLoading(false);
+    if (includeTeam) setTeamLoading(false);
     return dashboardResult.status === 'fulfilled';
   };
   const refreshAfterWrite = async () => {
     if (!(await load())) throw new Error('看板列表刷新失败');
   };
+  const refreshWorkbench = async () => {
+    setOperationError('');
+    if (onCasesChanged) {
+      try {
+        await onCasesChanged();
+      } catch (error) {
+        reportOperationError(`刷新案件列表失败：${error instanceof Error ? error.message : String(error)}`);
+        await load();
+      }
+      return;
+    }
+    await load();
+  };
+  const handleTeamOverviewChange = useCallback((
+    overview: TeamTodoOverview | null,
+    meta?: { updatedAt?: string; error?: string; errorStatus?: number }
+  ) => {
+    setTeamOverview(overview);
+    if (meta?.updatedAt !== undefined) setTeamUpdatedAt(meta.updatedAt);
+    if (meta && typeof meta.error === 'string') {
+      setTeamError(meta.error);
+    }
+    if (meta && 'errorStatus' in meta) setTeamErrorStatus(meta.errorStatus);
+  }, []);
   const notifyOperation = (message: string) => {
     setOperationError('');
     setOperationMessage(message);
@@ -395,6 +434,9 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   const futureItems = scheduleDeadlines.filter((item) => item.eventDate > today);
   const backlog = getOverduePendingItems(scheduleDeadlines, today);
   const standaloneTodos = sources.standalone.state === 'forbidden' ? [] : data?.standaloneTodos || [];
+  const miniStandalone = miniStandaloneId
+    ? standaloneTodos.find((todo) => todo.id === miniStandaloneId) || null
+    : null;
   const schedule = useMemo(() => projectSchedule({
     deadlines: scheduleDeadlines,
     teamTodos: sources.team.state === 'forbidden' ? [] : teamOverview?.activeItems || [],
@@ -438,7 +480,8 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
 
   const openSummaryEntry = (entry: ScheduleEntry) => {
     if (entry.standalone) {
-      setMiniStandalone(entry.standalone);
+      setMiniStandaloneError('');
+      setMiniStandaloneId(entry.standalone.id);
       return;
     }
     if (entry.source === 'team') {
@@ -468,7 +511,8 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
           onOpenTodoDocument={(todo) => setTodoDocument(todo)}
           onOpenSyncModal={() => setSyncOpen(true)}
           onOpenTeamTodosModal={() => onOpenTeamTodos?.()}
-          onRefreshDashboard={async () => { await load(); }}
+          onRefreshDashboard={async () => await load({ includeTeam: false })}
+          onTeamOverviewChange={handleTeamOverviewChange}
         />
         {todoDocument && (
           <StandaloneTodoDocumentModal
@@ -634,7 +678,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                   <div className="my-1 border-t border-slate-100" />
                   <button
                     type="button"
-                    onClick={() => { setMoreToolsOpen(false); void load(); }}
+                    onClick={() => { setMoreToolsOpen(false); void refreshWorkbench(); }}
                     className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-slate-700 hover:bg-slate-50 cursor-pointer"
                   >
                     <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />刷新工作台数据
@@ -671,7 +715,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                     className="ml-3 underline cursor-pointer"
                     key={entry.id}
                     onClick={() => openSummaryEntry(entry)}
-                  >{entry.time || '时间待定'} {entry.caseName} {entry.kindLabel} {entry.title}</button>
+                  >{entry.time || '时间待定'} {scheduleEntrySourceText(entry)} {entry.title}</button>
                 ))}
               </div>
             ))}
@@ -688,7 +732,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                     className="ml-3 underline cursor-pointer"
                     key={entry.id}
                     onClick={() => openSummaryEntry(entry)}
-                  >{entry.caseName} {entry.kindLabel} {entry.title}</button>
+                  >{scheduleEntrySourceText(entry)} {entry.title}</button>
                 ))}
               </div>
             ))}
@@ -770,7 +814,8 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                 undatedItems={schedule.undated}
                 sourceNotice={scheduleSourceNotice(sources) || schedule.gapNotices.join('；')}
                 sources={sources}
-                onOpenStandalone={(entry: ScheduleEntry) => { if (entry.standalone) setMiniStandalone(entry.standalone); }}
+                onOpenStandalone={(entry: ScheduleEntry) => { if (entry.standalone) { setMiniStandaloneError(''); setMiniStandaloneId(entry.standalone.id); } }}
+                onOpenTeamTodos={onOpenTeamTodos}
                 caseMap={caseMap}
                 logs={calendarLogs}
                 logsLoading={calendarLogsLoading}
@@ -784,21 +829,40 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
           </section>
         </div>
 
-        {miniStandalone && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4" role="dialog" aria-modal="true" aria-label={`未立项待办：${miniStandalone.title}`}>
-            <div className="w-[360px] rounded-xl border border-slate-200 bg-white p-4 shadow-xl">
-              <div className="mb-3 flex items-center justify-between">
-                <div><h2 className="text-sm font-semibold">{miniStandalone.title}</h2><p className="mt-1 text-xs text-slate-500">未立项 · {miniStandalone.eventDate} {miniStandalone.eventTime || '时间待定'}</p></div>
-                <button type="button" aria-label="关闭未立项详情" onClick={() => setMiniStandalone(null)} className="cursor-pointer p-1 text-slate-400">×</button>
-              </div>
-              <StandaloneTodoActions
-                todo={miniStandalone}
-                onChanged={async () => { await refreshAfterWrite(); setMiniStandalone(null); }}
-                onRefresh={async () => { await load(); }}
-                onNotify={notifyOperation}
-                onOpenDocument={miniStandalone.source === 'intake' && miniStandalone.sourceIntakeId ? () => { const id = miniStandalone.sourceIntakeId!; setMiniStandalone(null); onOpenIntakeItem(id); } : undefined}
-                onError={reportOperationError}
-              />
+        {miniStandaloneId && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4" role="dialog" aria-modal="true" aria-label={miniStandalone ? `未立项待办：${miniStandalone.title}` : '未立项待办已变化'}>
+            <div ref={miniDialogRef} tabIndex={-1} className="w-[360px] rounded-xl border border-slate-200 bg-white p-4 shadow-xl outline-none">
+              {miniStandalone ? (
+                <>
+                  <div className="mb-3 flex items-center justify-between">
+                    <div><h2 className="text-sm font-semibold">{miniStandalone.title}</h2><p className="mt-1 text-xs text-slate-500">未立项 · {miniStandalone.eventDate} {miniStandalone.eventTime || '时间待定'}</p></div>
+                    <button type="button" aria-label="关闭未立项详情" onClick={() => { setMiniStandaloneId(null); setMiniStandaloneError(''); }} className="cursor-pointer p-1 text-slate-400">×</button>
+                  </div>
+                  {miniStandaloneError && <p role="alert" className="mb-3 rounded-md bg-rose-50 p-2.5 text-xs leading-5 text-rose-700">{miniStandaloneError}</p>}
+                  <StandaloneTodoActions
+                    todo={miniStandalone}
+                    onChanged={async () => {
+                      await refreshAfterWrite();
+                      setMiniStandaloneId(null);
+                      setMiniStandaloneError('');
+                    }}
+                    onRefresh={async () => { if (!(await load())) throw new Error('看板列表刷新失败'); }}
+                    onNotify={notifyOperation}
+                    onOpenDocument={miniStandalone.source === 'intake' && miniStandalone.sourceIntakeId ? () => { const id = miniStandalone.sourceIntakeId!; setMiniStandaloneId(null); setMiniStandaloneError(''); onOpenIntakeItem(id); } : undefined}
+                    onError={setMiniStandaloneError}
+                    onBusyChange={setMiniStandaloneBusy}
+                  />
+                </>
+              ) : (
+                <>
+                  <h2 className="text-sm font-semibold">未立项事项已变化</h2>
+                  <p role="alert" className="mt-2 rounded-md bg-amber-50 p-2.5 text-xs leading-5 text-amber-900">该未立项事项已不存在、已办结或当前无权查看；请重读清单核对。</p>
+                  <div className="mt-3 flex justify-end gap-2">
+                    <button type="button" onClick={() => { setMiniStandaloneId(null); setMiniStandaloneError(''); }} className="btn-secondary px-3 py-1.5 text-xs cursor-pointer">关闭</button>
+                    <button type="button" onClick={() => void load().then((ok) => { if (!ok) setMiniStandaloneError('看板列表刷新失败，请稍后重试'); }).catch(() => setMiniStandaloneError('看板列表刷新失败，请稍后重试'))} className="brand-primary px-3 py-1.5 text-xs font-medium text-white cursor-pointer">重读清单</button>
+                  </div>
+                </>
+              )}
             </div>
           </div>
         )}
@@ -932,7 +996,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                               <StandaloneTodoActions
                                 todo={todo}
                                 onChanged={refreshAfterWrite}
-                                onRefresh={async () => { await load(); }}
+                                onRefresh={async () => { if (!(await load())) throw new Error('看板列表刷新失败'); }}
                                 onNotify={notifyOperation}
                                 onOpenDocument={todo.source === 'intake' && todo.sourceIntakeId ? () => setTodoDocument(todo) : undefined}
                                 onError={reportOperationError}
@@ -978,6 +1042,8 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
           onBulkDismiss={onBulkDismiss}
           onBulkClose={onBulkClose}
           onCasesChanged={onCasesChanged}
+          initialBulkSnapshot={bulkCaseSnapshot}
+          onBulkSnapshotChange={onBulkCaseSnapshotChange}
         />
       </div>
 

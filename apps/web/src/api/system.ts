@@ -338,9 +338,10 @@ export const systemApi = {
     task: TaskRunRecord; revision: number; phase: string; startedAt: string; progressAt?: string;
     partialText?: string; truncated?: boolean; tools?: Array<{ name: string; status: string; summary?: string }>;
   }>(`/api/tasks/${encodeURIComponent(taskId)}/progress`, { headers: privateDraftHeaders() }),
-  getTaskOverview: (bucket = 'active', cursor?: string) => {
+  getTaskOverview: (bucket = 'active', cursor?: string, limit?: number) => {
     const params = new URLSearchParams({ bucket });
     if (cursor) params.set('cursor', cursor);
+    if (limit) params.set('limit', String(limit));
     return req<TaskOverview>(`/api/tasks/overview?${params}`, { headers: privateDraftHeaders() });
   },
   markTaskSeen: (taskId: string, revision: number, assistantMessageId?: string) =>

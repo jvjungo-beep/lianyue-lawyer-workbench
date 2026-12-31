@@ -24,6 +24,7 @@ interface DashboardMiniCalendarProps {
   onBack: () => void;
   onEnterCase: (caseId: string, tab: 'deadlines' | 'logs', deadlineId?: string) => void;
   onOpenStandalone?: (entry: ScheduleEntry) => void;
+  onOpenTeamTodos?: () => void;
   sources?: ScheduleSources;
 }
 
@@ -58,13 +59,16 @@ export const DashboardMiniCalendar: React.FC<DashboardMiniCalendarProps> = ({
   onBack,
   onEnterCase,
   onOpenStandalone,
+  onOpenTeamTodos,
   sources
 }) => {
   const [allUndated, setAllUndated] = useState(false);
   const openEntry = (entry: ScheduleEntry) => {
     if (entry.standalone || entry.source === 'standalone') { onOpenStandalone?.(entry); return; }
+    if (entry.source === 'team') { onOpenTeamTodos?.(); return; }
     if (entry.caseId) onEnterCase(entry.caseId, 'deadlines', entry.deadline?.id);
   };
+  const entryCanOpen = (entry: ScheduleEntry) => Boolean(entry.caseId || entry.standalone || entry.source === 'team');
 
   if (selectedDate) {
     const items = itemsByDate.get(selectedDate) || [];
@@ -82,7 +86,7 @@ export const DashboardMiniCalendar: React.FC<DashboardMiniCalendarProps> = ({
         key={entry.id}
         type="button"
         onClick={() => openEntry(entry)}
-        disabled={!entry.caseId && !entry.standalone}
+        disabled={!entryCanOpen(entry)}
         className="block w-full cursor-pointer rounded-lg border border-[#eadde1] bg-white px-2.5 py-2 text-left hover:border-[#d9aab7] hover:bg-[#fff7f9] disabled:cursor-default"
         aria-label={entryAriaLabel(entry)}
       >
@@ -262,7 +266,7 @@ export const DashboardMiniCalendar: React.FC<DashboardMiniCalendarProps> = ({
             <button
               key={entry.id}
               type="button"
-              disabled={!entry.caseId && !entry.standalone}
+              disabled={!entryCanOpen(entry)}
               onClick={() => openEntry(entry)}
               className="ml-1 underline disabled:no-underline cursor-pointer"
             >

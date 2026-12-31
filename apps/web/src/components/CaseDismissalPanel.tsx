@@ -5,10 +5,11 @@ import { api } from '../api';
 
 interface CaseDismissalPanelProps {
   onNotify: (message: string) => void;
+  onCasesChanged?: () => unknown | Promise<unknown>;
 }
 
 /** 已排除目录：人工确认「这不是案件」后移出平台的目录清单，可恢复登记或解除排除 */
-export const CaseDismissalPanel: React.FC<CaseDismissalPanelProps> = ({ onNotify }) => {
+export const CaseDismissalPanel: React.FC<CaseDismissalPanelProps> = ({ onNotify, onCasesChanged }) => {
   const [items, setItems] = useState<CaseDismissal[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -33,7 +34,17 @@ export const CaseDismissalPanel: React.FC<CaseDismissalPanelProps> = ({ onNotify
     setBusyId(item.id);
     try {
       const res = await api.restoreCaseDismissal(item.id, true);
-      onNotify(`已恢复登记「${res.caseName}」${res.existed ? '（此前已登记，未重复建案）' : ''}`);
+      let refreshError = '';
+      try {
+        await onCasesChanged?.();
+      } catch (err) {
+        refreshError = err instanceof Error ? err.message : String(err);
+      }
+      onNotify(
+        refreshError
+          ? `已恢复登记「${res.caseName}」${res.existed ? '（此前已登记，未重复建案）' : ''}；但工作台案件列表刷新失败（${refreshError}），请稍后手动刷新核对，勿重复恢复`
+          : `已恢复登记「${res.caseName}」${res.existed ? '（此前已登记，未重复建案）' : ''}`
+      );
       await refresh();
     } catch (err) {
       onNotify(`恢复失败：${err instanceof Error ? err.message : String(err)}`);

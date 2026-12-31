@@ -52,7 +52,8 @@ import { isTeamTodoConflictError } from '../teamTodoApi';
 import { buildScheduleMonthCells } from '../scheduleCalendar';
 import { projectSchedule, splitCellEntries, type ScheduleEntry } from '../scheduleProjection';
 import { StandaloneTodoActions } from './StandaloneTodoActions';
-import { deriveScheduleSources, filterDashboardDeadlinesForSources, scheduleEmptyMessage, scheduleSourceNotice, type ScheduleSourceKey, type ScheduleSources } from '../scheduleSources';
+import { useModalDialog } from '../useModalDialog';
+import { canAssertScheduleEmpty, deriveScheduleSources, filterDashboardDeadlinesForSources, scheduleEmptyMessage, scheduleSourceNotice, type ScheduleSourceKey, type ScheduleSources } from '../scheduleSources';
 
 type ScheduleViewMode = 'people' | 'week' | 'month';
 type ScheduleTypeFilter = 'all' | 'hearing_preservation' | 'team';
@@ -75,7 +76,12 @@ interface TeamSchedulePageProps {
   onOpenTodoDocument: (todo: StandaloneTodoRecord) => void;
   onOpenSyncModal: () => void;
   onOpenTeamTodosModal: () => void;
-  onRefreshDashboard: () => Promise<void>;
+  onRefreshDashboard: () => Promise<void | boolean>;
+  /** 将权威团队任务快照回传首页，避免返回工作台后仍显示旧负责人或未结任务。 */
+  onTeamOverviewChange?: (
+    overview: TeamTodoOverview | null,
+    meta?: { updatedAt?: string; error?: string; errorStatus?: number }
+  ) => void;
   /** SSR/测试可注入权威快照；浏览器挂载后仍重新读取。 */
   initialTeamOverview?: TeamTodoOverview;
   initialErrorChannels?: TeamScheduleErrorChannels;
@@ -116,6 +122,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
   onOpenSyncModal,
   onOpenTeamTodosModal,
   onRefreshDashboard,
+  onTeamOverviewChange,
   initialTeamOverview,
   initialErrorChannels,
   initialFailedEvents
@@ -126,8 +133,18 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
   const [weekAnchor, setWeekAnchor] = useState<Date>(() => new Date());
   const [monthAnchor, setMonthAnchor] = useState<Date>(() => new Date());
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
-  const [actionStandalone, setActionStandalone] = useState<StandaloneTodoRecord | null>(null);
+  const [actionStandaloneId, setActionStandaloneId] = useState<string | null>(null);
+  const [standaloneDetailError, setStandaloneDetailError] = useState('');
+  const [standaloneActionBusy, setStandaloneActionBusy] = useState(false);
+  const actionDialogRef = useModalDialog(Boolean(actionStandaloneId), () => {
+    if (standaloneActionBusy) return;
+    setActionStandaloneId(null);
+    setStandaloneDetailError('');
+  }, { busy: standaloneActionBusy });
   const [teamOverview, setTeamOverview] = useState<TeamTodoOverview | null>(initialTeamOverview ?? null);
+  const teamOverviewRef = useRef<TeamTodoOverview | null>(initialTeamOverview ?? null);
+  const onTeamOverviewChangeRef = useRef(onTeamOverviewChange);
+  useEffect(() => { onTeamOverviewChangeRef.current = onTeamOverviewChange; }, [onTeamOverviewChange]);
   const [teamLoading, setTeamLoading] = useState(!initialTeamOverview);
   const [teamUpdatedAt, setTeamUpdatedAt] = useState<string | undefined>(undefined);
   const [teamErrorStatus, setTeamErrorStatus] = useState<number>();
@@ -158,6 +175,12 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
   const [creating, setCreating] = useState(false);
   const [reassignTodoId, setReassignTodoId] = useState<string | null>(null);
   const [reassignTarget, setReassignTarget] = useState('');
+  const createDialogRef = useModalDialog<HTMLFormElement>(createOpen, () => { if (!creating) setCreateOpen(false); }, { busy: creating });
+  const reassignDialogRef = useModalDialog<HTMLFormElement>(Boolean(reassignTodoId), () => {
+    if (mutatingId) return;
+    setReassignTodoId(null);
+    setReassignTarget('');
+  }, { busy: Boolean(mutatingId) });
 
   const invalidateCreateRetry = () => {
     if (!createRequestRef.current) return;
@@ -168,27 +191,39 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
   const caseMap = useMemo(() => new Map(cases.map((item) => [item.id, item.name])), [cases]);
   const today = dashboardData?.today || toIsoDate(new Date());
 
-  const loadTeamOverview = useCallback(async (options?: { preserveConflicts?: boolean }) => {
+  const loadTeamOverview = useCallback(async (options?: { preserveConflicts?: boolean }): Promise<boolean> => {
     const token = overviewGuard.current.beginRead();
     setTeamLoading(true);
     try {
       const overview = await api.getTeamTodoOverview();
-      if (!overviewGuard.current.isCurrent(token)) return;
+      if (!overviewGuard.current.isCurrent(token)) return false;
+      teamOverviewRef.current = overview;
       setTeamOverview(overview);
-      setTeamUpdatedAt(new Date().toISOString());
+      const updatedAt = new Date().toISOString();
+      setTeamUpdatedAt(updatedAt);
       setReadError('');
       setTeamErrorStatus(undefined);
       if (!options?.preserveConflicts) setLocalConflictIds(new Set());
+      onTeamOverviewChangeRef.current?.(overview, { updatedAt, error: '', errorStatus: undefined });
+      return true;
     } catch (err) {
       if (overviewGuard.current.isCurrent(token)) {
         const status = err instanceof ApiError ? err.status : undefined;
         if (status === 401 || status === 403) {
           setTeamOverview(null);
+          teamOverviewRef.current = null;
           setTeamUpdatedAt(undefined);
         }
         setTeamErrorStatus(status);
-        setReadError(err instanceof Error ? err.message : String(err));
+        const message = err instanceof Error ? err.message : String(err);
+        setReadError(message);
+        onTeamOverviewChangeRef.current?.(status === 401 || status === 403 ? null : teamOverviewRef.current, {
+          ...(status === 401 || status === 403 ? { updatedAt: '' } : {}),
+          error: message,
+          errorStatus: status
+        });
       }
+      return false;
     } finally {
       if (overviewGuard.current.isCurrent(token)) setTeamLoading(false);
     }
@@ -205,9 +240,19 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
     };
   }, [loadTeamOverview]);
 
-  const refreshAll = useCallback(async (options?: { preserveConflicts?: boolean }) => {
-    await Promise.all([onRefreshDashboard(), loadTeamOverview(options)]);
+  const refreshAll = useCallback(async (options?: { preserveConflicts?: boolean }): Promise<boolean> => {
+    const [dashboard, team] = await Promise.allSettled([
+      onRefreshDashboard(),
+      loadTeamOverview(options)
+    ]);
+    const dashboardOk = dashboard.status === 'fulfilled' && dashboard.value !== false;
+    const teamOk = team.status === 'fulfilled' && team.value !== false;
+    return dashboardOk && teamOk;
   }, [onRefreshDashboard, loadTeamOverview]);
+  const refreshAllStrict = useCallback(async (options?: { preserveConflicts?: boolean }): Promise<void> => {
+    const ok = await refreshAll(options);
+    if (!ok) throw new Error('列表刷新失败，请重读清单核对');
+  }, [refreshAll]);
   const refreshAllRef = useRef(refreshAll);
   useEffect(() => {
     refreshAllRef.current = refreshAll;
@@ -217,7 +262,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
   // 监听只在挂载/卸载时注册与移除，内部用 inflight 防止同一事件并发重复请求。
   useEffect(() => {
     let disposed = false;
-    let inflight: Promise<void> | null = null;
+    let inflight: Promise<unknown> | null = null;
     const unsubscribe = subscribeTeamTodoSettingsChanged(() => {
       if (disposed || inflight) return;
       inflight = refreshAllRef.current({ preserveConflicts: true }).finally(() => { inflight = null; });
@@ -288,8 +333,21 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
       .filter((item) => item.eventDate >= today && item.eventDate <= limit && isKeyMilestone(item))
       .slice(0, 3);
   }, [allDeadlines, today]);
+  const keyMilestoneEmptyMessage = useMemo(() => {
+    if (canAssertScheduleEmpty(sources, [], false, ['local', 'shared'])) {
+      return '未来 30 天内暂无已登记的开庭或保全关键节点';
+    }
+    const states = [sources.local.state, sources.shared.state];
+    if (states.some((state) => state === 'idle' || state === 'loading')) {
+      return '正在读取开庭与保全节点来源，暂不能确认未来 30 天内有无关键节点';
+    }
+    return '部分节点来源未读取，暂不能确认未来 30 天内有无关键节点';
+  }, [sources]);
 
   const standaloneTodos = sources.standalone.state === 'forbidden' ? [] : dashboardData?.standaloneTodos || [];
+  const actionStandalone = actionStandaloneId
+    ? standaloneTodos.find((todo) => todo.id === actionStandaloneId) || null
+    : null;
   const emptyMessage = (entries: ScheduleEntry[]) => {
     const keys: ScheduleSourceKey[] | undefined = typeFilter === 'team'
       ? ['team']
@@ -298,7 +356,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
   };
 
   const groupedTeam = useMemo(() => {
-    if (!teamOverview) return { columns: [], emptyCount: 0, unassigned: [] as TeamTodoItem[] };
+    if (!teamOverview) return { columns: [], allColumns: [], emptyCount: 0, hiddenCount: 0, canToggleEmpty: false, unassigned: [] as TeamTodoItem[] };
     const deduped = groupTeamTodosByAssignee(teamOverview.activeItems, teamOverview.members)
       .filter((column) => teamTodoColumnKey(column).trim())
       .sort((a, b) => b.items.length - a.items.length
@@ -315,10 +373,14 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
     const emptyCount = deduped.length - nonEmpty.length;
     const unassigned = teamOverview.activeItems.filter((item) => !item.assignee?.trim());
     const visibleCols = showEmptyLanes || deduped.length <= 4 ? deduped : (nonEmpty.length > 0 ? nonEmpty : deduped.slice(0, 3));
+    const hiddenCount = deduped.length - visibleCols.length;
     return {
       columns: visibleCols,
       allColumns: deduped,
       emptyCount,
+      hiddenCount,
+      // 小团队（≤4 人）默认全显：两种状态一致时隐藏无效开关，不宣称已折叠。
+      canToggleEmpty: deduped.length > 4 && emptyCount > 0,
       unassigned
     };
   }, [teamOverview, showEmptyLanes, typeFilter, scheduleProjection]);
@@ -331,7 +393,13 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
   function acceptUpdated(updated: TeamTodoItem) {
     overviewGuard.current.invalidateReads();
     setTeamLoading(false);
-    setTeamOverview((previous) => previous ? applyTeamTodoMutation(previous, updated) : previous);
+    const previous = teamOverviewRef.current;
+    const next = previous ? applyTeamTodoMutation(previous, updated) : previous;
+    teamOverviewRef.current = next;
+    setTeamOverview(next);
+    if (next) {
+      onTeamOverviewChangeRef.current?.(next, { updatedAt: new Date().toISOString(), error: '', errorStatus: undefined });
+    }
     setLocalConflictIds((previous) => {
       const next = new Set(previous);
       if (updated.status === 'conflict') next.add(updated.todoId);
@@ -547,7 +615,12 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
   };
 
   const openScheduleEntry = (entry: ScheduleEntry) => {
-    if (entry.standalone) { setActionStandalone(entry.standalone); return; }
+    if (entry.standalone) {
+      setStandaloneDetailError('');
+      setActionStandaloneId(entry.standalone.id);
+      return;
+    }
+    if (entry.source === 'team') { onOpenTeamTodosModal(); return; }
     if (entry.caseId) onEnterCase(entry.caseId, 'deadlines', entry.deadline?.id);
   };
 
@@ -555,7 +628,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
     <button
       key={entry.id}
       type="button"
-      disabled={!entry.caseId && !entry.standalone}
+      disabled={!entry.caseId && !entry.standalone && entry.source !== 'team'}
       onClick={() => openScheduleEntry(entry)}
       className="flex w-full items-start justify-between gap-2 rounded border border-slate-200 bg-white px-2 py-1.5 text-left text-[11.5px] hover:border-[#d9aab7] cursor-pointer disabled:cursor-default"
     >
@@ -715,7 +788,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
             <div className="text-[11px] text-slate-400">未来 30 天内 · 团队任务见下方排期</div>
           </div>
           {keyMilestones.length === 0 ? (
-            <div className="text-xs text-slate-400">{emptyMessage([])}</div>
+            <div className="text-xs text-slate-400">{keyMilestoneEmptyMessage}</div>
           ) : (
             <div className="grid flex-1 grid-cols-1 gap-4 md:grid-cols-3">
               {keyMilestones.map((item) => {
@@ -750,9 +823,13 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
           <section className="space-y-3">
             {teamOverview?.configured && (groupedTeam.columns.length > 0 || groupedTeam.unassigned.length > 0 || standaloneTodos.length > 0) ? (
               <>
-                {groupedTeam.emptyCount > 0 && (
+                {groupedTeam.canToggleEmpty && (
                   <div className="flex items-center justify-end gap-2 text-xs text-slate-500">
-                    <span>已自动折叠 {groupedTeam.emptyCount} 个暂无任务的成员列</span>
+                    <span>
+                      {groupedTeam.hiddenCount > 0
+                        ? `已自动折叠 ${groupedTeam.hiddenCount} 个暂无任务的成员列`
+                        : `已展开全部 ${groupedTeam.allColumns.length} 个成员列`}
+                    </span>
                     <button
                       type="button"
                       onClick={() => setShowEmptyLanes((prev) => !prev)}
@@ -958,7 +1035,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                       <p className="text-[13px] font-medium text-[#17243a]">{todo.title}</p>
                       {todo.notes && <p className="line-clamp-2 text-[11.5px] text-slate-500">{todo.notes}</p>}
                       <div className="border-t border-[#f4ebd8] pt-2 text-[11.5px]">
-                        <StandaloneTodoActions todo={todo} onChanged={() => refreshAll({ preserveConflicts: true })} onRefresh={() => refreshAll({ preserveConflicts: true })} onOpenDocument={todo.source === 'intake' && todo.sourceIntakeId ? onOpenTodoDocument : undefined} onError={setOperationError} />
+                        <StandaloneTodoActions todo={todo} onChanged={() => refreshAllStrict({ preserveConflicts: true })} onRefresh={() => refreshAllStrict({ preserveConflicts: true })} onOpenDocument={todo.source === 'intake' && todo.sourceIntakeId ? onOpenTodoDocument : undefined} onError={setOperationError} />
                         {todo.source === 'intake' && todo.sourceIntakeId && (
                           <button type="button" onClick={() => onOpenTodoDocument(todo)} className="mt-1 font-medium text-[#9f1e3a] hover:underline cursor-pointer">
                             查看原件并归档
@@ -1062,7 +1139,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                       <div key={todo.id} className="rounded-xl border border-[#ebdcb8] bg-white p-3.5 space-y-2">
                         <div className="text-[13px] font-medium text-[#17243a]">{todo.title}</div>
                         <div className="text-[11.5px] text-slate-400">{todo.eventDate}</div>
-                        <StandaloneTodoActions todo={todo} onChanged={() => refreshAll({ preserveConflicts: true })} onRefresh={() => refreshAll({ preserveConflicts: true })} onOpenDocument={todo.source === 'intake' && todo.sourceIntakeId ? onOpenTodoDocument : undefined} onError={setOperationError} />
+                        <StandaloneTodoActions todo={todo} onChanged={() => refreshAllStrict({ preserveConflicts: true })} onRefresh={() => refreshAllStrict({ preserveConflicts: true })} onOpenDocument={todo.source === 'intake' && todo.sourceIntakeId ? onOpenTodoDocument : undefined} onError={setOperationError} />
                         {todo.source === 'intake' && todo.sourceIntakeId && (
                           <button type="button" onClick={() => onOpenTodoDocument(todo)} className="text-[11.5px] font-medium text-[#9f1e3a] hover:underline cursor-pointer">
                             查看原件并归档
@@ -1169,8 +1246,8 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                           <button
                             key={entry.id}
                             type="button"
-                            disabled={!entry.caseId && !entry.standalone}
-                            onClick={() => (entry.caseId || entry.standalone ? openScheduleEntry(entry) : setSelectedDay(cell.iso))}
+                            disabled={!entry.caseId && !entry.standalone && entry.source !== 'team'}
+                            onClick={() => (entry.caseId || entry.standalone || entry.source === 'team' ? openScheduleEntry(entry) : setSelectedDay(cell.iso))}
                             className="block w-full truncate rounded bg-[#f9edf0] px-1.5 py-0.5 text-left text-[10.5px] font-medium text-[#9f1e3a] hover:bg-[#f4e1e6] cursor-pointer disabled:cursor-default"
                           >
                             {entry.time || '待定'} · {entry.kindLabel} · {entry.title}
@@ -1203,10 +1280,10 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
       {/* 新增任务弹窗 */}
       {createOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4 backdrop-blur-[1px]">
-          <form onSubmit={(e) => void handleCreateTodo(e)} className="w-full max-w-md rounded-xl border border-[#dfe4eb] bg-white p-5 shadow-xl space-y-4">
+          <form ref={createDialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="新增任务" onSubmit={(e) => void handleCreateTodo(e)} className="w-full max-w-md rounded-xl border border-[#dfe4eb] bg-white p-5 shadow-xl space-y-4 outline-none">
             <div className="flex items-center justify-between">
               <h2 className="text-[15px] font-semibold text-[#17243a]">新增任务</h2>
-              <button type="button" onClick={() => setCreateOpen(false)} className="rounded p-1 text-slate-400 hover:bg-slate-100 cursor-pointer"><X className="h-4 w-4" /></button>
+              <button type="button" aria-label="关闭新增任务弹窗" onClick={() => { if (!creating) setCreateOpen(false); }} className="rounded p-1 text-slate-400 hover:bg-slate-100 cursor-pointer"><X className="h-4 w-4" /></button>
             </div>
             <label className="block space-y-1 text-xs text-slate-600">
               <span>任务内容</span>
@@ -1262,13 +1339,18 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
         return (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4 backdrop-blur-[1px]">
             <form
+              ref={reassignDialogRef}
+              tabIndex={-1}
+              role="dialog"
+              aria-modal="true"
+              aria-label="改派任务"
               onSubmit={async (e) => {
                 e.preventDefault();
                 if (!reassignTarget) return;
                 const ok = await handleReassignTodo(todo, reassignTarget);
                 if (ok) { setReassignTodoId(null); setReassignTarget(''); }
               }}
-              className="w-full max-w-sm rounded-xl border border-[#dfe4eb] bg-white p-5 shadow-xl space-y-4"
+              className="w-full max-w-sm rounded-xl border border-[#dfe4eb] bg-white p-5 shadow-xl space-y-4 outline-none"
             >
               <div className="flex items-center justify-between">
                 <h2 className="text-[15px] font-semibold text-[#17243a]">改派任务</h2>
@@ -1292,11 +1374,37 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
           </div>
         );
       })()}
-      {actionStandalone && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4" role="dialog" aria-modal="true" aria-label={`未立项待办：${actionStandalone.title}`}>
-          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-xl">
-            <div className="mb-3 flex items-center justify-between"><div><h2 className="text-sm font-semibold">{actionStandalone.title}</h2><p className="mt-1 text-xs text-slate-500">未立项 · {actionStandalone.eventDate} {actionStandalone.eventTime || '时间待定'}</p></div><button type="button" aria-label="关闭未立项详情" onClick={() => setActionStandalone(null)} className="cursor-pointer p-1 text-slate-400"><X className="h-4 w-4" /></button></div>
-            <StandaloneTodoActions todo={actionStandalone} onChanged={async () => { await refreshAll({ preserveConflicts: true }); setActionStandalone(null); }} onRefresh={() => refreshAll({ preserveConflicts: true })} onOpenDocument={actionStandalone.source === 'intake' && actionStandalone.sourceIntakeId ? onOpenTodoDocument : undefined} onError={setOperationError} />
+      {actionStandaloneId && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4" role="dialog" aria-modal="true" aria-label={actionStandalone ? `未立项待办：${actionStandalone.title}` : '未立项待办已变化'}>
+          <div ref={actionDialogRef} tabIndex={-1} className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-xl outline-none">
+            {actionStandalone ? (
+              <>
+                <div className="mb-3 flex items-center justify-between"><div><h2 className="text-sm font-semibold">{actionStandalone.title}</h2><p className="mt-1 text-xs text-slate-500">未立项 · {actionStandalone.eventDate} {actionStandalone.eventTime || '时间待定'}</p></div><button type="button" aria-label="关闭未立项详情" onClick={() => { setActionStandaloneId(null); setStandaloneDetailError(''); }} className="cursor-pointer p-1 text-slate-400"><X className="h-4 w-4" /></button></div>
+                {standaloneDetailError && <p role="alert" className="mb-3 rounded-md bg-rose-50 p-2.5 text-xs leading-5 text-rose-700">{standaloneDetailError}</p>}
+                <StandaloneTodoActions
+                  todo={actionStandalone}
+                  onChanged={async () => {
+                    await refreshAllStrict({ preserveConflicts: true });
+                    setActionStandaloneId(null);
+                    setStandaloneDetailError('');
+                  }}
+                  onRefresh={() => refreshAllStrict({ preserveConflicts: true })}
+                  onOpenDocument={actionStandalone.source === 'intake' && actionStandalone.sourceIntakeId ? onOpenTodoDocument : undefined}
+                  onError={setStandaloneDetailError}
+                  onBusyChange={setStandaloneActionBusy}
+                />
+              </>
+            ) : (
+              <>
+                <h2 className="text-sm font-semibold">未立项事项已变化</h2>
+                <p role="alert" className="mt-2 rounded-md bg-amber-50 p-2.5 text-xs leading-5 text-amber-900">该未立项事项已不存在、已办结或当前无权查看；已保留刷新入口，请重读清单核对。</p>
+                {standaloneDetailError && <p role="alert" className="mt-2 rounded-md bg-rose-50 p-2.5 text-xs leading-5 text-rose-700">{standaloneDetailError}</p>}
+                <div className="mt-3 flex justify-end gap-2">
+                  <button type="button" onClick={() => { setActionStandaloneId(null); setStandaloneDetailError(''); }} className="btn-secondary px-3 py-1.5 text-xs cursor-pointer">关闭</button>
+                  <button type="button" onClick={() => void refreshAllStrict({ preserveConflicts: true }).catch((error) => setStandaloneDetailError(error instanceof Error ? error.message : String(error)))} className="brand-primary px-3 py-1.5 text-xs font-medium text-white cursor-pointer">重读清单</button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}

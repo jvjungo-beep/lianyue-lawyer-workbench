@@ -14,7 +14,7 @@ interface TaskStoreState {
 }
 
 export function createTaskStore(deps: {
-  loadOverview: (bucket?: string, cursor?: string) => Promise<TaskOverview>;
+  loadOverview: (bucket?: string, cursor?: string, limit?: number) => Promise<TaskOverview>;
   now?: () => number;
 }) {
   let state: TaskStoreState = {
@@ -28,6 +28,9 @@ export function createTaskStore(deps: {
   let visible: (() => boolean) | undefined;
   const pending = new Map<string, ReturnType<typeof setTimeout>>();
   const listeners = new Set<() => void>();
+  /** 用户已展开的页数（每页 50 条）；轮询时按该深度取足已读范围，不缩回首屏。 */
+  const PAGE_SIZE = 50;
+  const pageCountByBucket: Record<string, number> = {};
   const update = (patch: Partial<TaskStoreState>) => {
     state = { ...state, ...patch };
     listeners.forEach(listener => listener());
@@ -56,16 +59,51 @@ export function createTaskStore(deps: {
     update({ readStateByBucket: { ...state.readStateByBucket, [bucket]: read },
       readState: beginRead(state.readState, seq), ...(primary() ? { slow: false } : {}) });
     try {
-      const response = await deps.loadOverview(bucket, cursor);
-      if (!latest()) return;
-      if (!response?.counts || !Array.isArray(response.items) || !response.asOf) throw new Error('任务快照无效');
+      const validate = (response: TaskOverview | undefined) => {
+        if (!response?.counts || !Array.isArray(response.items) || !response.asOf) throw new Error('任务快照无效');
+        return response;
+      };
       const previous = new Map((state.itemsByBucket[bucket] || []).map(item => [item.id, item]));
-      const merged = cursor ? new Map(previous) : new Map<string, TaskRunRecord>();
-      for (const item of response.items) {
-        const old = previous.get(item.id);
-        merged.set(item.id, old && (old.revision || 0) > (item.revision || 0) ? old : item);
+      let response: TaskOverview;
+      if (cursor) {
+        const loaded = validate(await deps.loadOverview(bucket, cursor));
+        if (!latest()) return;
+        const merged = new Map(previous);
+        for (const item of loaded.items) {
+          const old = previous.get(item.id);
+          merged.set(item.id, old && (old.revision || 0) > (item.revision || 0) ? old : item);
+        }
+        response = { ...loaded, items: [...merged.values()] };
+        pageCountByBucket[bucket] = Math.max(1, pageCountByBucket[bucket] || 1) + 1;
+      } else {
+        const targetPages = Math.max(1, pageCountByBucket[bucket] || 1);
+        const initialLimit = Math.min(100, targetPages * PAGE_SIZE);
+        let current = validate(await deps.loadOverview(bucket, undefined, initialLimit));
+        if (!latest()) return;
+        const merged = new Map<string, TaskRunRecord>();
+        const addItems = (items: TaskRunRecord[]) => {
+          for (const item of items) {
+            const old = merged.get(item.id);
+            if (!old || (item.revision || 0) >= (old.revision || 0)) merged.set(item.id, item);
+          }
+        };
+        addItems(current.items);
+        let last = current;
+        let fetchedPageUnits = Math.ceil(initialLimit / PAGE_SIZE);
+        let nextCursor = current.nextCursor;
+        while (nextCursor && fetchedPageUnits < targetPages) {
+          if (!latest()) return;
+          const remainingLimit = Math.min(100, (targetPages - fetchedPageUnits) * PAGE_SIZE);
+          const next = validate(await deps.loadOverview(bucket, nextCursor, remainingLimit));
+          if (!latest()) return;
+          addItems(next.items);
+          last = next;
+          fetchedPageUnits += Math.ceil(remainingLimit / PAGE_SIZE);
+          nextCursor = next.nextCursor;
+        }
+        response = { ...last, items: [...merged.values()] };
       }
-      const overview = { ...response, items: [...merged.values()] };
+      const overview = response;
       const result = succeedRead(read, seq, overview, overview.asOf, overview.missingSources);
       if (primary()) failures = 0;
       update({
@@ -81,6 +119,7 @@ export function createTaskStore(deps: {
       if (failed.phase === 'forbidden') {
         pending.forEach(clearTimeout);
         pending.clear();
+        for (const key of Object.keys(pageCountByBucket)) delete pageCountByBucket[key];
         update({ overview: undefined, counts: undefined, itemsByBucket: {}, readState: failed, slow: false, readStateByBucket: { [bucket]: failed } });
       } else {
         update({ readStateByBucket: { ...state.readStateByBucket, [bucket]: failed },

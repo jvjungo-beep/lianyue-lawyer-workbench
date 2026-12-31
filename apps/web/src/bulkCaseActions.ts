@@ -1,4 +1,15 @@
-import type { CaseWorkStatus } from '@litigation/shared';
+import type { CaseBusinessCategory, CaseWorkStatus } from '@litigation/shared';
+import type { MainCaseListStatus } from './mainCaseList';
+
+/** 查看案件前暂存在当前 App 实例内的批量选择快照（不落盘、不含确认状态）。 */
+export interface BulkCaseViewSnapshot {
+  manageMode: boolean;
+  selectedIds: string[];
+  search: string;
+  status: MainCaseListStatus;
+  category: 'all' | CaseBusinessCategory;
+  attorneyQuery: string;
+}
 
 export interface BulkUpdateCaseWorkStatusResult {
   ok: true;
