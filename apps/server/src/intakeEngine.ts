@@ -21,9 +21,14 @@ import {
   type IntakeGuidanceRequest,
   type IntakeGuidanceResponse,
   type IntakeGuidanceUpdate,
+  type IntakeClearFailedItem,
+  type IntakeClearPreservedItem,
+  type IntakeClearResult,
   type IntakeCommitStep,
+  type IntakeStagedGovernance,
   type IntakeStagedItem,
   type IntakeStageResult,
+  type IntakeStagingSnapshot,
   type SmsIntakeResponse,
   type SuggestedNewCaseInfo
 } from '@litigation/shared';
@@ -51,7 +56,7 @@ import {
 import { parseDocumentForUse } from './documentAccess.js';
 import { findDuplicateDocumentOnDisk, getUniqueCaseFilePath, listCaseDirectories } from './caseFiles.js';
 import { extractPreservationExpiries } from './preservationCandidate.js';
-import { createStandaloneTodo, completeStandaloneTodoByOperationId, completeStandaloneTodosBySourceIntakeId } from './standaloneTodoService.js';
+import { createStandaloneTodo, completeStandaloneTodoByOperationId, completeStandaloneTodosBySourceIntakeId, listStandaloneTodos } from './standaloneTodoService.js';
 import { downloadZxfwDocuments, extractDeliveryLink, type SmsDownloadedFile } from './smsDelivery.js';
 import {
   caseNamePartyTokens,
@@ -1891,30 +1896,275 @@ export async function retryIntakeCommitStep(
   });
 }
 
-export function discardIntakeItem(intakeId: string): void {
-  if (!isValidIntakeId(intakeId)) {
-    throw Object.assign(new Error('无效的暂存项编号'), { statusCode: 400 });
-  }
-  if (intakeCommitsInProgress.has(intakeId)) {
-    throw Object.assign(new Error('该暂存项正在归档，请等待当前操作完成'), { statusCode: 409 });
-  }
-  const stagingRoot = getStagingRoot();
-  const itemDir = path.resolve(stagingRoot, intakeId);
-  if (itemDir.startsWith(stagingRoot + path.sep) && fs.existsSync(itemDir)) {
-    fs.rmSync(itemDir, { recursive: true, force: true });
-  }
+interface IntakeDependencyInfo {
+  pendingTodos: Array<{ id: string; title: string }>;
+  pendingOperations: number;
 }
 
-export function clearIntakeItems(): { cleared: number } {
+function visibleStagedEntries(): LoadedStagedBundle[] {
   const stagingRoot = getStagingRoot();
-  let cleared = 0;
-  for (const entry of fs.readdirSync(stagingRoot, { withFileTypes: true })) {
-    if (!entry.isDirectory() || !isValidIntakeId(entry.name)) continue;
-    if (intakeCommitsInProgress.has(entry.name)) continue;
-    fs.rmSync(path.join(stagingRoot, entry.name), { recursive: true, force: true });
-    cleared += 1;
+  const ids = fs.readdirSync(stagingRoot, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && entry.name.startsWith('intake_'))
+    .map((entry) => entry.name);
+  return loadStagedBundles(ids).filter(stagedOriginalPath);
+}
+
+function stagedEntryVersion(entry: LoadedStagedBundle): string {
+  let rawSize: number | null = null;
+  let rawMtimeMs: number | null = null;
+  let bundleMtimeMs: number | null = null;
+  try {
+    const rawPath = stagedOriginalPath(entry);
+    if (rawPath) {
+      const stat = fs.statSync(rawPath);
+      rawSize = stat.size;
+      rawMtimeMs = stat.mtimeMs;
+    }
+  } catch { /* identity fields below still produce a stable version */ }
+  try {
+    bundleMtimeMs = fs.statSync(path.join(entry.itemDir, 'bundle.json')).mtimeMs;
+  } catch { /* ignore */ }
+  return crypto.createHash('sha256').update(JSON.stringify([
+    entry.intakeId,
+    entry.bundle.sha256 || '',
+    entry.bundle.item?.status || '',
+    entry.bundle.item?.contentDigest || '',
+    entry.bundle.item?.operationId || '',
+    rawSize,
+    rawMtimeMs,
+    bundleMtimeMs
+  ])).digest('hex').slice(0, 24);
+}
+
+/** 关联检查必须失败即拦截：库不可读时不能把「查不清」当成「没有关联」。 */
+function loadIntakeDependencyIndex(): Map<string, IntakeDependencyInfo> {
+  let todos: ReturnType<typeof listStandaloneTodos>;
+  let pendingOperations: ReturnType<typeof listPendingIntakeCommitOperations>;
+  try {
+    todos = listStandaloneTodos('all');
+    pendingOperations = listPendingIntakeCommitOperations();
+  } catch {
+    throw Object.assign(new Error('暂时无法核实暂存材料关联的待办与归档操作，请稍后重试'), {
+      statusCode: 503,
+      code: 'INTAKE_DEPENDENCY_UNAVAILABLE'
+    });
   }
-  return { cleared };
+  const map = new Map<string, IntakeDependencyInfo>();
+  const ensure = (intakeId: string) => {
+    let entry = map.get(intakeId);
+    if (!entry) {
+      entry = { pendingTodos: [], pendingOperations: 0 };
+      map.set(intakeId, entry);
+    }
+    return entry;
+  };
+  for (const todo of todos) {
+    if (todo.source !== 'intake' || !todo.sourceIntakeId || todo.status !== 'pending') continue;
+    ensure(todo.sourceIntakeId).pendingTodos.push({ id: todo.id, title: todo.title });
+  }
+  for (const operation of pendingOperations) {
+    if (!operation.intakeId) continue;
+    ensure(operation.intakeId).pendingOperations += 1;
+  }
+  return map;
+}
+
+function buildIntakeStagingSnapshot(precomputed?: {
+  entries?: LoadedStagedBundle[];
+  dependencyIndex?: Map<string, IntakeDependencyInfo>;
+}): {
+  snapshot: IntakeStagingSnapshot;
+  entries: LoadedStagedBundle[];
+  dependencyIndex: Map<string, IntakeDependencyInfo>;
+} {
+  const entries = precomputed?.entries ?? visibleStagedEntries();
+  const dependencyIndex = precomputed?.dependencyIndex ?? loadIntakeDependencyIndex();
+  const items: IntakeStagedGovernance[] = entries.map((entry) => {
+    const item = entry.bundle.item;
+    const dependency = dependencyIndex.get(entry.intakeId);
+    const linkedPendingTodoCount = dependency?.pendingTodos.length ?? 0;
+    const pendingCommitOperationCount = dependency?.pendingOperations ?? 0;
+    const reasons: string[] = [];
+    if (linkedPendingTodoCount > 0) {
+      reasons.push(`该材料仍关联 ${linkedPendingTodoCount} 条未立项待办，请先归档或处理待办后再移除`);
+    }
+    if (pendingCommitOperationCount > 0) {
+      reasons.push(`该材料仍有 ${pendingCommitOperationCount} 项待补办或待核实的归档操作，请先处理后再移除`);
+    }
+    return {
+      intakeId: entry.intakeId,
+      version: stagedEntryVersion(entry),
+      originalFileName: item.originalFileName,
+      sizeBytes: item.sizeBytes,
+      status: item.status,
+      linkedPendingTodoCount,
+      linkedPendingTodoTitles: (dependency?.pendingTodos ?? []).map((todo) => todo.title).slice(0, 5),
+      pendingCommitOperationCount,
+      blocked: reasons.length > 0,
+      ...(reasons.length ? { blockReason: reasons.join('；') } : {})
+    };
+  });
+  const token = crypto.createHash('sha256')
+    .update(items.map((item) => `${item.intakeId}:${item.version}`).sort().join('|'))
+    .digest('hex')
+    .slice(0, 32);
+  return { snapshot: { token, items }, entries, dependencyIndex };
+}
+
+/** 收件箱列表的权威清理快照：稳定 ID、内容版本、关联影响与整体令牌。 */
+export function getIntakeStagingSnapshot(): IntakeStagingSnapshot {
+  return buildIntakeStagingSnapshot().snapshot;
+}
+
+export function discardIntakeItem(
+  intakeId: string,
+  options: { expectedVersion?: string; requireVersion?: boolean } = {}
+): { snapshot: IntakeStagingSnapshot } {
+  if (!isValidIntakeId(intakeId)) {
+    throw Object.assign(new Error('无效的暂存项编号'), { statusCode: 400, code: 'INVALID_INTAKE_ID' });
+  }
+  if (intakeCommitsInProgress.has(intakeId)) {
+    throw Object.assign(new Error('该暂存项正在归档，请等待当前操作完成'), {
+      statusCode: 409,
+      code: 'INTAKE_COMMIT_IN_PROGRESS'
+    });
+  }
+  const { snapshot, entries } = buildIntakeStagingSnapshot();
+  const governance = snapshot.items.find((item) => item.intakeId === intakeId);
+  if (!governance) {
+    const stagingRoot = getStagingRoot();
+    const itemDir = path.resolve(stagingRoot, intakeId);
+    // 直接调用方（归档成功后的清理）对已不在暂存区的项保持幂等；路由层凭版本确认时必须明确 404。
+    if (!options.requireVersion && !(itemDir.startsWith(stagingRoot + path.sep) && fs.existsSync(itemDir))) {
+      return { snapshot };
+    }
+    throw Object.assign(new Error('暂存材料已过期或已被处理，请刷新收件箱'), {
+      statusCode: 404,
+      code: 'INTAKE_NOT_FOUND'
+    });
+  }
+  if (options.requireVersion && (!options.expectedVersion || options.expectedVersion !== governance.version)) {
+    throw Object.assign(new Error('暂存材料内容已变化，请刷新收件箱后重新确认移除'), {
+      statusCode: 409,
+      code: 'INTAKE_STAGING_CHANGED',
+      snapshot
+    });
+  }
+  if (governance.blocked) {
+    throw Object.assign(new Error(governance.blockReason || '暂存材料仍有关联的未结待办或待处理归档操作，不能移除'), {
+      statusCode: 409,
+      code: governance.linkedPendingTodoCount > 0 ? 'INTAKE_LINKED_TODO' : 'INTAKE_PENDING_OPERATION',
+      governance,
+      snapshot
+    });
+  }
+  const entry = entries.find((candidate) => candidate.intakeId === intakeId);
+  if (!entry) {
+    throw Object.assign(new Error('暂存材料已过期或已被处理，请刷新收件箱'), {
+      statusCode: 404,
+      code: 'INTAKE_NOT_FOUND'
+    });
+  }
+  try {
+    fs.rmSync(entry.itemDir, { recursive: true, force: true });
+  } catch {
+    throw Object.assign(new Error('移除暂存材料失败，请检查本机磁盘权限或稍后重试'), {
+      statusCode: 500,
+      code: 'INTAKE_DISCARD_FAILED'
+    });
+  }
+  const refreshed = buildIntakeStagingSnapshot();
+  return { snapshot: refreshed.snapshot };
+}
+
+export function clearIntakeItems(input: {
+  snapshotToken?: string;
+  items?: Array<{ intakeId?: string; version?: string }>;
+}): IntakeClearResult {
+  if (
+    !input ||
+    typeof input.snapshotToken !== 'string' ||
+    !input.snapshotToken ||
+    !Array.isArray(input.items)
+  ) {
+    throw Object.assign(new Error('清空收件箱需要提交已核对的暂存清单，请刷新收件箱后重试'), {
+      statusCode: 409,
+      code: 'INTAKE_SCOPE_REQUIRED'
+    });
+  }
+  const submitted = new Map<string, string>();
+  for (const raw of input.items) {
+    const intakeId = typeof raw?.intakeId === 'string' ? raw.intakeId : '';
+    const version = typeof raw?.version === 'string' ? raw.version : '';
+    if (!isValidIntakeId(intakeId) || !version || submitted.has(intakeId)) {
+      throw Object.assign(new Error('清空收件箱的暂存清单无效，请刷新收件箱后重试'), {
+        statusCode: 400,
+        code: 'INVALID_INTAKE_SCOPE'
+      });
+    }
+    submitted.set(intakeId, version);
+  }
+  const { snapshot, entries } = buildIntakeStagingSnapshot();
+  const currentIds = new Set(snapshot.items.map((item) => item.intakeId));
+  const sameSet = submitted.size === currentIds.size &&
+    [...submitted.keys()].every((intakeId) => currentIds.has(intakeId));
+  const sameVersions = sameSet &&
+    snapshot.items.every((item) => submitted.get(item.intakeId) === item.version);
+  if (input.snapshotToken !== snapshot.token || !sameSet || !sameVersions) {
+    throw Object.assign(new Error('收件箱暂存内容已变化，已取消清空，请重新核对后再确认'), {
+      statusCode: 409,
+      code: 'INTAKE_STAGING_CHANGED',
+      snapshot
+    });
+  }
+  const clearedIds: string[] = [];
+  const preserved: IntakeClearPreservedItem[] = [];
+  const failed: IntakeClearFailedItem[] = [];
+  for (const governance of snapshot.items) {
+    const entry = entries.find((candidate) => candidate.intakeId === governance.intakeId);
+    if (!entry) continue;
+    if (intakeCommitsInProgress.has(governance.intakeId)) {
+      preserved.push({
+        intakeId: governance.intakeId,
+        originalFileName: governance.originalFileName,
+        code: 'INTAKE_COMMIT_IN_PROGRESS',
+        reason: '该暂存项正在归档，已保留，请等待当前操作完成',
+        linkedPendingTodoCount: governance.linkedPendingTodoCount,
+        pendingCommitOperationCount: governance.pendingCommitOperationCount
+      });
+      continue;
+    }
+    if (governance.blocked) {
+      preserved.push({
+        intakeId: governance.intakeId,
+        originalFileName: governance.originalFileName,
+        code: governance.linkedPendingTodoCount > 0 ? 'INTAKE_LINKED_TODO' : 'INTAKE_PENDING_OPERATION',
+        reason: governance.blockReason || '暂存材料仍有关联的未结待办或待处理归档操作，已保留',
+        linkedPendingTodoCount: governance.linkedPendingTodoCount,
+        pendingCommitOperationCount: governance.pendingCommitOperationCount
+      });
+      continue;
+    }
+    try {
+      fs.rmSync(entry.itemDir, { recursive: true, force: true });
+      clearedIds.push(governance.intakeId);
+    } catch {
+      failed.push({
+        intakeId: governance.intakeId,
+        originalFileName: governance.originalFileName,
+        error: '移除失败，请检查本机磁盘权限或稍后重试'
+      });
+    }
+  }
+  const refreshed = buildIntakeStagingSnapshot();
+  return {
+    ok: true,
+    cleared: clearedIds.length,
+    clearedIds,
+    preserved,
+    failed,
+    snapshot: refreshed.snapshot
+  };
 }
 
 // ---------------------------------------------------------------------------

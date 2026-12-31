@@ -47,6 +47,7 @@ import {
   commitIntakeTodoOnly,
   discardIntakeItem,
   getIntakeCommitOperation,
+  getIntakeStagingSnapshot,
   getStagedIntakeItem,
   listPendingIntakeCommitOperations,
   listPendingIntakeCommitOperationsWithDiagnostics,
@@ -592,7 +593,7 @@ export function registerIntakeRoutes(app: FastifyInstance): void {
         }
       }
     }
-    return { items, todoAddedIds: [...todoAddedIds] };
+    return { items, todoAddedIds: [...todoAddedIds], snapshot: getIntakeStagingSnapshot() };
   });
 
   app.get<{ Params: { intakeId: string } }>('/api/intake/:intakeId/raw', async (req, reply) => {
@@ -870,21 +871,46 @@ export function registerIntakeRoutes(app: FastifyInstance): void {
     }
   );
 
-  app.delete<{ Querystring: { confirmed?: string } }>('/api/intake', async (req, reply) => {
-    if (req.query?.confirmed !== 'true') {
-      return reply.code(409).send({ error: '清空收件箱暂存需要本人二次确认', code: 'CONFIRMATION_REQUIRED' });
+  app.delete<{ Querystring: { confirmed?: string }; Body: { snapshotToken?: string; items?: Array<{ intakeId?: string; version?: string }> } }>(
+    '/api/intake',
+    async (req, reply) => {
+      if (req.query?.confirmed !== 'true') {
+        return reply.code(409).send({ error: '清空收件箱暂存需要本人二次确认', code: 'CONFIRMATION_REQUIRED' });
+      }
+      try {
+        return clearIntakeItems(req.body || {});
+      } catch (error) {
+        const typed = error as Error & { statusCode?: number; code?: string; snapshot?: unknown };
+        return reply.code(typed.statusCode || 400).send({
+          error: typed.message,
+          ...(typed.code ? { code: typed.code } : {}),
+          ...(typed.snapshot ? { snapshot: typed.snapshot } : {})
+        });
+      }
     }
-    return clearIntakeItems();
-  });
+  );
 
-  app.delete<{ Params: { intakeId: string }; Querystring: { confirmed?: string } }>(
+  app.delete<{ Params: { intakeId: string }; Querystring: { confirmed?: string }; Body: { expectedVersion?: string } }>(
     '/api/intake/:intakeId',
     async (req, reply) => {
       if (req.query?.confirmed !== 'true') {
         return reply.code(409).send({ error: '移除暂存材料需要本人二次确认', code: 'CONFIRMATION_REQUIRED' });
       }
-      discardIntakeItem(req.params.intakeId);
-      return { ok: true };
+      try {
+        const result = discardIntakeItem(req.params.intakeId, {
+          expectedVersion: req.body?.expectedVersion,
+          requireVersion: true
+        });
+        return { ok: true, intakeId: req.params.intakeId, snapshot: result.snapshot };
+      } catch (error) {
+        const typed = error as Error & { statusCode?: number; code?: string; snapshot?: unknown; governance?: unknown };
+        return reply.code(typed.statusCode || 400).send({
+          error: typed.message,
+          ...(typed.code ? { code: typed.code } : {}),
+          ...(typed.snapshot ? { snapshot: typed.snapshot } : {}),
+          ...(typed.governance ? { governance: typed.governance } : {})
+        });
+      }
     }
   );
 

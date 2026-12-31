@@ -21,6 +21,7 @@ import {
   type CaseSummary,
   type IntakeCommitStep,
   type IntakeStagedItem,
+  type IntakeStagingSnapshot,
   type SuggestedNewCaseInfo
 } from '@litigation/shared';
 import { api } from '../api';
@@ -100,7 +101,25 @@ interface PendingIntakeOperation {
   updatedAt: string;
   steps: IntakeCommitStep[];
 }
+interface PendingIntakeFile {
+  id: string;
+  file: File;
+}
+interface IntakeClearScope {
+  snapshotToken: string;
+  items: Array<{ intakeId: string; version: string }>;
+  pendingFileIds: string[];
+  stagedCount: number;
+  stagedBytes: number;
+  blockedCount: number;
+  blockedNames: string[];
+  clearableCount: number;
+}
 type IntakeResult = Awaited<ReturnType<typeof api.commitIntake>>['results'][number];
+
+function makePendingIntakeFile(file: File): PendingIntakeFile {
+  return { id: `pending_${crypto.randomUUID()}`, file };
+}
 
 function collectFolderPaths(nodes: CaseFileNode[]): string[] {
   const dirs: string[] = [];
@@ -167,19 +186,20 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   const [analyzing, setAnalyzing] = useState(false);
   const [committing, setCommitting] = useState(false);
   const [clearing, setClearing] = useState(false);
-  const [confirmClear, setConfirmClear] = useState(false);
+  const [confirmClearScope, setConfirmClearScope] = useState<IntakeClearScope | null>(null);
   const [confirmClearPending, setConfirmClearPending] = useState(false);
-  const [confirmRemovePendingIndex, setConfirmRemovePendingIndex] = useState<number | null>(null);
-  const [confirmDiscardId, setConfirmDiscardId] = useState<string | null>(null);
+  const [confirmRemovePendingId, setConfirmRemovePendingId] = useState<string | null>(null);
+  const [confirmDiscard, setConfirmDiscard] = useState<{ intakeId: string; version: string } | null>(null);
   const [restoring, setRestoring] = useState(false);
   const [restoreError, setRestoreError] = useState('');
   const [restoreAttempt, setRestoreAttempt] = useState(0);
   const [batchIds, setBatchIds] = useState<string[]>([]);
 
   const [stagedItems, setStagedItems] = useState<IntakeStagedItem[]>([]);
+  const [stagedSnapshot, setStagedSnapshot] = useState<IntakeStagingSnapshot | null>(null);
   // Files are collected first and analyzed as one batch on an explicit click:
   // lawyers typically drop several same-matter files in succession.
-  const [pendingFiles, setPendingFiles] = useState<File[]>([]);
+  const [pendingFiles, setPendingFiles] = useState<PendingIntakeFile[]>([]);
   const [overrides, setOverrides] = useState<Record<string, ItemOverride>>({});
   const [commitSummary, setCommitSummary] = useState<IntakeResult[] | null>(null);
   const [pendingState, setPendingState] = useState(() => createIntakePendingState<PendingIntakeOperation>());
@@ -211,6 +231,37 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   const processedInitialSmsRef = useRef<string | undefined>(undefined);
   const folderRequests = useRef(new Set<string>());
   const busy = restoring || analyzing || committing || clearing;
+  const governanceById = useMemo(
+    () => new Map((stagedSnapshot?.items || []).map((item) => [item.intakeId, item])),
+    [stagedSnapshot]
+  );
+  const resetStagedDeleteConfirmations = useCallback(() => {
+    setConfirmClearScope(null);
+    setConfirmDiscard(null);
+  }, []);
+  const resetPendingFileConfirmations = useCallback(() => {
+    setConfirmClearPending(false);
+    setConfirmRemovePendingId(null);
+    setConfirmClearScope(null);
+  }, []);
+  const resetAllDeleteConfirmations = useCallback(() => {
+    setConfirmClearScope(null);
+    setConfirmClearPending(false);
+    setConfirmRemovePendingId(null);
+    setConfirmDiscard(null);
+  }, []);
+  const requestClose = useCallback(() => {
+    resetAllDeleteConfirmations();
+    onClose();
+  }, [onClose, resetAllDeleteConfirmations]);
+  const refreshStagedSnapshot = useCallback(async () => {
+    try {
+      const res = await api.listStagedIntake();
+      if (res.snapshot) setStagedSnapshot(res.snapshot);
+    } catch {
+      // 快照读取失败不影响当前列表；后续清理会要求重新核对。
+    }
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -218,12 +269,12 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
       if (event.key === 'Escape') {
         if (busy) return;
         event.preventDefault();
-        onClose();
+        requestClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, busy, onClose]);
+  }, [open, busy, requestClose]);
 
   const applyCaseFolderSuggestions = (caseId: string, dirs: string[]) => {
     setOverrides((prev) => {
@@ -285,11 +336,14 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   };
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      resetAllDeleteConfirmations();
+      return;
+    }
     setMode(initialMode);
     setManualCaseId(initialManualCaseId);
-    setConfirmClear(false);
-  }, [open, initialMode, initialManualCaseId]);
+    resetAllDeleteConfirmations();
+  }, [open, initialMode, initialManualCaseId, resetAllDeleteConfirmations]);
 
   // If opened via dropping files onto overview banner / case card, queue them
   // for review instead of auto-analyzing — the lawyer decides when to start.
@@ -297,8 +351,9 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
     if (!open || !initialFiles || initialFiles.length === 0) return;
     if (processedInitialFilesRef.current === initialFiles) return;
     processedInitialFilesRef.current = initialFiles;
-    setPendingFiles((prev) => [...prev, ...Array.from(initialFiles)]);
-  }, [open, initialFiles]);
+    setPendingFiles((prev) => [...prev, ...Array.from(initialFiles).map(makePendingIntakeFile)]);
+    resetPendingFileConfirmations();
+  }, [open, initialFiles, resetPendingFileConfirmations]);
 
   useEffect(() => {
     if (!open || !initialSms || preparedInitialSmsId === initialSms.requestId) return;
@@ -361,6 +416,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
     setRestoreError('');
     void api.listStagedIntake(controller.signal).then(async (res) => {
       if (controller.signal.aborted) return;
+      setStagedSnapshot(res.snapshot ?? null);
       initOverridesForItems(res.items, false, new Set(res.todoAddedIds));
       // 服务端现已返回错误项：按 intakeId 去重合并，避免每次重开把错误卡片指数倍增。
       setStagedItems((prev) => {
@@ -430,11 +486,11 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   }, [open, restoring, focusedItem]);
 
   const handleAnalyzeFiles = async (
-    files: File[],
+    batch: PendingIntakeFile[],
     runMode: 'auto' | 'manual' = mode,
     runManualCaseId: string = manualCaseId
   ) => {
-    if (!files.length) return;
+    if (!batch.length) return;
     if (runMode === 'manual' && !runManualCaseId) {
       onNotify('请先在下拉框中选择要关联的目标案件');
       return;
@@ -442,7 +498,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
     setAnalyzing(true);
     setCommitSummary(null);
     try {
-      const res = await api.analyzeIntake(files, {
+      const res = await api.analyzeIntake(batch.map((entry) => entry.file), {
         mode: runMode,
         manualCaseId: runMode === 'manual' ? runManualCaseId : undefined,
         forceMineru
@@ -451,10 +507,12 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
       initOverridesForItems(res.items);
       const caseIds = new Set(res.items.flatMap((item) => item.matchedCaseId ? [item.matchedCaseId] : []));
       await Promise.all([...caseIds].map(ensureCaseFoldersLoaded));
+      void refreshStagedSnapshot();
     } catch (err) {
       // Transport-level failure: return the batch to the pending queue so the
       // lawyer can retry without re-dropping the files.
-      setPendingFiles((prev) => [...files, ...prev]);
+      setPendingFiles((prev) => [...batch, ...prev]);
+      resetPendingFileConfirmations();
       onNotify(`解析识别失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setAnalyzing(false);
@@ -476,6 +534,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
       initOverridesForItems(res.items);
       const caseIds = new Set(res.items.flatMap((item) => item.matchedCaseId ? [item.matchedCaseId] : []));
       await Promise.all([...caseIds].map(ensureCaseFoldersLoaded));
+      void refreshStagedSnapshot();
     } catch (err) {
       onNotify(`解析识别失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -518,7 +577,10 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   };
 
   const queueFiles = (files: File[]) => {
-    if (files.length > 0) setPendingFiles((prev) => [...prev, ...files]);
+    if (files.length > 0) {
+      setPendingFiles((prev) => [...prev, ...files.map(makePendingIntakeFile)]);
+      resetPendingFileConfirmations();
+    }
   };
 
   const handleStartAnalyze = () => {
@@ -529,6 +591,8 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
     }
     const batch = pendingFiles;
     setPendingFiles([]);
+    resetPendingFileConfirmations();
+    setConfirmClearScope(null);
     void handleAnalyzeFiles(batch);
   };
 
@@ -563,6 +627,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
         }))
       });
       if (seq !== guidanceSeq.current) return;
+      void refreshStagedSnapshot();
       if (res.versions) {
         setGuidanceVersions((prev) => ({ ...prev, ...res.versions }));
       }
@@ -689,6 +754,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
         for (const it of res.items) {
           if (it.matchedCaseId) void ensureCaseFoldersLoaded(it.matchedCaseId);
         }
+        void refreshStagedSnapshot();
       }
       if (res.autoResults.length > 0) {
         setCommitSummary(res.autoResults);
@@ -724,30 +790,91 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   }, [open, busy, initialSms, preparedInitialSmsId]);
 
   const handleRemoveStaged = async (intakeId: string) => {
+    const scope = confirmDiscard?.intakeId === intakeId ? confirmDiscard : null;
+    const version = scope?.version || governanceById.get(intakeId)?.version;
+    if (!version) {
+      onNotify('暂存清单尚未刷新完成，请稍后重试');
+      setConfirmDiscard(null);
+      return;
+    }
     try {
-      await api.discardIntake(intakeId);
-      setConfirmDiscardId((prev) => (prev === intakeId ? null : prev));
+      const res = await api.discardIntake(intakeId, version);
+      setConfirmDiscard((prev) => (prev?.intakeId === intakeId ? null : prev));
+      setConfirmClearScope(null);
       setStagedItems((prev) => prev.filter((x) => x.intakeId !== intakeId));
       setBatchIds((prev) => prev.filter((id) => id !== intakeId));
+      if (res.snapshot) setStagedSnapshot(res.snapshot);
     } catch (error) {
+      const details = (error as { details?: { snapshot?: IntakeStagingSnapshot; code?: string } }).details;
+      setConfirmDiscard(null);
+      if (details?.snapshot) {
+        setStagedSnapshot(details.snapshot);
+        if (details.code === 'INTAKE_STAGING_CHANGED') setRestoreAttempt((value) => value + 1);
+      }
       onNotify(`移除失败：${error instanceof Error ? error.message : String(error)}`);
     }
   };
 
-  const handleClearAll = async () => {
+  const handleRequestClear = async () => {
     if (busy) return;
-    setConfirmClear(false);
+    try {
+      const res = await api.listStagedIntake();
+      setStagedSnapshot(res.snapshot ?? null);
+      setStagedItems(res.items);
+      initOverridesForItems(res.items, true, new Set(res.todoAddedIds));
+      const snapshotItems = res.snapshot?.items || [];
+      const blocked = snapshotItems.filter((item) => item.blocked);
+      const clearable = snapshotItems.filter((item) => !item.blocked);
+      if (snapshotItems.length === 0 && pendingFiles.length === 0 && !commitSummary) return;
+      setConfirmClearScope({
+        snapshotToken: res.snapshot?.token || '',
+        items: snapshotItems.map((item) => ({ intakeId: item.intakeId, version: item.version })),
+        pendingFileIds: pendingFiles.map((entry) => entry.id),
+        stagedCount: snapshotItems.length,
+        stagedBytes: snapshotItems.reduce((sum, item) => sum + Math.max(0, item.sizeBytes || 0), 0),
+        blockedCount: blocked.length,
+        blockedNames: blocked.slice(0, 3).map((item) => item.originalFileName),
+        clearableCount: clearable.length
+      });
+    } catch (error) {
+      onNotify(`读取收件箱清单失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+
+  const handleClearAll = async () => {
+    if (busy || !confirmClearScope) return;
+    const scope = confirmClearScope;
+    setConfirmClearScope(null);
     setClearing(true);
     try {
-      const res = await api.clearIntake();
-      setStagedItems([]);
-      setOverrides({});
-      setBatchIds([]);
-      setCommitSummary(null);
-      setChatMessages([]);
-      setPendingFiles([]);
-      onNotify(res.cleared > 0 ? `已清空 ${res.cleared} 份暂存材料` : '收件箱已清空');
+      const res = await api.clearIntake({ snapshotToken: scope.snapshotToken, items: scope.items });
+      const clearedSet = new Set(res.clearedIds);
+      setStagedSnapshot(res.snapshot ?? null);
+      setStagedItems((prev) => prev.filter((item) => !clearedSet.has(item.intakeId)));
+      setOverrides((prev) => {
+        const next = { ...prev };
+        for (const intakeId of res.clearedIds) delete next[intakeId];
+        return next;
+      });
+      setBatchIds((prev) => prev.filter((id) => !clearedSet.has(id)));
+      setPendingFiles((prev) => prev.filter((entry) => !scope.pendingFileIds.includes(entry.id)));
+      setConfirmClearPending(false);
+      setConfirmRemovePendingId(null);
+      if (res.clearedIds.length > 0) {
+        setCommitSummary(null);
+        setChatMessages([]);
+      }
+      const parts: string[] = [];
+      if (res.clearedIds.length > 0) parts.push(`已清空 ${res.clearedIds.length} 份暂存材料`);
+      if (res.preserved.length > 0) {
+        parts.push(`保留 ${res.preserved.length} 份（${res.preserved[0].reason}）`);
+      }
+      if (res.failed.length > 0) parts.push(`${res.failed.length} 份移除失败`);
+      onNotify(parts.length ? parts.join('；') : '收件箱已清空');
     } catch (err) {
+      const details = (err as { details?: { snapshot?: IntakeStagingSnapshot; code?: string } }).details;
+      if (details?.snapshot) setStagedSnapshot(details.snapshot);
+      if (details?.code === 'INTAKE_STAGING_CHANGED') setRestoreAttempt((value) => value + 1);
       onNotify(`清空失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setClearing(false);
@@ -846,6 +973,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
         }
       }
       if (todoOnly.length > 0) {
+        void refreshStagedSnapshot();
         try { await onCommitted([]); } catch { /* 保留逐项回执，可手动刷新 */ }
         const succeeded = todoResults.filter((item) => item.ok);
         const failed = todoResults.filter((item) => !item.ok);
@@ -923,6 +1051,9 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
       persistStoredCommitOperations(commitOperationsRef.current);
       setStagedItems((prev) => prev.filter((item) => !completedIds.has(item.intakeId)));
       setBatchIds((prev) => prev.filter((id) => !completedIds.has(id)));
+      setConfirmClearScope(null);
+      setConfirmDiscard(null);
+      void refreshStagedSnapshot();
       const affectedIds = Array.from(
         new Set(res.results.filter((r) => r.ok && r.caseId).map((r) => r.caseId as string))
       );
@@ -949,13 +1080,55 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
     return <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[11px] font-medium">未确认案件，请选择或新建</span>;
   };
 
+  const renderStagedDiscardControls = (it: IntakeStagedItem) => {
+    if (confirmDiscard?.intakeId === it.intakeId) {
+      const governance = governanceById.get(it.intakeId);
+      if (governance?.blocked) {
+        return (
+          <span role="alert" className="inline-flex max-w-xl flex-wrap items-center gap-1 text-[11px]">
+            <span className="text-rose-700">
+              {governance.blockReason}
+              {governance.linkedPendingTodoTitles.length > 0 ? `（关联待办：${governance.linkedPendingTodoTitles.join('、')}）` : ''}
+            </span>
+            <button type="button" disabled={busy} onClick={() => setConfirmDiscard(null)} className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] text-slate-600 cursor-pointer">知道了</button>
+          </span>
+        );
+      }
+      return (
+        <span className="inline-flex items-center gap-1">
+          <button type="button" disabled={busy} onClick={() => setConfirmDiscard(null)} className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] text-slate-600 cursor-pointer">取消</button>
+          <button type="button" disabled={busy} onClick={() => void handleRemoveStaged(it.intakeId)} className="rounded bg-rose-700 px-1.5 py-0.5 text-[11px] font-medium text-white cursor-pointer disabled:opacity-40">确认移除</button>
+        </span>
+      );
+    }
+    return (
+      <button
+        type="button"
+        onClick={() => {
+          const governance = governanceById.get(it.intakeId);
+          if (!stagedSnapshot || !governance) {
+            onNotify('暂存清单尚未刷新完成，请稍后重试');
+            return;
+          }
+          setConfirmDiscard({ intakeId: it.intakeId, version: governance.version });
+        }}
+        title="移除此条"
+        aria-label={`移除 ${it.originalFileName}`}
+        disabled={busy}
+        className="p-1 text-slate-400 hover:text-rose-600 rounded cursor-pointer shrink-0"
+      >
+        <Trash2 className="w-3.5 h-3.5" />
+      </button>
+    );
+  };
+
   if (!open) return null;
 
   return (
     <div
       className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
       onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (event.target === event.currentTarget) requestClose();
       }}
     >
       <div role="dialog" aria-modal="true" aria-label="收件窗口" className="modal-panel flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl bg-white">
@@ -975,7 +1148,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setConfirmClear(true)}
+              onClick={() => void handleRequestClear()}
               disabled={busy || (!stagedItems.length && !pendingFiles.length && !commitSummary)}
               className="flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1.5 text-[11px] text-slate-500 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-40 cursor-pointer"
             >
@@ -983,8 +1156,9 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
               清空收件箱
             </button>
             <button
-              onClick={onClose}
+              onClick={requestClose}
               title="关闭收件箱"
+              aria-label="关闭收件箱"
               className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
             >
               <X className="w-4 h-4" />
@@ -992,11 +1166,29 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
           </div>
         </div>
 
-        {confirmClear && <div role="alert" className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-rose-200 bg-rose-50 px-5 py-2 text-xs text-rose-900">
-          <span>清空所有待分析和暂存材料？已归档的原件和已登记的待办会保留。</span>
+        {confirmClearScope && <div role="alert" className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-rose-200 bg-rose-50 px-5 py-2 text-xs text-rose-900">
+          <span>
+            清空收件箱？将处理 {confirmClearScope.stagedCount} 份暂存材料
+            {confirmClearScope.pendingFileIds.length > 0 ? `、${confirmClearScope.pendingFileIds.length} 份待分析文件` : ''}
+            {confirmClearScope.stagedBytes > 0
+              ? `（共 ${confirmClearScope.stagedBytes >= 1024 * 1024
+                ? `${(confirmClearScope.stagedBytes / 1024 / 1024).toFixed(1)} MB`
+                : `${Math.max(1, Math.round(confirmClearScope.stagedBytes / 1024))} KB`}）`
+              : ''}。
+            {confirmClearScope.blockedCount > 0
+              ? `其中 ${confirmClearScope.blockedCount} 份仍关联未立项待办或待处理归档操作，将保留${confirmClearScope.blockedNames.length ? `（${confirmClearScope.blockedNames.join('、')}${confirmClearScope.blockedCount > confirmClearScope.blockedNames.length ? ' 等' : ''}）` : ''}。`
+              : '已归档原件和已登记待办不受影响。'}
+          </span>
           <div className="flex gap-2">
-            <button type="button" className="btn-secondary px-2 py-1" onClick={() => setConfirmClear(false)}>取消</button>
-            <button type="button" className="rounded bg-rose-700 px-2 py-1 text-white disabled:opacity-45" disabled={busy} onClick={() => void handleClearAll()}>确认清空</button>
+            <button type="button" className="btn-secondary px-2 py-1" onClick={() => setConfirmClearScope(null)}>取消</button>
+            <button
+              type="button"
+              className="rounded bg-rose-700 px-2 py-1 text-white disabled:opacity-45"
+              disabled={busy || (confirmClearScope.clearableCount === 0 && confirmClearScope.pendingFileIds.length === 0)}
+              onClick={() => void handleClearAll()}
+            >
+              确认清空
+            </button>
           </div>
         </div>}
 
@@ -1116,7 +1308,12 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => { setPendingFiles([]); setConfirmClearPending(false); }}
+                        onClick={() => {
+                          setPendingFiles([]);
+                          setConfirmClearPending(false);
+                          setConfirmRemovePendingId(null);
+                          setConfirmClearScope(null);
+                        }}
                         disabled={busy}
                         className="rounded bg-rose-700 px-2 py-0.5 text-[11px] font-medium text-white cursor-pointer disabled:opacity-40"
                       >
@@ -1136,9 +1333,11 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                 </div>
               </div>
               <ul className="space-y-1 text-xs">
-                {pendingFiles.map((f, idx) => (
+                {pendingFiles.map((entry) => {
+                  const f = entry.file;
+                  return (
                   <li
-                    key={`${f.name}-${f.lastModified}-${idx}`}
+                    key={entry.id}
                     className="flex items-center justify-between gap-2 rounded-lg border border-blue-100 bg-white px-2.5 py-1.5"
                   >
                     <span className="min-w-0 truncate text-slate-800">
@@ -1147,14 +1346,16 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                         {f.size >= 1024 * 1024 ? `${(f.size / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(f.size / 1024))} KB`}
                       </span>
                     </span>
-                    {confirmRemovePendingIndex === idx ? (
+                    {confirmRemovePendingId === entry.id ? (
                       <span className="flex shrink-0 items-center gap-1 text-[11px]">
                         <span className="text-rose-700">确认移出《{f.name}》？</span>
                         <button
                           type="button"
                           onClick={() => {
-                            setPendingFiles((prev) => prev.filter((_, i) => i !== idx));
-                            setConfirmRemovePendingIndex(null);
+                            setPendingFiles((prev) => prev.filter((item) => item.id !== entry.id));
+                            setConfirmRemovePendingId(null);
+                            setConfirmClearPending(false);
+                            setConfirmClearScope(null);
                           }}
                           className="rounded bg-rose-700 px-2 py-0.5 font-medium text-white cursor-pointer"
                         >
@@ -1162,7 +1363,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={() => setConfirmRemovePendingIndex(null)}
+                          onClick={() => setConfirmRemovePendingId(null)}
                           className="btn-secondary px-2 py-0.5 cursor-pointer"
                         >
                           保留
@@ -1172,14 +1373,19 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                       <button
                         type="button"
                         title="移出待分析（需二次确认）"
-                        onClick={() => setConfirmRemovePendingIndex(idx)}
+                        aria-label={`移出 ${f.name}`}
+                        onClick={() => {
+                          setConfirmRemovePendingId(entry.id);
+                          setConfirmClearPending(false);
+                        }}
                         className="p-0.5 text-slate-400 hover:text-rose-600 rounded cursor-pointer shrink-0"
                       >
                         <X className="h-3.5 w-3.5" />
                       </button>
                     )}
                   </li>
-                ))}
+                  );
+                })}
               </ul>
               {mode === 'manual' && <div className="max-w-md">
                 <span className="mb-1 block text-xs font-medium text-slate-700">这批材料关联到</span>
@@ -1287,7 +1493,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                         <button
                           onClick={() => {
                             onJumpToCase(r.caseId!, r.docId);
-                            onClose();
+                            requestClose();
                           }}
                           className="brand-primary flex shrink-0 items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-white cursor-pointer"
                         >
@@ -1374,20 +1580,14 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                           {it.status === 'error' && it.errorMessage && (
                             <div className="text-[11px] text-rose-700">失败原因：{it.errorMessage}</div>
                           )}
+                          {governanceById.get(it.intakeId)?.blocked && (
+                            <div className="text-[11px] text-amber-800">{governanceById.get(it.intakeId)?.blockReason}</div>
+                          )}
                         </div>
                         <div className="flex shrink-0 items-center gap-2">
                           <a href={`/api/intake/${encodeURIComponent(it.intakeId)}/raw`} target="_blank" rel="noreferrer"
                             className="text-[11px] font-medium text-blue-700 underline underline-offset-2">查看原件</a>
-                          {confirmDiscardId === it.intakeId ? (
-                            <span className="inline-flex items-center gap-1">
-                              <button type="button" disabled={busy} onClick={() => setConfirmDiscardId(null)} className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] text-slate-600 cursor-pointer">取消</button>
-                              <button type="button" disabled={busy} onClick={() => void handleRemoveStaged(it.intakeId)} className="rounded bg-rose-700 px-1.5 py-0.5 text-[11px] font-medium text-white cursor-pointer disabled:opacity-40">确认移除</button>
-                            </span>
-                          ) : (
-                            <button onClick={() => setConfirmDiscardId(it.intakeId)} title="移除此条" disabled={busy} className="p-1 text-slate-400 hover:text-rose-600 rounded cursor-pointer shrink-0">
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
+                          {renderStagedDiscardControls(it)}
                         </div>
                       </div>
                       <div className="flex items-center gap-2">
@@ -1443,6 +1643,9 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                         {it.visualNotes && (
                           <div className="text-[11px] text-slate-500">识读说明：{it.visualNotes}</div>
                         )}
+                        {governanceById.get(it.intakeId)?.blocked && (
+                          <div className="text-[11px] text-amber-800">{governanceById.get(it.intakeId)?.blockReason}</div>
+                        )}
                       </div>
                       <div className="flex shrink-0 items-center gap-2">
                         {it.status === 'staged' && /\.(pdf|png|jpe?g|webp)$/i.test(it.originalFileName) && (
@@ -1451,35 +1654,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                         )}
                         {it.status === 'staged' && <a href={`/api/intake/${encodeURIComponent(it.intakeId)}/raw`}
                           download={it.originalFileName} className="text-[11px] font-medium text-blue-700 underline underline-offset-2">下载原件</a>}
-                        {confirmDiscardId === it.intakeId ? (
-                          <span className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => setConfirmDiscardId(null)}
-                              className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] text-slate-600 cursor-pointer"
-                            >
-                              取消
-                            </button>
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => void handleRemoveStaged(it.intakeId)}
-                              className="rounded bg-rose-700 px-1.5 py-0.5 text-[11px] font-medium text-white cursor-pointer disabled:opacity-40"
-                            >
-                              确认移除
-                            </button>
-                          </span>
-                        ) : (
-                          <button
-                            onClick={() => setConfirmDiscardId(it.intakeId)}
-                            title="移除此条"
-                            disabled={busy}
-                            className="p-1 text-slate-400 hover:text-rose-600 rounded cursor-pointer shrink-0"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
+                        {renderStagedDiscardControls(it)}
                       </div>
                     </div>
 
@@ -1967,7 +2142,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
           </span>
           <div className="flex items-center gap-2">
             <button
-              onClick={onClose}
+              onClick={requestClose}
               className="px-3.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
               关闭

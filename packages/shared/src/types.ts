@@ -467,6 +467,55 @@ export interface IntakeStageResult {
   createdAt: string;
 }
 
+/** 收件暂存清理治理：服务端为每份可见暂存材料生成的稳定版本与关联影响。 */
+export interface IntakeStagedGovernance {
+  intakeId: string;
+  version: string;
+  originalFileName: string;
+  sizeBytes: number;
+  status: IntakeStagedItem['status'];
+  linkedPendingTodoCount: number;
+  linkedPendingTodoTitles: string[];
+  pendingCommitOperationCount: number;
+  blocked: boolean;
+  blockReason?: string;
+}
+
+export interface IntakeStagingSnapshot {
+  token: string;
+  items: IntakeStagedGovernance[];
+}
+
+export interface IntakeClearPreservedItem {
+  intakeId: string;
+  originalFileName: string;
+  code: string;
+  reason: string;
+  linkedPendingTodoCount: number;
+  pendingCommitOperationCount: number;
+}
+
+export interface IntakeClearFailedItem {
+  intakeId: string;
+  originalFileName: string;
+  error: string;
+}
+
+export interface IntakeClearResult {
+  ok: true;
+  cleared: number;
+  clearedIds: string[];
+  preserved: IntakeClearPreservedItem[];
+  failed: IntakeClearFailedItem[];
+  snapshot: IntakeStagingSnapshot;
+}
+
+export interface IntakeDiscardResult {
+  ok: true;
+  intakeId: string;
+  snapshot: IntakeStagingSnapshot;
+}
+
 
 export interface IntakeChatMessage {
   role: 'user' | 'assistant';

@@ -1,7 +1,10 @@
 import type {
   ArchiveProposalItem,
   CaseDocument,
+  IntakeClearResult,
+  IntakeDiscardResult,
   IntakeStagedItem,
+  IntakeStagingSnapshot,
   IntakeGuidanceRequest,
   IntakeCommitStep,
   IntakeGuidanceResponse,
@@ -222,10 +225,19 @@ export const intakeApi = {
       unreadableCount?: number;
     }>('/api/intake/operations/pending', { signal }),
   listStagedIntake: (signal?: AbortSignal) =>
-    req<{ items: IntakeStagedItem[]; todoAddedIds: string[] }>('/api/intake/staged', { signal }),
-  discardIntake: (intakeId: string) =>
-    req<{ ok: boolean }>(`/api/intake/${encodeURIComponent(intakeId)}?confirmed=true`, { method: 'DELETE' }),
-  clearIntake: () => req<{ cleared: number }>('/api/intake?confirmed=true', { method: 'DELETE' }),
+    req<{ items: IntakeStagedItem[]; todoAddedIds: string[]; snapshot: IntakeStagingSnapshot }>('/api/intake/staged', { signal }),
+  discardIntake: (intakeId: string, expectedVersion: string) =>
+    req<IntakeDiscardResult>(`/api/intake/${encodeURIComponent(intakeId)}?confirmed=true`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expectedVersion })
+    }),
+  clearIntake: (input: { snapshotToken: string; items: Array<{ intakeId: string; version: string }> }) =>
+    req<IntakeClearResult>('/api/intake?confirmed=true', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input)
+    }),
   guideIntake: (payload: IntakeGuidanceRequest) =>
     req<IntakeGuidanceResponse>('/api/intake/guidance', {
       method: 'POST',
