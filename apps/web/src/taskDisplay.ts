@@ -20,3 +20,23 @@ export function formatTaskDateTime(value?: string): string {
   if (!Number.isFinite(date.getTime())) return value;
   return date.toLocaleString('zh-CN', { hour12: false });
 }
+
+export function formatTaskElapsedSeconds(startIso?: string, endIso?: string): string {
+  if (!startIso || !endIso) return '耗时未知';
+  const start = Date.parse(startIso);
+  const end = Date.parse(endIso);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return '耗时未知';
+  return `${Math.max(0, Math.floor((end - start) / 1000))} 秒`;
+}
+
+export function formatBusinessDateTime(value?: string): string {
+  if (!value) return '时间未知';
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return value;
+  const parts = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+  }).formatToParts(date);
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((item) => item.type === type)?.value || '';
+  return `${part('year')}-${part('month')}-${part('day')} ${part('hour')}:${part('minute')}`;
+}

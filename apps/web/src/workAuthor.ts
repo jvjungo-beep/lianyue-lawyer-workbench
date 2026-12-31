@@ -87,6 +87,69 @@ export function writeWorkAuthor(author: WorkAuthor | null): void {
   dispatchChange(win);
 }
 
+type AuthorSubscriber = (author: WorkAuthor | null) => void;
+const authorSubscribers = new Set<AuthorSubscriber>();
+let sharedAuthorListenerRefs = 0;
+let sharedAuthorBoundWindow: Window | undefined;
+
+function notifyAuthorSubscribers(): void {
+  const value = readWorkAuthor();
+  for (const subscriber of [...authorSubscribers]) {
+    try { subscriber(value); } catch { /* 单个订阅者异常不影响其他订阅者 */ }
+  }
+}
+
+function syncAuthorFromStorage(): void {
+  const win = syncWindowCache();
+  try {
+    cachedAuthor = win ? parseWorkAuthor(win.localStorage.getItem(STORAGE_KEY)) : null;
+  } catch {
+    cachedAuthor = null;
+  }
+  pendingExternalAuthor = undefined;
+  notifyAuthorSubscribers();
+}
+
+function handleSharedChangeEvent(): void {
+  // 同标签显式派发 CHANGE_EVENT（旧脚本/受控写入）以当前 localStorage 为准同步；
+  // 跨标签 storage 事件仍走 applyExternalWorkAuthor 的脏编辑器保护。
+  syncAuthorFromStorage();
+}
+
+function handleSharedStorageEvent(event: StorageEvent): void {
+  const win = currentWindow();
+  if (!win) return;
+  if (event.storageArea && event.storageArea !== win.localStorage) return;
+  if (event.key !== null && event.key !== STORAGE_KEY) return;
+  let next: WorkAuthor | null;
+  if (event.key === null) {
+    try {
+      next = parseWorkAuthor(win.localStorage.getItem(STORAGE_KEY));
+    } catch {
+      next = null;
+    }
+  } else {
+    next = parseWorkAuthor(event.newValue);
+  }
+  applyExternalWorkAuthor(next);
+}
+
+function unbindSharedAuthorListeners(): void {
+  const win = sharedAuthorBoundWindow;
+  sharedAuthorBoundWindow = undefined;
+  if (!win) return;
+  win.removeEventListener(CHANGE_EVENT, handleSharedChangeEvent);
+  win.removeEventListener('storage', handleSharedStorageEvent);
+}
+
+function bindSharedAuthorListeners(win: Window): void {
+  if (sharedAuthorBoundWindow === win) return;
+  if (sharedAuthorBoundWindow) unbindSharedAuthorListeners();
+  sharedAuthorBoundWindow = win;
+  win.addEventListener(CHANGE_EVENT, handleSharedChangeEvent);
+  win.addEventListener('storage', handleSharedStorageEvent);
+}
+
 function applyExternalWorkAuthor(next: WorkAuthor | null): boolean {
   const win = syncWindowCache();
   const current = readWorkAuthor();
@@ -104,47 +167,24 @@ function applyExternalWorkAuthor(next: WorkAuthor | null): boolean {
   }
   cachedAuthor = next;
   pendingExternalAuthor = undefined;
-  dispatchChange(win);
+  notifyAuthorSubscribers();
   return true;
 }
 
 export function useWorkAuthor(): WorkAuthor | null {
   const [author, setAuthor] = useState<WorkAuthor | null>(() => readWorkAuthor());
   useEffect(() => {
-    const update = () => {
-      // 同标签显式派发 CHANGE_EVENT（旧脚本/受控写入）以当前 localStorage 为准同步；
-      // 跨标签 storage 事件仍走 applyExternalWorkAuthor 的脏编辑器保护。
-      const win = syncWindowCache();
-      try {
-        cachedAuthor = win ? parseWorkAuthor(win.localStorage.getItem(STORAGE_KEY)) : null;
-      } catch {
-        cachedAuthor = null;
-      }
-      pendingExternalAuthor = undefined;
-      setAuthor(cachedAuthor);
-    };
-    const onStorage = (event: StorageEvent) => {
-      const win = currentWindow();
-      if (!win) return;
-      if (event.storageArea && event.storageArea !== win.localStorage) return;
-      if (event.key !== null && event.key !== STORAGE_KEY) return;
-      let next: WorkAuthor | null;
-      if (event.key === null) {
-        try {
-          next = parseWorkAuthor(win.localStorage.getItem(STORAGE_KEY));
-        } catch {
-          next = null;
-        }
-      } else {
-        next = parseWorkAuthor(event.newValue);
-      }
-      applyExternalWorkAuthor(next);
-    };
-    window.addEventListener(CHANGE_EVENT, update);
-    window.addEventListener('storage', onStorage);
+    const win = currentWindow();
+    if (!win) return;
+    const subscriber: AuthorSubscriber = (next) => setAuthor(next);
+    authorSubscribers.add(subscriber);
+    sharedAuthorListenerRefs += 1;
+    bindSharedAuthorListeners(win);
+    setAuthor(readWorkAuthor());
     return () => {
-      window.removeEventListener(CHANGE_EVENT, update);
-      window.removeEventListener('storage', onStorage);
+      authorSubscribers.delete(subscriber);
+      sharedAuthorListenerRefs = Math.max(0, sharedAuthorListenerRefs - 1);
+      if (sharedAuthorListenerRefs === 0) unbindSharedAuthorListeners();
     };
   }, []);
   return author;
@@ -152,6 +192,9 @@ export function useWorkAuthor(): WorkAuthor | null {
 
 /** 仅测试使用：清除内存中的活动身份缓存。 */
 export function resetWorkAuthorCacheForTests(): void {
+  unbindSharedAuthorListeners();
+  sharedAuthorListenerRefs = 0;
+  authorSubscribers.clear();
   cachedWindow = undefined;
   cachedAuthor = undefined;
   pendingExternalAuthor = undefined;

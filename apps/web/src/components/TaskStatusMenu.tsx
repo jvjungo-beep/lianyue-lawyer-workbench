@@ -5,7 +5,7 @@ import { CircleAlert, Loader2, RefreshCw, X } from 'lucide-react';
 import type { WorkbenchTaskStore } from '../taskStore';
 import { compactTaskStatus } from '../taskStatusMenuModel';
 import { formatNoticeTime, SESSION_EXPIRED_GUIDE } from '../workbenchSessionNotice';
-import { formatTaskDateTime, taskStatusLabel } from '../taskDisplay';
+import { formatTaskDateTime, formatTaskElapsedSeconds, taskStatusLabel } from '../taskDisplay';
 import { WorkbenchSessionCard } from './WorkbenchSessionCard';
 
 type Bucket = 'active' | 'pendingApprovals' | 'unseenDone' | 'failed';
@@ -352,7 +352,7 @@ export const TaskStatusMenu: React.FC<{
                       <span className="block truncate text-slate-500">
                         {task.originTab === 'logs' ? '日志' : task.originTab === 'todos' ? '待办' : task.originTab === 'assistant' ? '办案' : '旧任务只读'}
                         {' · '}{taskStatusLabel(task.status, { staleRunning: Boolean(bucketRead?.error) })}
-                        {' · 已用 '}{Math.max(0, Math.floor((Date.parse(task.completedAt || bucketRead?.lastSuccessAt || task.updatedAt) - Date.parse(task.createdAt)) / 1000))} 秒
+                        {' · '}{(() => { const elapsed = formatTaskElapsedSeconds(task.createdAt, task.completedAt || bucketRead?.lastSuccessAt || task.updatedAt); return elapsed === '耗时未知' ? elapsed : `已用 ${elapsed}`; })()}
                         {' · '}{formatTaskDateTime(task.progressUpdatedAt || task.updatedAt)} · {exactTask(task) ? '回到原任务' : '查看记录'}
                       </span>
                     </button>

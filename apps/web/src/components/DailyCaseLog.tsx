@@ -38,6 +38,39 @@ function formatArchivedTime(value?: string): string {
   }).format(date);
 }
 
+interface UnassignedDraftHandoff {
+  targetAuthorId: string;
+  text: string;
+  date: string;
+  expiresAt: number;
+}
+let unassignedDraftHandoff: UnassignedDraftHandoff | null = null;
+
+function stageUnassignedDraftHandoff(targetAuthorId: string, text: string, date: string): void {
+  unassignedDraftHandoff = text.trim() ? { targetAuthorId, text, date, expiresAt: Date.now() + 30_000 } : null;
+}
+
+function clearStagedUnassignedDraftHandoff(targetAuthorId?: string): void {
+  if (!unassignedDraftHandoff) return;
+  if (!targetAuthorId || unassignedDraftHandoff.targetAuthorId === targetAuthorId) unassignedDraftHandoff = null;
+}
+
+function hasStagedUnassignedDraftHandoff(targetAuthorId?: string): boolean {
+  if (!unassignedDraftHandoff) return false;
+  if (unassignedDraftHandoff.expiresAt < Date.now()) {
+    unassignedDraftHandoff = null;
+    return false;
+  }
+  return !targetAuthorId || unassignedDraftHandoff.targetAuthorId === targetAuthorId;
+}
+
+function consumeUnassignedDraftHandoff(authorId: string): { text: string; date: string } | null {
+  if (!hasStagedUnassignedDraftHandoff(authorId)) return null;
+  const handoff = unassignedDraftHandoff!;
+  unassignedDraftHandoff = null;
+  return { text: handoff.text, date: handoff.date };
+}
+
 const STAGED_TEXT_MARKER_KEY = 'litigation.stagedTextDigests.v1';
 const STAGE_OP_KEY_PREFIX = 'litigation.intakeStageOp.v1:';
 
@@ -122,8 +155,12 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
     }
   };
   const chooseAuthor = async (lawyer: LawyerProfile) => {
+    if (!author && text.trim()) stageUnassignedDraftHandoff(lawyer.id, text, recordDate);
     const switched = await requestWorkAuthorChange({ id: lawyer.id, name: lawyer.name }, (message) => setError(message));
-    if (!switched) return;
+    if (!switched) {
+      clearStagedUnassignedDraftHandoff(lawyer.id);
+      return;
+    }
     setAuthorPanelOpen(false);
     setAuthorPanelError('');
     setMessage(`已就地为后续工作日志署名「${lawyer.name}」；当前原文保持不变，可继续记录。`);
@@ -139,8 +176,12 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
       setAuthorLawyers((current) => [...current, lawyer]);
       setNewAuthorName('');
       setNewAuthorPhone('');
+      if (!author && text.trim()) stageUnassignedDraftHandoff(lawyer.id, text, recordDate);
       const switched = await requestWorkAuthorChange({ id: lawyer.id, name: lawyer.name }, (message) => setAuthorPanelError(message));
-      if (!switched) return;
+      if (!switched) {
+        clearStagedUnassignedDraftHandoff(lawyer.id);
+        return;
+      }
       setAuthorPanelOpen(false);
       setMessage(`已新增并选择署名律师「${lawyer.name}」；当前原文保持不变，可继续记录。`);
     } catch (err) {
@@ -323,6 +364,20 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [author?.id, ownerKey, scope]);
 
+  const handoffConsumedRef = useRef(false);
+  // R2-03：仅允许「未署名 -> 首次就地署名」一次性内存认领当前未提交原文；已有署名 A→B 严格隔离。
+  useEffect(() => {
+    if (handoffConsumedRef.current || !author?.id) return;
+    handoffConsumedRef.current = true;
+    const handoff = consumeUnassignedDraftHandoff(author.id);
+    if (!handoff) return;
+    latestEditor.current = { text: handoff.text, date: handoff.date };
+    editorContextRef.current = { ...editorContextRef.current, text: handoff.text, date: handoff.date };
+    setText(handoff.text);
+    setRecordDate(handoff.date);
+    setMessage('已保留未署名时输入的原文；请核对后记录。');
+  }, [author?.id]);
+
   useEffect(() => {
     if (!text.trim() || stagingIntake || switchingIdentity || handedOffCourtSmsRef.current === text) return;
     const timer = window.setTimeout(() => {
@@ -339,7 +394,21 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
 
   useEffect(() => registerAuthorChangeFlush(async () => {
     const snapshot = latestEditor.current;
-    if (!snapshot.text.trim() || !author?.id) return true;
+    if (!snapshot.text.trim()) return true;
+    if (!author?.id) {
+      if (hasStagedUnassignedDraftHandoff()) return true;
+      try {
+        const saved = await persistDailyDraft(snapshot);
+        if (!saved) {
+          setDraftError('切换署名前未署名草稿未能落盘；原文保留在输入框，请重试或改用就地选择署名。');
+          return false;
+        }
+        return true;
+      } catch (err) {
+        setDraftError(`切换署名前未署名草稿保存失败：${err instanceof Error ? err.message : String(err)}；原文仍保留在输入框。`);
+        return false;
+      }
+    }
     try {
       const saved = await persistDailyDraft(snapshot);
       return Boolean(saved);

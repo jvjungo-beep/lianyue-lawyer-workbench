@@ -28,7 +28,7 @@ import { readCaseLogCount } from './caseLogTeam';
 import { ThreadMessageCoordinator } from './chatThreadLifecycle';
 import { leaveGuard, protectDirtyPreview as requestPreviewLeave } from './leaveGuard';
 import { flushProtectedDrafts } from './useProtectedDraft';
-import { AUTHOR_CHANGE_PENDING_EVENT, useWorkAuthor } from './workAuthor';
+import { AUTHOR_CHANGE_PENDING_EVENT, readWorkAuthor, useWorkAuthor } from './workAuthor';
 import { useTaskRun, notifyTaskChange } from './useTaskRun';
 import { beginRead, failRead, succeedRead, createConversationReads, conversationIssue, readConversation, exactTask, taskAnchor } from './caseConversationLoad';
 import { createTaskStore, type WorkbenchTaskStore } from './taskStore';
@@ -89,14 +89,8 @@ interface PanelPrefs {
 }
 
 function panelPrefsKey(): string {
-  try {
-    const raw = typeof window !== 'undefined' ? window.localStorage.getItem('litigation.work-author.v1') : null;
-    if (raw) {
-      const parsed = JSON.parse(raw) as { id?: unknown };
-      if (typeof parsed.id === 'string' && parsed.id.trim()) return `${PANEL_PREFS_KEY_PREFIX}${parsed.id.trim()}`;
-    }
-  } catch { /* 存储不可用时使用未署名独立空间 */ }
-  return `${PANEL_PREFS_KEY_PREFIX}unattributed`;
+  const id = typeof window !== 'undefined' ? readWorkAuthor()?.id?.trim() : '';
+  return `${PANEL_PREFS_KEY_PREFIX}${id || 'unattributed'}`;
 }
 
 function readPanelPrefs(): PanelPrefs {
@@ -1104,6 +1098,8 @@ const Workbench: React.FC = () => {
     const caseId = currentCaseId;
     if ((await flushProtectedDrafts()) === false || !req.isCurrent()) { notify('当前草稿尚未保存'); return; }
     const previousThreadId = activeThreadId;
+    const previousMessages = messages;
+    const previousConversation = conversation;
     viewEpoch.current++;
     setPreparing(undefined);
     setFocusTaskId(undefined);
@@ -1116,12 +1112,11 @@ const Workbench: React.FC = () => {
         const loaded = await refreshThreadMessages(request);
         if (!req.isCurrent()) return;
         if (!loaded) {
-          // 切换失败保留原会话与原线程引用：回到原线程并重新读取原消息。
+          // 切换失败保留原会话、原消息快照与原线程引用：不在故障网络上清空重拉。
           threadMessagesRef.current.select(caseId, previousThreadId);
           setActiveThread(previousThreadId);
-          setMessages([]);
-          const restored = threadMessagesRef.current.current(caseId, previousThreadId);
-          if (restored) await refreshThreadMessages({ ...req, selection: restored });
+          setMessages(previousMessages);
+          setConversation(previousConversation);
           if (req.isCurrent()) notify('切换对话失败，已保留原对话；请稍后重试');
           return;
         }
@@ -1424,9 +1419,7 @@ const Workbench: React.FC = () => {
       const accepted = (taskId: string) => {
         controller.complete(operationId, 'accepted', taskId);
         options.onAccepted(taskId);
-        if (!here()) return;
-        setPreparing(prev => prev?.operationId === operationId ? undefined : prev);
-        setPreviousThread(null);
+        // 迟到接单回执也必须按原线程键清理本次已发送引用，即使已切离原线程或经冻结请求后台提交。
         const sent = new Set(options.externalReferences?.map(r => r.id));
         if (sent.size > 0) {
           updateExternalRefsForKey(externalRefsScopeKey(caseId, commandThreadId), (refs) => {
@@ -1434,6 +1427,9 @@ const Workbench: React.FC = () => {
             return remaining.length === refs.length ? refs : remaining;
           });
         }
+        if (!here()) return;
+        setPreparing(prev => prev?.operationId === operationId ? undefined : prev);
+        setPreviousThread(null);
         const read = threadRequest(caseId, commandThreadId);
         if (read) void refreshThreadMessages(read);
       };

@@ -83,8 +83,11 @@ export function createTaskStore(deps: {
         const merged = new Map<string, TaskRunRecord>();
         const addItems = (items: TaskRunRecord[]) => {
           for (const item of items) {
-            const old = merged.get(item.id);
-            if (!old || (item.revision || 0) >= (old.revision || 0)) merged.set(item.id, item);
+            const prior = previous.get(item.id);
+            // 轮询窗口只保留本次服务端返回的 ID（已删/越权任务不滞留），但同 ID 较高 revision 不被旧值回退。
+            const candidate = prior && (prior.revision || 0) > (item.revision || 0) ? prior : item;
+            const existing = merged.get(item.id);
+            if (!existing || (candidate.revision || 0) >= (existing.revision || 0)) merged.set(item.id, candidate);
           }
         };
         addItems(current.items);
